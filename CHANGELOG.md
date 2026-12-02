@@ -8,6 +8,14 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.22.2](https://github.com/evanharmon1/harmon-init/compare/v5.22.1...v5.22.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **devcontainer:** update shared image to 2f533589 ([#2148](https://github.com/evanharmon1/harmon-init/issues/2148)) ([52c7654](https://github.com/evanharmon1/harmon-init/commit/52c76545c0f0ddd077141842ee4c23b531478160))
+* **devcontainer:** update shared image to a62b3480 ([#2141](https://github.com/evanharmon1/harmon-init/issues/2141)) ([0e5b657](https://github.com/evanharmon1/harmon-init/commit/0e5b657ab8c0670a413422f2383214d93021b03e))
+
 ## [5.22.1](https://github.com/evanharmon1/harmon-init/compare/v5.22.0...v5.22.1) (2026-11-25)
 
 
