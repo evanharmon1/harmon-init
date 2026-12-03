@@ -159,6 +159,7 @@ tasks:
       - task: test:oh-my-pi-pin
       - task: test:render-parity-cases
       - task: test:lint-hygiene
+      - task: test:yamllint-config
       - task: test:review-guidelines
       - task: test:claude-workflow-result
       - task: test:release-title
@@ -766,6 +767,11 @@ tasks:
     desc: Behavioral fixtures for lint-hygiene's trigger-phrase adjacency scan
     cmds:
       - ./scripts/test-lint-hygiene.sh
+
+  test:yamllint-config:
+    desc: Both yamllint configs skip untracked .git/ records and still fail a malformed tracked file
+    cmds:
+      - ./scripts/test-yamllint-config.sh
 
   test:release-title:
     desc: Unit-test the release-content title guard (require-release-title.sh)
