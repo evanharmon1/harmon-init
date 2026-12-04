@@ -8,6 +8,14 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.22.3](https://github.com/evanharmon1/harmon-init/compare/v5.22.2...v5.22.3) (2026-12-04)
+
+
+### Bug Fixes
+
+* **lint:** keep yamllint out of untracked .git/ run records ([#2153](https://github.com/evanharmon1/harmon-init/issues/2153)) ([faabfd6](https://github.com/evanharmon1/harmon-init/commit/faabfd686f42d7db4716c85e5ff99bff5ce5d66a)), closes [#2151](https://github.com/evanharmon1/harmon-init/issues/2151)
+* **template:** raise the ws security floor for GHSA-37g9-w4hg-h9qr ([#2154](https://github.com/evanharmon1/harmon-init/issues/2154)) ([54cf3fa](https://github.com/evanharmon1/harmon-init/commit/54cf3fa3266467288dd312b39748e33a552c05bf)), closes [#2152](https://github.com/evanharmon1/harmon-init/issues/2152)
+
 ## [5.22.2](https://github.com/evanharmon1/harmon-init/compare/v5.22.1...v5.22.2) (2026-11-29)
 
 
