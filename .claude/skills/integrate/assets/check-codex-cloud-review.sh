@@ -178,12 +178,13 @@ writes nothing and prints `{review_trigger, remediation, order}` where order
 is `after-ci` or `with-push`.
 
 `release --state FILE --note REASON` recovers a reserved cycle whose trigger
-was never posted (including a failed broker POST or a moved PR head). It
+was never attempted by the broker. It
 requires a reservation at least 10 minutes old by the local clock and a live,
 complete comment read proving no matching trigger exists at or after
 reserved_at minus 10 minutes, by any author. RELEASE_MARGIN_SEC=600 governs
 both the minimum age and fixed skew margin. Wait 10 minutes after a failed
-trigger before releasing. Attached triggers and indeterminate reads refuse.
+trigger before releasing. Attached triggers and indeterminate reads refuse. An outside POST
+that remains invisible beyond the margin is not excluded by this evidence.
 It records the old head, reserved_at and reason in superseded_reservations,
 refunds the charge taken by an untriggered first attempt in both the counters
 and the run-spend sidecar, and marks the reservation released. Releasing an
@@ -266,7 +267,9 @@ re-checks the head strictly and never waits.
 
 State locks are never reclaimed automatically. On lock-held, inspect the
 reported PID and age; removing a lock directory is an explicit human recovery
-action performed outside this helper.
+action performed outside this helper. On lock-inaccessible, inspect the
+reported path and error class; resolve directory access permissions manually.
+Neither path routes around a lock.
 EOF
     exit 2
 }
@@ -1037,20 +1040,11 @@ read_state() {
 
 acquire_state_lock() {
     parent=$(dirname "$state_file")
-    mkdir -p "$parent"
+    parent_err=$(mkdir -p "$parent" 2>&1 || true)
     lock_dir="${state_file}.lock"
-    if ! mkdir "$lock_dir" 2>/dev/null; then
-        lock_pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
-        lock_mtime=$(stat -c %Y "$lock_dir" 2>/dev/null ||
-            stat -f %m "$lock_dir" 2>/dev/null || true)
-        lock_now=$(date -u '+%s')
-        lock_age=unknown
-        if grep -Eq '^[0-9]+$' <<<"$lock_mtime" &&
-            [ "$lock_now" -ge "$lock_mtime" ]; then
-            lock_age="$((lock_now - lock_mtime))s"
-        fi
-        lock_holder=${lock_pid:-unknown}
-        die "lock-held: holder_pid=$lock_holder age=$lock_age; inspect and remove manually only when safe"
+    if ! mkdir_err=$(mkdir "$lock_dir" 2>&1); then
+        diag=$(state_lock_diagnosis "$lock_dir" "$mkdir_err" "$parent_err")
+        die "$diag"
     fi
     printf '%s\n' "$$" >"$lock_dir/pid" || {
         rmdir "$lock_dir" 2>/dev/null || true
@@ -1677,6 +1671,7 @@ codex_verdict_defs=$(
           def clean_sentence:
             "codex review: didn't find any major issues.";
           def body_text: (.body // "");
+          def receipt_marker: "<!-- codex-review-receipt:v1 -->";
           # first // "", never [0]: jq's "" | split("\n") is [], so an
           # empty body would pipe null into gsub and crash the whole program
           # with jq's own exit 5 — outside the documented code set
@@ -1688,7 +1683,7 @@ codex_verdict_defs=$(
             ($body | split("\n") |
               map(gsub("^[[:space:]]+|[[:space:]]+$"; "")) |
               until(length == 0 or .[0] != ""; .[1:])) as $lines |
-            if $lines[0] == "<!-- codex-review-receipt:v1 -->" then
+            if $lines[0] == receipt_marker then
               ($lines[1:] | until(length == 0 or .[0] != ""; .[1:]) | join("\n"))
             else $body end;
           def first_line:
@@ -1794,9 +1789,10 @@ codex_verdict_defs=$(
           # be permanently inert, re-blocking every PR and reproducing the #275
           # deadlock from the fail-closed side.
           #
-          # Clean verdicts use first_line after the optional leading receipt
-          # wrapper is removed. Carrier bodies continue to use the original
-          # body and cannot gain a clean verdict through their heading.
+          # Carrier parsing skips one exact leading receipt-marker line.
+          # Any other line containing "<!--" makes the body non-carrier.
+          # clean_body trims lines and skips leading blanks. The settled path
+          # matches the raw first line so unexpected markup still blocks.
           #
           # The heading match is loose about what sits between the hashes and
           # the words — "### Codex Review" and "### 💡 Codex Review" have both
@@ -1814,7 +1810,11 @@ codex_verdict_defs=$(
             if (length > 0) and (.[0] == "") then .[1:] | drop_leading_blanks
             else . end;
           def carrier_lines:
-            (body_text | ascii_downcase | split("\n") |
+            (body_text | split("\n") |
+              if .[0] == receipt_marker then .[1:] else . end |
+              # Reject extra comments even inside removable About boilerplate.
+              if any(.[]; contains("<!--")) then [] else . end |
+              map(ascii_downcase) |
               map(gsub("^[[:space:]]+|[[:space:]]+$"; "")) |
               drop_leading_blanks);
           def carrier_heading:
@@ -2458,9 +2458,9 @@ reserve)
     valid_sha "$head" || die "head must be a full 40-hex commit"
     valid_uint "$timeout_min" || die "timeout must be a positive integer"
     case "$attempt" in 1 | 2) ;; *) die "attempt must be 1 or 2" ;; esac
-    if [ -n "$run_id" ] || [ -n "$record_dir" ]; then
+    if { [ -n "$run_id" ] || [ -n "$record_dir" ]; } && [ "$attempt" = 1 ]; then
         [ "$timeout_min_set" = 1 ] ||
-            die "owner reserve with --run-id or --record requires explicit --timeout-min (10–15 minutes); no reservation was written"
+            die "owner reserve with --run-id or --record requires explicit --timeout-min of at least 10 minutes; no reservation was written"
         [ "$timeout_min" -ge 10 ] ||
             die "owner reserve with --run-id or --record requires --timeout-min of at least 10; no reservation was written"
     fi
@@ -3091,7 +3091,7 @@ reserve)
         --arg review_order "$review_order" \
         '{
           version:2,repo:$repo,pr:$pr,head:$head,attempt:$attempt,
-          phase:"reserved",reserved_at:$reserved_at,
+          phase:"reserved",reserved_at:$reserved_at, post_intent:false,
           trigger_comment_id:null,requested_at:null,
           previous_head_trigger_comment_id:$previous_head_trigger_comment_id,
           previous_trigger_comment_id:$previous_trigger_comment_id,
@@ -3138,6 +3138,8 @@ release)
         (.finder == null or ((.finder.trigger_mechanism // "review-comment") == "review-comment"
           and (.finder.trigger_body // "@codex review") == "@codex review"))' \
         "$state_file" >/dev/null || die "only an untriggered Codex reservation can be released"
+    jq -e 'has("post_intent") and .post_intent == false' "$state_file" >/dev/null ||
+        die "reservation has a POST intent or lacks a reliable marker; it cannot be refunded"
     state_repo=$(jq -r '.repo' "$state_file")
     state_pr=$(jq -r '.pr' "$state_file")
     release_reserved_at=$(jq -r '.reserved_at' "$state_file")
@@ -3147,7 +3149,7 @@ release)
         die "reservation time cannot be parsed"
     release_now_epoch=$(clock_epoch) || die "cannot read the local clock"
     [ "$release_now_epoch" -ge "$((release_reserved_epoch + RELEASE_MARGIN_SEC))" ] ||
-        die "wait 10 minutes after the reservation (and a failed trigger) before releasing"
+        die "wait 10 minutes after the reservation before releasing"
     release_scan_since=$(jq -nr --argjson at "$release_reserved_epoch" \
         --argjson margin "$RELEASE_MARGIN_SEC" '$at - $margin | todateiso8601') ||
         die "cannot compute the release scan boundary"
@@ -3164,8 +3166,9 @@ release)
     [ "$(jq 'length' <<<"$release_candidates")" = 0 ] ||
         die "a matching trigger exists; reconcile its attachment instead of releasing"
     # Only a first attempt took a charge. Releasing an unused retry must not
-    # refund the review that actually ran on attempt 1. State is written first;
-    # a later retry repairs the sidecar from this authoritative released state.
+    # refund the review that actually ran on attempt 1. Prepare and validate
+    # the sidecar copy first, write state, then rename the sidecar; a later
+    # retry repairs the sidecar from the authoritative released state.
     release_run=$(jq -r '.run_id // empty' "$state_file")
     release_spend="${state_file%.json}.spend.json"
     payload=$(jq --arg reason "$note" --arg at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '
@@ -3178,13 +3181,24 @@ release)
           [{head:.head,reserved_at:.reserved_at,reason:$reason,released_at:$at}]) |
         .phase = "released"
     ' "$state_file")
+    if [ -n "$release_run" ]; then
+        release_spend_input='{}'
+        if [ -f "$release_spend" ]; then
+            release_spend_input=$(cat "$release_spend") || die "cannot read spend sidecar; reservation unchanged"
+        fi
+        jq -e 'type == "object"' <<<"$release_spend_input" >/dev/null ||
+            die "invalid spend sidecar; reservation unchanged"
+        jq --arg r "$release_run" --argjson c "$(jq '.charged_cycles' <<<"$payload")" \
+            --argjson e "$(jq '.exempt_cycles' <<<"$payload")" \
+            '.[$r] = {charged:$c, exempt:$e}' <<<"$release_spend_input" >"${release_spend}.next" &&
+            jq -e --arg r "$release_run" --argjson c "$(jq '.charged_cycles' <<<"$payload")" \
+                --argjson e "$(jq '.exempt_cycles' <<<"$payload")" \
+                '.[$r] == {charged:$c, exempt:$e}' "${release_spend}.next" >/dev/null ||
+            die "cannot prepare spend sidecar; reservation unchanged"
+    fi
     write_state "$state_file" "$payload"
     if [ -n "$release_run" ]; then
-        { [ -f "$release_spend" ] || printf '{}' >"$release_spend"; } &&
-            jq --arg r "$release_run" --argjson c "$(jq '.charged_cycles' <<<"$payload")" \
-                --argjson e "$(jq '.exempt_cycles' <<<"$payload")" \
-                '.[$r] = {charged:$c, exempt:$e}' "$release_spend" >"${release_spend}.next" &&
-            mv "${release_spend}.next" "$release_spend" ||
+        mv "${release_spend}.next" "$release_spend" ||
             die "reservation released but spend sidecar repair failed; preserve released state and reconcile before removing it"
     fi
     release_state_lock
@@ -3984,10 +3998,10 @@ reap)
             # Only a candidate proven dead is worth locking, and only for the
             # unlink itself.
             reap_lock="${candidate}.lock"
-            if ! mkdir "$reap_lock" 2>/dev/null; then
+            if ! reap_err=$(mkdir "$reap_lock" 2>&1); then
                 reap_lock=
                 action=skipped
-                detail="state is locked by another shepherd"
+                detail=$(state_lock_diagnosis "${candidate}.lock" "$reap_err")
             elif [ "$(cat "$candidate" 2>/dev/null)" != "$state_snapshot" ]; then
                 # Rewritten (or removed) while we were asking GitHub — the
                 # answer we hold describes a file that no longer exists.
@@ -4039,8 +4053,8 @@ reap)
         # LEFT BEHIND. Pruning them read as tidiness and was a race:
         # `acquire_state_lock` does `mkdir -p "$parent"` and then
         # `mkdir "$lock_dir"` non-atomically, so an rmdir landing between the
-        # two makes the second call fail ENOENT — and its error says "state is
-        # locked by another shepherd", naming a lock that does not exist, for a
+        # two makes the second call fail ENOENT — reporting lock-inaccessible
+        # with missing-parent, naming a lock that does not exist, for a
         # reservation of a different PR that was entitled to proceed. An empty
         # directory costs an inode inside the git directory, is invisible to
         # `git status`, is never pushed, and is reused verbatim by the next
@@ -5563,10 +5577,11 @@ check)
     #
     # The badge test alone is not enough, for the reason the residual above
     # `verdict_class` records: an UNBADGED concern carries no marker. So a
-    # settled review's body must additionally be CARRIER-ONLY — heading, the
-    # pinned boilerplate sentence, whole-line Reviewed-commit metadata, the
-    # About block, and nothing else non-blank (`is_carrier_only`). Between the
-    # two tests the settled path has no free-text surface at all: a badge makes
+    # settled review's body must additionally be CARRIER-ONLY — optional leading
+    # receipt marker, heading, pinned boilerplate sentence, whole-line
+    # Reviewed-commit metadata, the About block, and nothing else non-blank
+    # (`is_carrier_only`). Between the two tests the settled path has no
+    # free-text surface at all: a badge makes
     # it `findings`, and any other prose makes it not-settled, which is also
     # `findings`.
     #

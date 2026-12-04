@@ -85,6 +85,68 @@ bounded_gh_call() {
     "$timeout_command" -k 1 "$budget" "$@"
 }
 
+# Returns diagnostic text for a failed state-lock acquisition.
+# Never modifies the filesystem, takes a lock, or invokes mkdir.
+state_lock_diagnosis() {
+    local lock_path=$1
+    local system_err=${2:-}
+    local parent_err=${3:-}
+
+    if [ -d "$lock_path" ]; then
+        local lock_pid lock_mtime lock_now lock_age lock_holder
+        lock_pid=$(cat "$lock_path/pid" 2>/dev/null || true)
+        lock_mtime=$(stat -c %Y "$lock_path" 2>/dev/null ||
+            stat -f %m "$lock_path" 2>/dev/null || true)
+        lock_now=$(date -u '+%s')
+        lock_age=unknown
+        if grep -Eq '^[0-9]+$' <<<"$lock_mtime" &&
+            [ "$lock_now" -ge "$lock_mtime" ]; then
+            lock_age="$((lock_now - lock_mtime))s"
+        fi
+        lock_holder=${lock_pid:-unknown}
+        printf 'lock-held: holder_pid=%s age=%s; inspect and remove manually only when safe\n' \
+            "$lock_holder" "$lock_age"
+        return 0
+    fi
+
+    local parent ancestor error_class
+    parent=$(dirname "$lock_path")
+    ancestor="$parent"
+    while [ ! -e "$ancestor" ] && [ -n "$ancestor" ] && [ "$ancestor" != "/" ] && [ "$ancestor" != "." ]; do
+        ancestor=$(dirname "$ancestor")
+    done
+
+    if { [ -e "$lock_path" ] || [ -L "$lock_path" ]; } && [ ! -d "$lock_path" ]; then
+        error_class="not-a-directory"
+    elif { [ -e "$ancestor" ] || [ -L "$ancestor" ]; } && [ ! -d "$ancestor" ]; then
+        error_class="not-a-directory"
+    elif [ -d "$ancestor" ] && { [ ! -w "$ancestor" ] || [ ! -x "$ancestor" ]; }; then
+        error_class="not-writable"
+    elif [ -d "$ancestor" ] && [ -w "$ancestor" ] && [ -x "$ancestor" ] && [ ! -e "$parent" ]; then
+        error_class="missing-parent"
+    else
+        error_class="unknown"
+    fi
+
+    local system_msg=""
+    if [ -n "$parent_err" ] && [ -n "$system_err" ] && [ "$parent_err" != "$system_err" ]; then
+        system_msg="${parent_err}; ${system_err}"
+    elif [ -n "$parent_err" ]; then
+        system_msg="$parent_err"
+    elif [ -n "$system_err" ]; then
+        system_msg="$system_err"
+    fi
+    system_msg=$(printf '%s' "$system_msg" | tr '\n' ' ' | sed -e 's/[[:space:]]*$//')
+
+    if [ -n "$system_msg" ]; then
+        printf 'lock-inaccessible: path=%s error_class=%s: %s; inspect path and permissions\n' \
+            "$lock_path" "$error_class" "$system_msg"
+    else
+        printf 'lock-inaccessible: path=%s error_class=%s; inspect path and permissions\n' \
+            "$lock_path" "$error_class"
+    fi
+}
+
 # Sourcing exports only helpers; no broker command or GitHub write runs.
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
     return 0
@@ -220,7 +282,10 @@ trigger)
         bounded_gh_call "$timeout_bin" 60 "$gh_bin" "$@"
     }
     trigger_lock="${state}.lock"
-    mkdir "$trigger_lock" 2>/dev/null || refuse "cycle state lock-held"
+    if ! mkdir_err=$(mkdir "$trigger_lock" 2>&1); then
+        diag=$(state_lock_diagnosis "$trigger_lock" "$mkdir_err")
+        refuse "cycle state $diag"
+    fi
     trap 'rm -f "$trigger_lock/pid"; rmdir "$trigger_lock" 2>/dev/null || true' EXIT
     printf '%s\n' "$$" >"$trigger_lock/pid"
     jq -e --arg repo "$repo" --argjson pr "$pr" '
@@ -247,9 +312,16 @@ trigger)
             jq -e --arg head "$reserved_head" '
                 .state == "OPEN" and .isDraft == true and .headRefOid == $head
             ' <<<"$pr_now" >/dev/null || refuse "PR is not an open draft on the reserved head"
+            # Persist intent under the checker lock before an uncertain POST.
+            intent_tmp="${state}.intent.$$"
+            jq '.post_intent = true' "$state" >"$intent_tmp" && mv "$intent_tmp" "$state" ||
+                refuse "cannot persist POST intent; no trigger was sent"
             trigger_id=$(gh api "repos/$repo/issues/$pr/comments" -f body='@codex review' --jq .id)
             ;;
         1)
+            intent_tmp="${state}.intent.$$"
+            jq '.post_intent = true' "$state" >"$intent_tmp" && mv "$intent_tmp" "$state" ||
+                refuse "cannot persist observed trigger; reservation remains unresolved"
             trigger_id=$(jq -r '.[0].id' <<<"$candidates")
             ;;
         *) refuse "anomaly: multiple matching triggers for this reservation" ;;
@@ -277,6 +349,9 @@ trigger)
     jq -e --arg head "$reserved_head" '
         .state == "OPEN" and .isDraft == true and .headRefOid == $head
     ' <<<"$pr_now" >/dev/null || refuse "PR is not an open draft on the reserved head"
+    intent_tmp="${state}.intent.$$"
+    jq '.post_intent = true' "$state" >"$intent_tmp" && mv "$intent_tmp" "$state" ||
+        refuse "cannot persist POST intent; no trigger was sent"
     # Do not exec: the EXIT trap must release the lock after the POST.
     gh api "repos/$repo/issues/$pr/comments" -f body="$trigger_body" --jq .id
     ;;

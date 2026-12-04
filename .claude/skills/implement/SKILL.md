@@ -622,7 +622,8 @@ on with the inline procedure.
    --exit "<rule>: <detail>"` (the next enabled stage — `review` after
    `challenge` only when review's cap is above 0 — otherwise `security`;
    `integration` once the draft PR exists), and `bind-pr` the draft.
-   Publish the PR-body projection with `render-dev-flow.sh publish` as
+   Publish the PR-body projection (`policy-disclosure` and
+   `deferred-findings`) with `render-dev-flow.sh`'s `publish` subcommand as
    `/review` does. `/integrate` then takes `--record <record_directory>` and
    records promotion with `promote`.
 6. **End the run either way.** A run that stops short of promotion — a
@@ -692,17 +693,28 @@ publishing.
   `Closes` hands GitHub permission to delete the issue from the backlog at
   merge — correct only when this PR finishes *every* acceptance criterion.
   Anything partial is `Refs`, and an umbrella issue is almost always `Refs`.
+  Put the delivery issue's reference on its own line in the PR body starting
+  with the keyword (`Closes #N`, or `Refs #N` for a non-closing reference)
+  optionally after a list marker, with no bold, label, or colon before or
+  between the keyword and the reference and never mid-sentence
+  (`retro/SKILL.md`).
   A `[HUMAN]` follow-up moved to its collector no longer holds the issue
   open.
 - Body says **what, why, and how it was verified** — name the gates you
   actually ran.
-- Move the deferred findings from step 6 into the body under a
-  `## Deferred findings` heading, one unchecked task-list item each
+- **Deferred findings:** before opening the PR, list the whole
+  deferred-findings directory and account for **every** file it holds, not
+  just this branch's — a branch renamed mid-change strands its notes under the
+  old name where nothing will look for them again. Where a dev-flow-v2 run
+  record exists, `render-dev-flow.sh`'s `publish` subcommand (`--sections
+  policy-disclosure,deferred-findings`) renders the sole `## Deferred findings`
+  section (do not write a hand-written one), and any deferred note from the
+  sidecar directory that the run record does not hold goes under a separate
+  `## Unrecorded deferred findings` heading as unchecked task-list items
+  (`- [ ] <file:line> — <finding>`) and is reported to the orchestrator.
+  Where no run record exists, move the deferred findings from step 6 into the
+  body under a `## Deferred findings` heading, one unchecked task-list item each
   (`- [ ] <file:line> — <finding>`), with enough detail to adjudicate later.
-  Before opening the PR, list the whole deferred-findings directory and account
-  for **every** file it holds, not just this branch's — a branch renamed
-  mid-change strands its notes under the old name where nothing will look for
-  them again.
 - **Push to a remote you can write to, named explicitly.** `$repo` from step 1
   is where the *issue* and the PR live; it is not necessarily where you may
   push. In a fork workflow the two differ — `$repo` is upstream, your writable
@@ -721,6 +733,15 @@ publishing.
 - `gh pr create --draft`, then fetch `headRefOid,isDraft` and require both the
   pushed SHA and `isDraft == true`. A non-draft result is not the normal
   publication path; stop and reconcile it before integrating.
+- **Publish and verify the rendered PR disclosure.** When a dev-flow-v2 run
+  record exists, publish `policy-disclosure` and `deferred-findings` with
+  `<support-dir>/render-dev-flow.sh publish --record <record> --repo "$repo" --pr <n> --head <sha> --sections policy-disclosure,deferred-findings`
+  (never hand-write the policy-disclosure block as prose), then pipe the live
+  PR body into `check-pr-body`:
+  `gh pr view <n> --repo "$repo" --json body -q .body | "<support-dir>/render-dev-flow.sh" check-pr-body`.
+  If `check-pr-body` fails, the PR-open step is incomplete: stop and report it.
+  Where no run record exists, warn that a retro will report the caps as unknown,
+  and carry on.
 - **Record the implementing model** as soon as the draft is confirmed: the
   four values `model-family`, `model`, `model-version` and `model-effort`
   (harmon-devkit#1262) for the model that **actually ran** this
@@ -750,7 +771,7 @@ publishing.
   than guessing one. Recording a retired version emits a warning and never
   makes it eligible for routing or execution: these four values are an
   after-the-fact record, not a model selector. A harness whose registry entry
-  declares **no** verified `efforts` (Antigravity, for one) records the other
+  declares **no** verified `efforts` (`claude-code-glm`, for one) records the other
   three values and leaves `model-effort` unset, printing `model-effort not
   recorded: harness <slug> declares no verified efforts`; a harness that does
   declare efforts still owes one from its list. Then it labels the PR on

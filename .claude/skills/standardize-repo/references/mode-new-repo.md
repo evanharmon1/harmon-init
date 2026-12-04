@@ -457,6 +457,9 @@ the canonical remote, then verify and commit both lineage fields together.
 
 ## 5. After generation — local setup & self-check
 
+Before running the commands below, set `RECONCILE_ROWS` to an absolute file
+path in your run scratch directory.
+
 ```bash
 cd <dest>
 
@@ -466,7 +469,7 @@ task install          # Brewfile deps (+ uv sync / pnpm install as applicable) +
 task verify           # lint + (template's) checks — the local merge gate
 
 # Skill self-check that the conventions actually landed:
-bash <skill-dir>/assets/verify-applied.sh <dest>
+bash <skill-dir>/assets/verify-applied.sh --reconcile-output "$RECONCILE_ROWS" .
 ```
 
 `<skill-dir>` is the root of this skill
@@ -474,6 +477,8 @@ bash <skill-dir>/assets/verify-applied.sh <dest>
 expected artifacts are present (e.g. `Taskfile.yml`, `lefthook.yml`, the
 `AGENTS.md` symlinks, `.github/workflows/`). Investigate any failure before
 proceeding.
+
+The verifier calls `reconcile-probe.sh` and keeps its ruleset advisory.
 
 **`web-app` / `web-astro` are conventions-only stubs.** A fresh render ships the
 DevOps tooling but **no application framework** — there is no `package.json`
@@ -501,3 +506,26 @@ companion reference:
   confirm badges, optional `task release:init`).
 - Then follow **`references/post-generation-checklist.md`** in this skill for the
   agent-driven walkthrough of that GitHub setup.
+
+## 7. Record the reconcile probe
+
+Once the target has a GitHub remote, record the `audit:github`, optional
+`audit:ruleset`, and `renovate-health` results in `reconcile`. Set
+`RECONCILE_ROWS` and `RENOVATE_ROW` to absolute paths in the run scratch
+directory before running from the target with `SKILL_DIR` set to the absolute
+skill directory. If no probe has run, or if the target's GitHub setup changed
+since the last probe, run `reconcile-probe.sh` before recording its rows:
+
+```bash
+"$SKILL_DIR/assets/reconcile-probe.sh" . > "$RECONCILE_ROWS"
+```
+
+Always run `renovate-health.sh` unconditionally (even when reusing an earlier
+reconcile probe), and include its row in `reconcile`:
+
+```bash
+"$SKILL_DIR/assets/renovate-health.sh" --checkout . > "$RENOVATE_ROW"
+```
+
+A fleet lane makes no GitHub-side write in this step. Return the combined array to
+the parent as described in [Fleet reports](./fleet-report.md#reconcile-probe).

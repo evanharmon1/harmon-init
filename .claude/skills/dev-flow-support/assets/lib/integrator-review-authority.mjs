@@ -7,7 +7,8 @@
 // snapshot through run-record.mjs's existing ruling mechanism.
 // Receipt admission consumes only those snapshots as cycle authority.
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, realpathSync, readdirSync } from 'node:fs'
 import { join, normalize, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -56,6 +57,25 @@ function authorityPath(common, runId, path, digest) {
 // every reader that counts human touchpoints must skip them.
 export function isAuthorityCapture(entry) {
   return entry?.kind === 'other' && typeof entry?.note === 'string' && entry.note.startsWith(`${AUTHORITY_NOTE_PREFIX} `)
+}
+
+// run-record.mjs appends a pre-cycle remediation admission to interventions[]
+// as automatic audit metadata.  A note is that admission only in the exact
+// writer shape, for this record's own run, and only while the record retains
+// the admission it names on a remediation transition; anything else, including
+// an exact-shape note whose admission the record does not retain, stays a human
+// touchpoint.  retro-run-report.mjs carries an identical copy.
+const ADMISSION_NOTE = /^pre-cycle-remediation-admission v1 sha256=([0-9a-f]{64}) \[ruling dev-flow-v2\/runs\/([^/\]\s]+)\/rulings\/\1 sha256=\1\]$/
+
+export function isAdmissionCapture(entry, record) {
+  const match = entry?.kind === 'other' && typeof entry?.note === 'string' ? ADMISSION_NOTE.exec(entry.note) : null
+  return match !== null && match[2] === record?.run_id && Array.isArray(record?.stage_transitions) &&
+    record.stage_transitions.some((transition) => transition?.remediation?.pre_cycle?.admission_digest === match[1])
+}
+
+// Machine bookkeeping in interventions[] that human-intervention metrics skip.
+export function isAutomaticCapture(entry, record) {
+  return isAuthorityCapture(entry) || isAdmissionCapture(entry, record)
 }
 
 // Intervention notes deliberately remain human-readable.  This parser owns the
@@ -157,6 +177,16 @@ export function consumedRequestTimes(entries, state) {
 }
 
 export function sameAuthoritySnapshot(left, right) {
+  if (left?.kind === 'reserve' && right?.kind === 'reserve') {
+    // The broker records this after reservation; it is not a changed request.
+    const withoutIntent = (snapshot) => {
+      if (!snapshot || typeof snapshot !== 'object') return snapshot
+      const copy = { ...snapshot }
+      delete copy.post_intent
+      return copy
+    }
+    return stable(withoutIntent(left.snapshot)) === stable(withoutIntent(right.snapshot))
+  }
   return stable(left?.snapshot) === stable(right?.snapshot)
 }
 
@@ -497,8 +527,16 @@ export function validateAuthority(authority, prior = [], record = null, options 
     if (snapshot.phase !== 'reserved' || snapshot.trigger_comment_id != null) {
       throw new Error('reserve authority must snapshot an un-attached checker reservation')
     }
-    if (!hasOwnerTimeout(snapshot)) {
+    if (Number(snapshot.attempt) === 1 && !hasOwnerTimeout(snapshot)) {
       throw new Error('reserve authority requires an explicit owner timeout of at least 10 minutes')
+    }
+    if (Number(snapshot.attempt) === 1) {
+      const predecessors = prior.filter((entry) => entry.kind === 'reserve' &&
+        authorityCoordinate(entry.authority.snapshot) === authorityCoordinate(snapshot) &&
+        entry.authority.snapshot.reserved_at !== snapshot.reserved_at)
+      if (predecessors.some((entry) => !reservationReleaseEvidence(entry, snapshot, prior))) {
+        throw new Error('replacement reserve must identify its released predecessor')
+      }
     }
     if (Number(snapshot.attempt) === 2) {
       const origin = parentDigest === undefined
@@ -633,36 +671,51 @@ export function authorityForEnvelope(record, envelope, options) {
 
 // Before a head move, retain the actual terminal integrator observation while
 // the reviewed head is still current. Never synthesize a historical role pass.
-export function assertTerminalReviewReceipted(record, state, { recordDir }) {
+export function assertTerminalReviewReceipted(record, state, { recordDir, catchUpHead }) {
   if (!['clean', 'findings'].includes(state?.last_reviewed_verdict) ||
       state.last_reviewed_head !== state.head) return
-  const head = state.carry?.attests_head ?? state.head
+  const attested = state.carry?.attests_head ?? state.head
+  // Catch-up must leave an admissible carry origin. A findings receipt still
+  // pays terminal cycle debt for reserve, remediation and superseded heads.
+  const requireClean = catchUpHead !== undefined && (state.head === catchUpHead || attested === catchUpHead)
+  const head = requireClean ? catchUpHead : attested
   const finder = state.finder?.slug ?? 'codex-cloud'
-  const found = terminalReviewHistory(record, recordDir).some((item) =>
-    item.head === head && item.cycles.some((cycle) => cycle.finder === finder && cycle.head === head &&
-      [0, 10].includes(cycle.exit_code) && cycle.cycle === state.charged_cycles + state.exempt_cycles &&
+  const receipts = terminalReviewHistory(record, recordDir).flatMap((item) =>
+    item.head !== head ? [] : item.cycles.filter((cycle) => cycle.finder === finder && cycle.head === head &&
+      [0, 10].includes(cycle.exit_code) &&
+      cycle.cycle === state.charged_cycles + state.exempt_cycles &&
       cycle.attempt === state.attempt && (state.trigger_comment_id == null
-        ? cycle.trigger_comment_id == null : String(cycle.trigger_comment_id) === String(state.trigger_comment_id))))
-  if (!found) throw new Error(`integration-receipt-required: ${finder} cycle ${state.charged_cycles + state.exempt_cycles} at ${head} is terminal but unreceipted; run integration-review-capture (reserve then terminal attach), dispatch the integrator and run receipt before catch-up or remediation. If reserve authority was never captured, stop for owner recovery; never invent a historical pass or reset counters.`)
+        ? cycle.trigger_comment_id == null : String(cycle.trigger_comment_id) === String(state.trigger_comment_id)))
+      .map((cycle) => item.verdict === 'clean' && cycle.exit_code === 0))
+  const label = `${finder} cycle ${state.charged_cycles + state.exempt_cycles} at ${head}`
+  if (receipts.length === 0) throw new Error(`integration-receipt-required: ${label} is terminal but unreceipted; run integration-review-capture (reserve then terminal attach), dispatch the integrator and run receipt before catch-up or remediation. If reserve authority was never captured, stop for owner recovery; never invent a historical pass or reset counters.`)
+  if (requireClean && !receipts.includes(true)) throw new Error(`integration-clean-receipt-required: ${label} has no admitted clean receipt; admit a clean replay receipt while this head is still current`)
+}
+
+// An omitted or empty set means every finder is gating.
+function normalizeAdvisoryFinders(advisoryFinders) {
+  return advisoryFinders instanceof Set ? advisoryFinders : new Set()
 }
 
 // Cycle receipts are the durable completion evidence. A completed retry pays
 // the same cycle's earlier attempt; neither stale files nor a moved PR head
-// can turn that cycle back into a debt.
-function remediationCycleReceipted(record, state, recordDir) {
+// can turn that cycle back into a debt. An advisory finder's receipted quota
+// answer (exit 15) is terminal and discharges remediation debt for that cycle.
+function remediationCycleReceipted(record, state, recordDir, advisoryFinders) {
   const finder = state.finder?.slug ?? 'codex-cloud'
+  const allowedExits = normalizeAdvisoryFinders(advisoryFinders).has(finder) ? [0, 10, 15] : [0, 10]
   return terminalReviewHistory(record, recordDir).some((item) => item.head === state.head &&
     item.cycles.some((cycle) => cycle.finder === finder && cycle.head === state.head &&
-      [0, 10].includes(cycle.exit_code) && cycle.cycle === state.charged_cycles + state.exempt_cycles &&
+      allowedExits.includes(cycle.exit_code) && cycle.cycle === state.charged_cycles + state.exempt_cycles &&
       cycle.attempt >= state.attempt && (cycle.attempt > state.attempt || state.trigger_comment_id == null ||
         String(cycle.trigger_comment_id) === String(state.trigger_comment_id))))
 }
 
 // This inventory depends only on retained reservations and admitted receipts.
 // A candidate copy is never a way to select which debt the run owes.
-export function unreceiptedReviewReservations(record, entries, { recordDir }) {
+export function unreceiptedReviewReservations(record, entries, { recordDir, advisoryFinders } = {}) {
   return entries.filter((entry) => entry.kind === 'reserve' &&
-    !remediationCycleReceipted(record, entry.authority.snapshot, recordDir))
+    !remediationCycleReceipted(record, entry.authority.snapshot, recordDir, advisoryFinders))
 }
 
 // Release history is owner-managed checker evidence, not independent authority.
@@ -713,14 +766,14 @@ export function releasedReviewReservation(reserve, state, entries) {
 
 // Live candidates add only reservations the record has not yet captured. An
 // admitted receipt settles a retained cycle without polling a historical head.
-export function assertRemediationReviewSettled(record, state, entries, { recordDir }) {
+export function assertRemediationReviewSettled(record, state, entries, { recordDir, advisoryFinders } = {}) {
   if (!validState(state) || state.run_id !== record.run_id) throw new Error('live checker state cannot be bound to this run')
   const reserves = entries.filter((entry) => entry.kind === 'reserve')
   if (reserves.some((entry) => releasedUnusedReviewReservation(entry, state, entries))) return
   if (!reserves.some((entry) => stable(reservationControls(entry.authority.snapshot)) === stable(reservationControls(state)))) {
     throw new Error('uncaptured reservation: live reservation has no retained reserve authority')
   }
-  if (remediationCycleReceipted(record, state, recordDir)) return
+  if (remediationCycleReceipted(record, state, recordDir, advisoryFinders)) return
   throw new Error('integration-receipt-required: live checker state has no admitted terminal receipt; finish polling, capture the terminal attach, dispatch the integrator and run receipt before remediation')
 }
 
@@ -737,18 +790,50 @@ function isCliEntry() {
 
 if (isCliEntry()) {
   try {
-    const [command, recordDir, stateFile] = process.argv.slice(2)
-    if (command !== 'require-receipt' || !recordDir || !stateFile || process.argv.length !== 5) {
-      throw new Error('usage: integrator-review-authority.mjs require-receipt RECORD_DIR STATE_FILE')
+    const [command, recordDir, stateFile, catchUpHead, ...extra] = process.argv.slice(2)
+    const validCommand = (command === 'require-receipt' && catchUpHead === undefined) ||
+      (command === 'require-catch-up-receipt' && SHA40.test(catchUpHead ?? ''))
+    if (!validCommand || !recordDir || !stateFile || extra.length > 0) {
+      throw new Error('usage: integrator-review-authority.mjs require-receipt RECORD_DIR STATE_FILE | require-catch-up-receipt RECORD_DIR STATE_FILE HEAD')
     }
-    const record = readJson(join(recordDir, 'run.json'))
+    const current = readJson(join(recordDir, 'run.json'))
     const state = readJson(stateFile)
-    if (!record?.run_id || !validState(state) || state.run_id !== record.run_id) throw new Error('cannot bind checker state to the owner record')
-    const binding = record.pr_bindings?.at(-1)
-    if (binding?.number !== state.pr || new URL(binding.url).pathname !== `/${state.repo}/pull/${state.pr}`) throw new Error('checker state does not match the run PR binding')
-    // Validate every retained authority before relying on its receipt history.
-    retainedAuthorities(record, { common: resolve(recordDir, '../../..'), runId: record.run_id })
-    assertTerminalReviewReceipted(record, state, { recordDir })
+    if (!current?.run_id || !validState(state)) throw new Error('cannot bind checker state to the owner record')
+    const matchesBinding = (record) => {
+      const binding = record.pr_bindings?.at(-1)
+      return binding?.number === state.pr && new URL(binding.url).pathname === `/${state.repo}/pull/${state.pr}`
+    }
+    if (!matchesBinding(current)) throw new Error('checker state does not match the run PR binding')
+    let ownerDir = recordDir
+    let record = current
+    if (state.run_id !== current.run_id) {
+      if (command !== 'require-catch-up-receipt' || (!/^[A-Za-z0-9._-]+$/.test(state.run_id ?? '') || ['.', '..'].includes(state.run_id))) {
+        throw new Error('cannot bind checker state to the owner record')
+      }
+      const common = realpathSync(resolve(recordDir, '../../..'))
+      const runs = realpathSync(join(common, 'dev-flow-v2', 'runs'))
+      ownerDir = realpathSync(join(runs, state.run_id))
+      if (ownerDir !== join(runs, state.run_id)) throw new Error('previous run directory is not canonical')
+      const ownerFile = join(ownerDir, 'run.json')
+      record = readJson(ownerFile)
+      const adjudicationDir = join(ownerDir, 'adjudications')
+      const files = existsSync(adjudicationDir) ? readdirSync(adjudicationDir).filter((name) => name.endsWith('.json')).sort() : []
+      const adjudications = files.length ? files.flatMap((name) => ['--adjudication', join(adjudicationDir, name)]) : ['--no-adjudications']
+      try {
+        execFileSync(process.execPath, [resolve(fileURLToPath(import.meta.url), '../../validate-result-schemas.mjs'), 'run', ownerFile, '--receipts', ownerFile, ...adjudications], { stdio: 'pipe' })
+      } catch { throw new Error('previous run record failed strict validation') }
+      if (record?.run_id !== state.run_id) throw new Error('previous run id does not match checker state')
+      if (!['capped', 'escalated', 'abandoned', 'ready-for-review'].includes(record.outcome) ||
+          record.outcome_transitions?.at(-1)?.outcome !== record.outcome) {
+        throw new Error('previous run is not terminal')
+      }
+      if (!matchesBinding(record)) throw new Error('previous run does not bind this PR')
+      if (!['clean', 'findings'].includes(state.last_reviewed_verdict) || state.last_reviewed_head !== state.head) {
+        throw new Error('previous run checker state has no terminal review to receipt')
+      }
+    }
+    retainedAuthorities(record, { common: resolve(ownerDir, '../../..'), runId: record.run_id })
+    assertTerminalReviewReceipted(record, state, { recordDir: ownerDir, catchUpHead })
   } catch (error) {
     process.stderr.write(`${error.message}\n`)
     process.exitCode = 1

@@ -19,10 +19,30 @@ import uuid
 
 
 SCHEMA = json.loads(Path(__file__).with_name('fleet-decisions.schema.json').read_text())
+REVIEW_SCOPE_KEYS = {'reviewerscope', 'reviewscope', 'reviewerconfig', 'reviewerconfiguration'}
+REVIEW_SCOPE_REFUSAL = ('specs/standardize-repo-fleet.md forbids branch-local reviewer configuration; '
+                        'use the canonical review guidelines and the PR body')
 
 
 class Invalid(ValueError):
     """Invalid decisions, schema, or lane citation."""
+
+
+def reviewer_scope_key(key):
+    return isinstance(key, str) and re.sub(r'[-_]', '', key.casefold()) in REVIEW_SCOPE_KEYS
+
+
+def contains_reviewer_scope(value):
+    pending = [value]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, dict):
+            if any(map(reviewer_scope_key, current)):
+                return True
+            pending.extend(current.values())
+        elif isinstance(current, list):
+            pending.extend(current)
+    return False
 
 
 def unique_object(pairs):
@@ -73,6 +93,8 @@ def validate(value, schema, path='$'):
         for key, child in value.items():
             rule = schema.get('properties', {}).get(key, schema.get('additionalProperties', True))
             if rule is False:
+                if reviewer_scope_key(key):
+                    raise Invalid(f"{path}.{key}: {REVIEW_SCOPE_REFUSAL}")
                 raise Invalid(f"{path}.{key}: unknown key")
             if isinstance(rule, dict):
                 validate(child, rule, f'{path}.{key}')
@@ -112,7 +134,6 @@ def decisions_index(data, warn_legacy=False):
                 datetime.date.fromisoformat(entry['approved_on'])
             except ValueError as error:
                 raise Invalid(f'{entry_id}: invalid approval date') from error
-            structured_ruling(entry, release, warn_legacy=warn_legacy)
             seen[entry_id] = (release, entry)
     for entry_id, (_, entry) in seen.items():
         for superseded_id in entry.get('supersedes', []):
@@ -139,6 +160,8 @@ def decisions_index(data, warn_legacy=False):
     for entry_id, (_, entry) in seen.items():
         for superseded_id in entry.get('supersedes', []):
             replacements.setdefault(superseded_id, set()).add(entry_id)
+    for entry_id, (release, entry) in seen.items():
+        structured_ruling(entry, release, warn_legacy=warn_legacy, active=entry_id not in replacements)
     return seen, set(data['releases']), replacements
 
 
@@ -199,7 +222,7 @@ def validate_answer(key, answer, release):
             raise Invalid('model_rulings must be an object')
 
 
-def structured_ruling(entry, release, warn_legacy=False):
+def structured_ruling(entry, release, warn_legacy=False, active=True):
     """Recognize and validate reserved question payloads; retain free-form v1."""
     try:
         payload = json.loads(entry['ruling'], object_pairs_hook=unique_object)
@@ -209,13 +232,17 @@ def structured_ruling(entry, release, warn_legacy=False):
         return None
     if not isinstance(payload, dict):
         return None
+    key = payload.get('key')
+    if reviewer_scope_key(key) or contains_reviewer_scope(payload):
+        if active:
+            raise Invalid(f'{entry["id"]}: {REVIEW_SCOPE_REFUSAL}')
+        if reviewer_scope_key(key):
+            return None
     if 'schema_version' not in payload:
-        key = payload.get('key')
         if warn_legacy and isinstance(key, str) and key in KEYS:
             print(f'{entry["id"]}: key {key} is treated as legacy text; '
                   'adding "schema_version": 1 makes it a structured ruling', file=sys.stderr)
         return None
-    key = payload.get('key')
     if (type(payload.get('schema_version')) is not int or payload['schema_version'] != 1
             or not isinstance(key, str) or key not in KEYS or 'answer' not in payload):
         raise Invalid(f'{entry["id"]}: invalid start-of-run ruling payload')
@@ -270,6 +297,8 @@ def inventory_rows(path):
 
 
 def validate_answers(answers, rows, release):
+    if contains_reviewer_scope(answers):
+        raise Invalid(REVIEW_SCOPE_REFUSAL)
     if set(answers) != KEYS:
         raise Invalid('answers must contain exactly the fixed question keys')
     for key in KEYS - {'copier_answers'}:
@@ -373,9 +402,145 @@ def write_answers(path, data, release, answers, approver, approved_on):
             temporary.unlink(missing_ok=True)
 
 
+def standardize_profile(carrier, source):
+    sections = []
+    profile = None
+    fence = None
+    found_end = False
+    for line in carrier.splitlines(keepends=True):
+        if line.startswith('<!-- END SHARED REVIEW GUIDELINES -->'):
+            found_end = True
+            break
+        marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line)
+        if fence is not None:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = None
+        elif marker:
+            fence = marker[1]
+        elif re.match(r'^## Standardize profile[ \t]*$', line):
+            profile = []
+            sections.append(profile)
+            continue
+        elif line.startswith(('# ', '## ')):
+            profile = None
+        if profile is not None:
+            profile.append(line)
+    if profile is not None and fence is not None:
+        raise Invalid(f'{source}: unclosed code fence in Standardize profile section')
+    if len(sections) != 1:
+        raise Invalid(f'{source}: expected one Standardize profile section')
+    if not found_end:
+        raise Invalid(f'{source}: missing END SHARED REVIEW GUIDELINES marker after Standardize profile')
+    return ''.join(sections[0]).strip()
+
+
+def _inline_cell(value):
+    text = str(value).replace('\r', ' ').replace('\n', ' ').replace('|', '\\|')
+    if '`' in text:
+        return text.replace('`', "'")
+    return f'`{text}`'
+
+
+def render_floors_section(floors_report, expected_target_commit):
+    try:
+        raw = Path(floors_report).read_text(encoding='utf-8')
+        data = json.loads(raw)
+    except (OSError, json.JSONDecodeError) as error:
+        raise Invalid(f'invalid or missing floors report {floors_report}: {error}') from error
+    if not isinstance(data, dict) or data.get('schema_version') != 1:
+        raise Invalid(f'invalid floors report {floors_report}: expected schema_version 1 object')
+    target_commit = data.get('target_commit')
+    if not isinstance(target_commit, str) or target_commit != expected_target_commit:
+        raise Invalid(
+            f'invalid floors report {floors_report}: '
+            f'target_commit {target_commit!r} does not match template commit {expected_target_commit!r}'
+        )
+    status = data.get('status')
+    if status not in ('ok', 'unknown'):
+        raise Invalid(f'invalid floors report {floors_report}: unsupported status {status!r}')
+    lines = ['### Toolchain floors', '']
+    if status == 'unknown':
+        lines.append('`floors: unknown (no declaration)` — target release ships no `toolchain-floors.json`; '
+                     'no floor changes applied.')
+        return '\n'.join(lines)
+
+    raised = data.get('raised_pins')
+    unverified = data.get('unverified_pins', [])
+    pinless = data.get('pinless_floors', [])
+    if not isinstance(raised, list) or not isinstance(unverified, list) or not isinstance(pinless, list):
+        raise Invalid(
+            f'invalid floors report {floors_report}: '
+            'raised_pins, unverified_pins, and pinless_floors must be arrays'
+        )
+    if raised:
+        lines.extend(['| Tool | Path | Old value | New value |', '| --- | --- | --- | --- |'])
+        for item in raised:
+            if not isinstance(item, dict) or not all(isinstance(item.get(k), str) and item.get(k)
+                                                     for k in ('tool', 'path', 'old_value', 'new_value')):
+                raise Invalid(f'invalid floors report {floors_report}: malformed raised_pins entry')
+            lines.append(
+                f"| {_inline_cell(item['tool'])} | {_inline_cell(item['path'])} "
+                f"| {_inline_cell(item['old_value'])} | {_inline_cell(item['new_value'])} |"
+            )
+    elif unverified:
+        lines.append('Toolchain floors: none changed '
+                     '(not all floors verified — unverified pins require manual review).')
+    else:
+        lines.append('Toolchain floors: none (no repository pins changed).')
+
+    if unverified:
+        lines.extend(['', 'Unverified pins (manual review required):', '',
+                      '| Tool | Path | Observed | Reason |', '| --- | --- | --- | --- |'])
+        for item in unverified:
+            if not isinstance(item, dict) or not all(isinstance(item.get(k), str) and item.get(k)
+                                                     for k in ('tool', 'path', 'current_value', 'reason')):
+                raise Invalid(f'invalid floors report {floors_report}: malformed unverified_pins entry')
+            lines.append(
+                f"| {_inline_cell(item['tool'])} | {_inline_cell(item['path'])} "
+                f"| {_inline_cell(item['current_value'])} | {_inline_cell(item['reason'])} |"
+            )
+
+    if pinless:
+        parts = []
+        for item in pinless:
+            if not isinstance(item, dict) or not all(isinstance(item.get(k), str) and item.get(k)
+                                                     for k in ('tool', 'old_value', 'new_value')):
+                raise Invalid(f'invalid floors report {floors_report}: malformed pinless_floors entry')
+            parts.append(f"{_inline_cell(item['tool'])} ({_inline_cell(item['old_value'])} -> "
+                         f"{_inline_cell(item['new_value'])})")
+        lines.extend(['', f"Pinless floor requirements: {', '.join(parts)}."])
+    return '\n'.join(lines)
+
+
+def render_review_scope(template_checkout, template_commit, release, repository, floors_report=None):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.+_-]*', release):
+        raise Invalid('invalid review scope release')
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repository):
+        raise Invalid('invalid review scope repository')
+    if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', template_commit):
+        raise Invalid('review scope requires the full template commit ID')
+    source = f'{template_commit}^{{commit}}:template/docs/review-guidelines.md'
+    result = subprocess.run(
+        ['git', '--no-replace-objects', '-C', str(template_checkout), 'cat-file', 'blob',
+         source],
+        capture_output=True, encoding='utf-8',
+    )
+    if result.returncode:
+        raise Invalid(f'{template_checkout}: cannot read release carrier {source}: {result.stderr.strip()}')
+    profile = standardize_profile(result.stdout, source)
+    if not profile:
+        raise Invalid(f'{source}: empty Standardize profile section')
+    floors = f'\n{render_floors_section(floors_report, template_commit)}' if floors_report is not None else ''
+    template = Path(__file__).with_name('review-scope.md').read_text(encoding='utf-8')
+    values = {'release': release, 'repository': repository, 'profile': profile, 'floors': floors}
+    return re.sub(r'\n?\{\{(release|repository|profile|floors)\}\}', lambda match: (
+        ('\n' if match[0].startswith('\n') and values[match[1]] else '') + values[match[1]]
+    ), template)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('file', type=Path)
+    parser.add_argument('file', type=Path, nargs='?')
     parser.add_argument('--release')
     parser.add_argument('--repository')
     parser.add_argument('--require', action='append', default=[], metavar='ID')
@@ -383,6 +548,11 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--questions', action='store_true', help='render questions and reusable answers as JSON')
     mode.add_argument('--record-answers', type=Path, help='parent-only: record a complete reviewed answers object')
+    mode.add_argument('--render-review-scope', type=Path, metavar='TEMPLATE_CHECKOUT',
+                      help='render the lane and PR scope from a pinned harmon-init carrier')
+    parser.add_argument('--template-commit', help='remote-verified template commit for --render-review-scope')
+    parser.add_argument('--floors-report', type=Path,
+                        help='branch-keyed toolchain floors report for --render-review-scope at handoff')
     parser.add_argument('--inventory', type=Path, help='inventory projection with repositories: [{repository, wave}]')
     parser.add_argument('--approved-by')
     parser.add_argument('--approved-on', default=datetime.date.today().isoformat())
@@ -395,7 +565,21 @@ def main():
         parser.error('--record-answers needs --approved-by after explicit maintainer approval')
     if (args.questions or args.record_answers) and (args.require or args.require_key):
         parser.error('question collection and lane requirements are exclusive')
+    if args.render_review_scope and (not args.release or not args.repository or not args.template_commit
+                                     or args.file or args.require or args.require_key):
+        parser.error('--render-review-scope needs --release, --repository and --template-commit '
+                     'without a decisions file or lane requirements')
+    if args.template_commit and not args.render_review_scope:
+        parser.error('--template-commit requires --render-review-scope')
+    if args.floors_report and not args.render_review_scope:
+        parser.error('--floors-report requires --render-review-scope')
+    if not args.render_review_scope and args.file is None:
+        parser.error('a decisions file is required')
     try:
+        if args.render_review_scope:
+            print(render_review_scope(args.render_review_scope, args.template_commit,
+                                      args.release, args.repository, args.floors_report), end='')
+            return 0
         data = load(args.file)
         if args.questions or args.record_answers:
             rows = inventory_rows(args.inventory)
@@ -434,7 +618,8 @@ def main():
         print(json.dumps({'schema_version': 1, 'decisions': selected}, indent=2))
         return 0
     except (Invalid, OSError, ValueError, subprocess.CalledProcessError) as error:
-        print(f'fleet-decisions: {args.file}: {error}', file=sys.stderr)
+        source = f'{args.file}: ' if args.file else ''
+        print(f'fleet-decisions: {source}{error}', file=sys.stderr)
         return 1
 
 

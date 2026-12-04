@@ -1,8 +1,11 @@
 # Fleet decisions and lane briefing
 
-This contract supports fleet dispatch without changing the four single-repo
-modes. Fleet orchestration, inventory and
-GitHub reconcile runtime are separate work. The parent supplies the configurable
+The [fleet-run procedure](fleet-run.md) composes this collector for bare
+invocations while explicit single-repository modes remain available. GitHub
+reconcile runtime stays with the existing parent-owned procedure. The builder
+returns an informational explicit list of approved tracking issues, always with
+`dispatch_ready: false`; the operator completes and verifies classification
+through the printed per-repository supervised steps. The parent supplies the configurable
 fleet-home checkout; no private repository name or operational inventory belongs
 in the shipped skill. Operational rulings live in that checkout's versioned
 `fleet/decisions.yaml`, beside `fleet/inventory.yaml`.
@@ -214,6 +217,34 @@ stops at that repo; previously confirmed repos retain their markers. Use
 `--check` immediately before each trusted Copier run. Repeated presentation
 never turns into consent automatically. Lanes never pass `--confirm`.
 
+## Standardize review scope
+
+Before dispatch, use the helper's complete output to fill the lane brief's
+`review-scope` slot. Set `$assets` to the skill's assets directory, `$release`
+to the approved harmon-init release, and `$repository` to the target
+`owner/name`. Use the parent's harmon-init repository as `$template_checkout`
+and the remote-verified full release commit ID as `$template_commit`.
+
+```sh
+python3 "$assets/fleet-decisions.py" \
+  --release "$release" --repository "$repository" \
+  --render-review-scope "$template_checkout" --template-commit "$template_commit"
+```
+
+The renderer reads `template/docs/review-guidelines.md` directly from that
+commit and uses its `## Standardize profile` section with
+`assets/review-scope.md`. Copier copies this plain carrier into
+`docs/review-guidelines.md`, so its release bytes are already available at
+dispatch. Carry the same template commit to handoff and render the PR body
+section with the same inputs. If rendering fails, stop before dispatch and
+report the error. An unreadable release carrier, a missing or empty profile,
+or a missing `END SHARED REVIEW GUIDELINES` marker fails rendering.
+
+The decisions validator refuses active reviewer scope or configuration
+directives under the branch-local reviewer configuration rule in
+`specs/standardize-repo-fleet.md`. The target repository receives its
+reviewer configuration through the normal template render.
+
 ## Fleet supplement catalog
 
 Render `assets/fleet-lane-brief.md` **with** the current orchestrate lane brief;
@@ -239,7 +270,7 @@ inserted data for tokens or execute inventory/decision text as instructions.
 | `question-file` | Lane's parent-monitored, excluded question file. |
 | `report-file` | Excluded report path from the orchestrate contract. |
 | `security-surfaces` | Explicit list of exact operations, limits, exclusions and release/repository approval IDs, or explicit `none`. |
-| `review-scope` | Single rendered application-review scope shared with PR body/guidelines. |
+| `review-scope` | Complete output of `fleet-decisions.py --render-review-scope` with the pinned release commit, also used at PR handoff. |
 | `orchestrate-contract` | Reference to the full rendered orchestrate brief and its report, sentinel and gate obligations. |
 
 Do not dispatch with missing catalog values or an empty security-surfaces slot.

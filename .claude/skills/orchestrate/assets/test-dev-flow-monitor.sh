@@ -940,7 +940,7 @@ pass "reserve refuses after activation when tools become stale, without durable 
 node --input-type=module - "$tool_root" "$tmp" <<'NODE'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 const [tools, temporary] = process.argv.slice(2)
@@ -948,8 +948,15 @@ process.argv[1] = tools
 const assets = join(tools, 'ai/skills/universal/orchestrate/assets')
 const { chainDigest } = await import(join(assets, '../../dev-flow-support/assets/run-record.mjs'))
 const fixture = join(tools, 'ai/schemas/fixtures')
-const repo = join(temporary, 'resume-only')
+// Reach the fixture through a symlinked prefix on every platform: Git reports the state root
+// symlink-resolved (as macOS does for /var and /tmp), while the brief keeps the symlinked spelling.
+const linkBase = join(temporary, 'resume-link')
+mkdirSync(join(temporary, 'resume-real'))
+symlinkSync(join(temporary, 'resume-real'), linkBase)
+const repo = join(linkBase, 'resume-only')
 mkdirSync(repo)
+const canonicalRepo = realpathSync(repo)
+assert.notEqual(canonicalRepo, repo, 'fixture must reach its state root through a symlink')
 const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim()
 git('init', '-q', '-b', '935-plan')
 writeFileSync(join(repo, 'agent-registry.json'), JSON.stringify({ finders: [{ trusted_actor_id: '424242' }] }))
@@ -1020,7 +1027,7 @@ assert.equal(view.lanes[0].local_branch_head, head)
 assert.equal(view.undispatched.length, 1)
 assert.match(view.terminal_pointers, /would remove .*run-terminal/)
 assert.ok(view.watcher.argv.includes('planning:935-plan:a1:bound/delivery:cloud'))
-assert.equal(view.watcher.argv[view.watcher.argv.indexOf('--registry') + 1], join(repo, 'agent-registry.json'))
+assert.equal(view.watcher.argv[view.watcher.argv.indexOf('--registry') + 1], join(canonicalRepo, 'agent-registry.json'))
 assert.equal(view.watcher.argv[view.watcher.argv.indexOf('--registry-revision') + 1], head)
 // Nested invocation must emit the same root-bound, executable watcher command.
 const nested = join(repo, 'nested', 'directory')
@@ -1096,6 +1103,21 @@ const unavailable = JSON.parse(invoke().stdout).lanes[0]
 assert.equal(unavailable.lane_status_freshness, 'unverifiable')
 assert.equal(unavailable.local_branch_head, null)
 assert.equal(unavailable.lane_status.head, head)
+// The symlinked spelling is accepted above; a brief naming another valid run directory or pointer is refused.
+const decoyDir = join(linkBase, 'decoy-run')
+save(join(decoyDir, 'run.json'), run)
+const decoyPointer = join(linkBase, 'decoy-active.json')
+save(decoyPointer, json(pointer))
+for (const [field, original, value] of [['record_directory', runDir, decoyDir],
+  ['active_state_path', pointer, decoyPointer]]) {
+  const from = `"${field}":` + JSON.stringify(original)
+  assert.ok(brief.includes(from), `fixture brief lacks ${field}`)
+  save(join(runDir, 'lane-brief-a1.md'), brief.replace(from, `"${field}":` + JSON.stringify(value)))
+  const refused = invoke()
+  assert.equal(refused.status, 1, refused.stdout + refused.stderr)
+  assert.match(refused.stdout + refused.stderr, /brief paths differ from durable identity/)
+  assert.equal(JSON.parse(refused.stdout).watcher, null)
+}
 save(join(runDir, 'lane-brief-a1.md'), brief)
 // Missing pins and unreadable immutable registry objects never select current trust.
 const originalPointer = json(pointer)
@@ -1443,7 +1465,9 @@ const monitorFile = join(dir(fences), 'monitor.json')
 const monitor = json(monitorFile)
 for (const budget of [{ reservations: monitor.agent_run_budget.reservations }, { max_agent_runs: '2', reservations: [] }, { max_agent_runs: 2, reservations: 'a' },
   { max_agent_runs: 2, reservations: [null] }, { max_agent_runs: 2, reservations: [{ event: 'a', ordinal: 'x' }] },
-  { max_agent_runs: 2, reservations: [{ ordinal: 1 }] }]) {
+  { max_agent_runs: 2, reservations: [{ ordinal: 1 }] },
+  { max_agent_runs: 2, reservations: [{ event: '', ordinal: 1 }] },
+  { max_agent_runs: 2, reservations: [{ event: 'a', ordinal: 0 }] }]) {
   save(monitorFile, { ...monitor, agent_run_budget: budget })
   const malformed = lanesOf(invoke())[1]
   assert.equal(malformed.budgets.agent_runs.status, 'missing')
@@ -1471,6 +1495,15 @@ const stageCase = (options, mutate = () => {}) => {
 const fresh0 = stageCase({ current: 'kickoff', status: { state: 'working' } })
 assert.ok(!fresh0.conditions.some(entry => entry.kind === 'status-stage-mismatch'), JSON.stringify(fresh0.conditions))
 assert.equal(fresh0.next.action, 'await-lane')
+// Both lane stages that can report before confidence work agree with every
+// run stage that precedes challenge/review.
+for (const runStage of ['kickoff', 'claim', 'implement', 'verify']) {
+  for (const laneStage of ['implement', 'verify']) {
+    const compatible = stageCase({ current: runStage, status: { state: 'working', stage: laneStage } })
+    assert.ok(!compatible.conditions.some(entry => entry.kind === 'status-stage-mismatch'), `${runStage}/${laneStage}: ${JSON.stringify(compatible.conditions)}`)
+    assert.equal(compatible.next.action, 'await-lane', `${runStage}/${laneStage}`)
+  }
+}
 // The handoff window: the lane reports integration before the owner records the transition out of security.
 const window = stageCase({ current: 'security', status: { state: 'handoff', stage: 'integration' } })
 assert.ok(!window.conditions.some(entry => entry.kind === 'status-stage-mismatch'), JSON.stringify(window.conditions))
@@ -1482,6 +1515,12 @@ assert.equal(stageClash.next.action, 'verify-live-state')
 // an older status predates the run's current stage and says nothing about it,
 const olderStatus = stageCase({ current: 'challenge', status: { state: 'working', stage: 'verify', updated_at: '2026-08-29T08:00:00Z' } })
 assert.ok(!olderStatus.conditions.some(entry => entry.kind === 'status-stage-mismatch'))
+const olderDecision = stageCase({ current: 'challenge', status: {
+  state: 'decision-request', stage: 'verify', request_id: 'old-request', updated_at: '2026-08-29T08:00:00Z',
+} })
+assert.equal(olderDecision.next.action, 'verify-live-state')
+assert.ok(!olderDecision.pending_decisions.some(entry => entry.kind === 'decision-request'))
+assert.ok(!olderDecision.conditions.some(entry => entry.kind === 'resume-blocked'))
 // and handoff is compatible only with the stage it leads, not with an unrelated run stage.
 const wrongWindow = stageCase({ current: 'verify', status: { state: 'handoff', stage: 'integration' } })
 assert.ok(wrongWindow.conditions.some(entry => entry.kind === 'status-stage-mismatch'))
@@ -1527,5 +1566,133 @@ assert.equal(undispatched.status, 0, undispatched.stderr)
 assert.deepEqual(JSON.parse(undispatched.stdout).checkpoint.undispatched, ['fences'])
 console.log('  PASS: resume checkpoint projects scope, budgets, pending decisions and next action with provenance, compactly and read-only')
 NODE
+
+# ── #1915: agent-run tuple reservation and no-required-artifact reconciliation ──
+echo ""
+echo "--- Agent-run tuple reservation and reconciliation (#1915) ---"
+tuple_registry="$(jq '. + {trusted_orchestrator_actor_ids: [12345]}' "${source_root}/agent-registry.json")"
+setup_fixture "$tuple_registry"
+tuple_branch="tuple-branch"
+tuple_run="run-agent-tuple"
+tuple_active="$("$MONITOR" active-path --branch "$tuple_branch" --repo-root "$FIXTURE_REPO")"
+tuple_state="$("$MONITOR" state-path --run-id "$tuple_run" --repo-root "$FIXTURE_REPO")"
+activate_run "$FIXTURE_REPO" "$tuple_run" "$tuple_branch" "$FIXTURE_REV" >/dev/null
+
+# Backwards-compatible call without tuple flags behaves identically.
+legacy_out="$("$MONITOR" reserve-agent-run --state "$tuple_state" --event evt-legacy \
+    --max-agent-runs 4 --writer feature-owner --active-state "$tuple_active" \
+    --run-id "$tuple_run" --branch "$tuple_branch" --generation 1 --repo-root "$FIXTURE_REPO")"
+grep -qF 'reserved agent-run evt-legacy 1/4' <<<"$legacy_out" ||
+    fail "legacy reserve-agent-run output changed: $legacy_out"
+jq -e '.agent_run_budget.reservations[0] == {event: "evt-legacy", ordinal: 1}' "$tuple_state" >/dev/null ||
+    fail "legacy reserve-agent-run altered reservation shape"
+
+# Partial tuple flags and stage outside run vocabulary must refuse without writes.
+before_invalid="$(cat "$tuple_state")"
+for invalid_spec in \
+    'partial:--harness:claude-code:--role:integrator' \
+    'bad_stage:--harness:claude-code:--model:haiku:--effort:low:--role:integrator:--stage:integrate'; do
+    case_name="${invalid_spec%%:*}"
+    rest="${invalid_spec#*:}"
+    IFS=':' read -r -a extra_flags <<<"$rest"
+    inv_rc=0
+    "$MONITOR" reserve-agent-run --state "$tuple_state" --event "evt-$case_name" \
+        --max-agent-runs 4 --writer feature-owner --active-state "$tuple_active" \
+        --run-id "$tuple_run" --branch "$tuple_branch" --generation 1 --repo-root "$FIXTURE_REPO" \
+        "${extra_flags[@]}" >/dev/null 2>&1 || inv_rc=$?
+    [ "$inv_rc" -ne 0 ] || fail "reserve-agent-run accepted invalid case: $case_name"
+    [ "$(cat "$tuple_state")" = "$before_invalid" ] || fail "invalid reserve-agent-run ($case_name) modified monitor.json"
+done
+
+# Full tuple reservation records (harness, model, effort, role, stage), allows empty effort, and enforces re-arm parity.
+tuple_out="$("$MONITOR" reserve-agent-run --state "$tuple_state" --event evt-integrator-1 \
+    --max-agent-runs 4 --writer feature-owner --active-state "$tuple_active" \
+    --run-id "$tuple_run" --branch "$tuple_branch" --generation 1 --repo-root "$FIXTURE_REPO" \
+    --harness claude-code-glm --model flash --effort "" --role integrator --stage integration)"
+grep -qF 'reserved agent-run evt-integrator-1 2/4' <<<"$tuple_out" ||
+    fail "tuple reserve-agent-run output mismatch: $tuple_out"
+jq -e '
+    .agent_run_budget.reservations[1] == {
+        event: "evt-integrator-1",
+        ordinal: 2,
+        tuple: {harness: "claude-code-glm", model: "flash", effort: "", role: "integrator", stage: "integration"}
+    }
+' "$tuple_state" >/dev/null || fail "tuple was not recorded accurately in monitor.json"
+
+rearm_out="$("$MONITOR" reserve-agent-run --state "$tuple_state" --event evt-integrator-1 \
+    --max-agent-runs 4 --writer feature-owner --active-state "$tuple_active" \
+    --run-id "$tuple_run" --branch "$tuple_branch" --generation 1 --repo-root "$FIXTURE_REPO" \
+    --harness claude-code-glm --model flash --effort "" --role integrator --stage integration)"
+grep -qF 'adopt agent-run evt-integrator-1 2/4' <<<"$rearm_out" ||
+    fail "identical tuple re-arm did not adopt: $rearm_out"
+
+rearm_conflict_rc=0
+"$MONITOR" reserve-agent-run --state "$tuple_state" --event evt-integrator-1 \
+    --max-agent-runs 4 --writer feature-owner --active-state "$tuple_active" \
+    --run-id "$tuple_run" --branch "$tuple_branch" --generation 1 --repo-root "$FIXTURE_REPO" \
+    --harness claude-code-glm --model flash --effort high --role integrator --stage integration >/dev/null 2>&1 || rearm_conflict_rc=$?
+[ "$rearm_conflict_rc" -ne 0 ] || fail "conflicting tuple re-arm should be refused"
+
+# Reconcile no-required-artifact preserves slot/tuple, is idempotent, and blocks re-arming or completed rewrites.
+obs_no_artifact="$tmp/obs-no-artifact.json"
+jq -n '{event: "evt-integrator-1", status: "no-required-artifact"}' >"$obs_no_artifact"
+rec_out="$("$MONITOR" reconcile-agent-run --state "$tuple_state" --event evt-integrator-1 \
+    --observed "$obs_no_artifact" --active-state "$tuple_active" --run-id "$tuple_run" \
+    --branch "$tuple_branch" --generation 1 --repo-root "$FIXTURE_REPO")"
+grep -qF 'reconciled agent-run evt-integrator-1 no-required-artifact' <<<"$rec_out" ||
+    fail "reconcile-agent-run output mismatch: $rec_out"
+jq -e '
+    (.agent_run_budget.reservations | length) == 2 and
+    .agent_run_budget.reservations[1].ordinal == 2 and
+    .agent_run_budget.reservations[1].outcome == "no-required-artifact" and
+    .agent_run_budget.reservations[1].tuple.stage == "integration"
+' "$tuple_state" >/dev/null || fail "no-required-artifact reconciliation modified budget or lost tuple"
+
+rec_repeat="$("$MONITOR" reconcile-agent-run --state "$tuple_state" --event evt-integrator-1 \
+    --observed "$obs_no_artifact" --active-state "$tuple_active" --run-id "$tuple_run" \
+    --branch "$tuple_branch" --generation 1 --repo-root "$FIXTURE_REPO")"
+grep -qF 'reconciled agent-run evt-integrator-1 no-required-artifact' <<<"$rec_repeat" ||
+    fail "idempotent reconcile-agent-run failed: $rec_repeat"
+
+before_rearm_ended="$(cat "$tuple_state")"
+rearm_ended_rc=0
+"$MONITOR" reserve-agent-run --state "$tuple_state" --event evt-integrator-1 \
+    --max-agent-runs 4 --writer feature-owner --active-state "$tuple_active" \
+    --run-id "$tuple_run" --branch "$tuple_branch" --generation 1 --repo-root "$FIXTURE_REPO" \
+    --harness claude-code-glm --model flash --effort "" --role integrator --stage integration >/dev/null 2>&1 || rearm_ended_rc=$?
+[ "$rearm_ended_rc" -ne 0 ] || fail "re-arm of a reservation already recorded as no-required-artifact must be refused"
+[ "$(cat "$tuple_state")" = "$before_rearm_ended" ] || fail "refused ended re-arm modified monitor.json"
+
+# A second reservation of a failed tuple under a NEW event must also be refused without spending or refunding a slot.
+new_event_retry_rc=0
+"$MONITOR" reserve-agent-run --state "$tuple_state" --event evt-integrator-retry-new \
+    --max-agent-runs 4 --writer feature-owner --active-state "$tuple_active" \
+    --run-id "$tuple_run" --branch "$tuple_branch" --generation 1 --repo-root "$FIXTURE_REPO" \
+    --harness claude-code-glm --model flash --effort "" --role integrator --stage integration >/dev/null 2>&1 || new_event_retry_rc=$?
+[ "$new_event_retry_rc" -ne 0 ] || fail "new reservation of a failed tuple must be refused"
+[ "$(cat "$tuple_state")" = "$before_rearm_ended" ] || fail "refused new-event retry spent or modified monitor.json"
+
+obs_completed="$tmp/obs-completed.json"
+jq -n '{event: "evt-integrator-1", status: "completed"}' >"$obs_completed"
+completed_rc=0
+"$MONITOR" reconcile-agent-run --state "$tuple_state" --event evt-integrator-1 \
+    --observed "$obs_completed" --active-state "$tuple_active" --run-id "$tuple_run" \
+    --branch "$tuple_branch" --generation 1 --repo-root "$FIXTURE_REPO" >/dev/null 2>&1 || completed_rc=$?
+[ "$completed_rc" -ne 0 ] || fail "reconcile-agent-run must refuse completed status"
+
+# Launch id with effort suffix (gemini-4-hydrogen-high at effort high) reserves, and completed outcome on fresh event is refused.
+"$MONITOR" reserve-agent-run --state "$tuple_state" --event evt-impl-1 \
+    --max-agent-runs 4 --writer feature-owner --active-state "$tuple_active" \
+    --run-id "$tuple_run" --branch "$tuple_branch" --generation 1 --repo-root "$FIXTURE_REPO" \
+    --harness antigravity --model gemini-4-hydrogen-high --effort high --role implementer --stage implement >/dev/null
+obs_impl_completed="$tmp/obs-impl-completed.json"
+jq -n '{event: "evt-impl-1", status: "completed"}' >"$obs_impl_completed"
+impl_completed_rc=0
+"$MONITOR" reconcile-agent-run --state "$tuple_state" --event evt-impl-1 \
+    --observed "$obs_impl_completed" --active-state "$tuple_active" --run-id "$tuple_run" \
+    --branch "$tuple_branch" --generation 1 --repo-root "$FIXTURE_REPO" >/dev/null 2>&1 || impl_completed_rc=$?
+[ "$impl_completed_rc" -ne 0 ] || fail "reconcile-agent-run must only support no-required-artifact"
+
+pass "agent-run tuple reservation and no-required-artifact reconciliation (#1915)"
 
 echo "=== All dev-flow-monitor trust contract tests passed ==="

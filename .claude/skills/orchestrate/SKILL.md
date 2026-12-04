@@ -69,6 +69,8 @@ that a repository's vendored-skill pin and its policy shape agree. Runtime
 isolation is optional; its absence alone is not a dispatch blocker. Every role
 still stays within its declared scope. Use one worktree and branch per lane,
 record ownership, scope, dependencies, and the complete file overlap.
+Provisioning enforces `assets/dispatch-preflight.mjs` for implementer lanes only, using the conductor repository and its fetched default ref. For challenger, reviewer and integrator dispatch, the orchestrator must first run `assets/dispatch-preflight.mjs --rigor <run rigor> . "$(git symbolic-ref refs/remotes/origin/HEAD)" <harness> <role> [<effort>]` from the conductor, omitting the effort argument when the harness declares no efforts; no driver enforces it yet. A named refusal blocks dispatch; do not substitute an alternative. After the refusal line the CLI reports the one-rung escalation option that the default ref's `.devflow.toml` allows for that role at that rigor (`escalation-option role= rigor= tier_escalation= from= to=`), prints no option line when that rigor's `tier_escalation` is false or the role is already on the top rung, and prints `escalation-unavailable` when the policy cannot be resolved. The `from` rung is the role's rigor-profile tier, so an issue-derived or operator tier override is not reflected. The option is output only: disclose it; any escalation stays a separate orchestrator decision under the policy, never something the preflight or provisioning applies. Run the CLI by hand for a provisioning refusal to read the option.
+
 Before dispatching overlapping scopes, either serialize them or record the
 explicit merge dependency in both lane briefs.
 
@@ -195,7 +197,7 @@ and `ok: true`; a failed read must stop planning even when partial candidates
 were returned. An empty
 candidate set creates no dispatch work. Discovery never claims issues or
 writes GitHub metadata. It does not replace the graph, live re-verification,
-`needs-review` ownership checks or exclusion of blocked dependents below.
+`stage:integration` ownership checks or exclusion of blocked dependents below.
 
 Copy the result's `input` object into the complete genesis input as
 `plan.input`: `{kind: "single", url}` or `{kind: "epic", url}`,
@@ -226,19 +228,19 @@ Build and publish the plan in this order:
    for them, and a dependent kept without its blocker would either dangle or
    dispatch early). The dependents re-enter a later plan once a human closes
    the precondition, and the run's human-work summary names all of them.
-   For `needs-review`, use the [canonical label lifecycle](https://github.com/evanharmon1/harmon-devkit/blob/main/docs/dev-loop/label-lifecycle.md)
+   For `stage:integration`, use the [canonical label lifecycle](https://github.com/evanharmon1/harmon-devkit/blob/main/docs/dev-loop/label-lifecycle.md)
    and [glossary](https://github.com/evanharmon1/harmon-devkit/blob/main/docs/glossary.md).
-   Exclude a `needs-review` issue only when it is open and has no lane in the
+   Exclude a `stage:integration` issue only when it is open and has no lane in the
    current plan. Exclude its blocked dependents from dispatch too; retain the
    exclusion reason so they can be reconsidered after the precondition clears.
    A lane this run promoted stays in the plan as awaiting merge, and its
    dependents stay blocked until step 7 releases them. A closed issue is
    recorded `done` whatever its marker says; evaluate closed state before the
-   `needs-review` exclusion. Labels alone never prove a merge or handoff.
+   `stage:integration` exclusion. Labels alone never prove a merge or handoff.
    Current-plan ownership includes `verdict: "handed-off"` issues with a bound
    PR in `plan.issues` or `merge_queue`, whether parked or promoted, even after
    their `plan.lanes` entry releases its Working slot at handoff. Neither parked nor promoted
-   handoffs owned by this plan are excluded when `needs-review` is present; both
+   handoffs owned by this plan are excluded when `stage:integration` is present; both
    stay awaiting merge with dependents blocked until step 7 verifies the merge
    and releases them.
 3. **Overlap.** Compare every pair of dispatchable candidate-file lists. Record
@@ -342,6 +344,8 @@ Build and publish the plan in this order:
    re-verification and pairwise overlap checks. Recompute the plan’s merge queue
    under [Merge queue procedure](#merge-queue-procedure); if its head merged,
    advance only the next eligible PR through catch-up and the live handoff check.
+   That catch-up is the routine catch-up row of
+   [Orchestrator autonomy contract](#orchestrator-autonomy-contract).
    Leave parked drafts behind until they reach the queue head. Append the next
    `revisions[]` entry with the complete new `plan` plus `seq`, `prev_digest`, `digest`, `at`,
    and `reason`, using the same canonical-JSON SHA-256 chain convention as
@@ -373,18 +377,18 @@ Build and publish the plan in this order:
    validate, rename and canonical-readback sequence. Original fences of existing
    runs never change; only dated expansions grow.
 
-Apply step 2's `needs-review` exclusion on every step 7 recompute against the
+Apply step 2's `stage:integration` exclusion on every step 7 recompute against the
 current plan's lane membership and live issue state: exclude only open issues
 without a lane in this plan, retain this run's promoted lanes as awaiting merge
 with dependents blocked until their merge is verified, and record closed issues
 as `done` regardless of markers before releasing newly unblocked dependents.
-Exclude a `needs-review` issue only when it is open and has no lane in the
+Exclude a `stage:integration` issue only when it is open and has no lane in the
 current plan. A lane this run promoted stays in the plan as awaiting merge,
 and its dependents stay blocked until step 7 releases them.
 Current-plan ownership includes `verdict: "handed-off"` issues with a bound PR
 in `plan.issues` or `merge_queue`, whether parked or promoted, even after their
 `plan.lanes` entry releases its Working slot at handoff. Neither parked nor promoted handoffs
-owned by this plan are excluded when `needs-review` is present; both stay
+owned by this plan are excluded when `stage:integration` is present; both stay
 awaiting merge with dependents blocked until step 7 verifies the merge and
 releases them.
 
@@ -396,7 +400,7 @@ release the next wave, every issue in earlier waves must be `done` or
 `handed-off` with a bound PR, and every merge prerequisite of an issue being
 released must be `done`. A parked draft or merge-ready queue head qualifies
 only after the live handoff check passes; labels alone prove nothing. Record
-that check with `plan-revise.mjs handoff --issue <n> --pr <n> --reason <evidence>`
+that check with `plan-revise.mjs handoff --issue <n> --pr <n> --check-result <gate.json> --reason <evidence>`
 before releasing the next wave. The binding may be on the issue or in
 `merge_queue` in older plans. A code dependency still waits for its merge,
 recorded as `done`; a preference wave does not wait for human merges.
@@ -415,8 +419,12 @@ Release establishes eligibility; dispatch must respect both Working lanes
 to `max_parallel_agents` for older profiles). Count an issue once when it has
 `claim:*` or an open delivery PR, including parked and promoted PRs. A release
 does not reserve a slot or dispatch lanes. `run-record.mjs` enforces both
-ceilings at `lane-init` and retained-lane reactivation, under a
-shared dispatch mutex held through the admission writes. `provision-lane.mjs` uses `lane-init`. The run record
+ceilings at `lane-init` and `plan-revise.mjs reactivate` enforces them at
+reactivation (for both retained handed-off lanes and bound pre-handoff draft
+lanes), each under the outer plan mutex first, before taking the shared
+dispatch mutex around the admission writes at `lane-init` (or around run-id
+reservation and publication when `reactivate` introduces a new run id;
+reactivation without `--run-id` never takes it). `provision-lane.mjs` uses `lane-init`. The run record
 stores the slate, projected counts and admission time; monitor `activate` requires
 that admission and performs no capacity read. `solo-init` creates a
 separate single-lane `solo-*` slate and is outside these per-slate breadth limits.
@@ -443,19 +451,44 @@ GitHub labels.
 
 ### Working-slot release and reactivation
 
-Handoff releases a Working slot; it does not tear down a lane. After the passing
-handoff check, use `plan-revise.mjs handoff`; that writer releases the current
-branch's chain-owned claim through `track-work/assets/release-claim.sh` before
-recording the handoff. A release refusal or partial release is an error, never a
-successful handoff. The writer then reads the canonical issue's live labels and
-requires a valid response with no `claim:*` marker; even a successful release
-that preserves a marker it does not own cannot publish a handoff. The release
-key is deterministic for the issue, PR and branch, so retrying after a
-successful GitHub release but interrupted plan write can verify that exact
-release and continue; a different branch, a newer claim, a failed or malformed
-label read, or surviving claim markers still refuses. The plan moves the lane and its
-complete policy to typed `retained_lanes`, with state `idle`. It counts only
-toward `max_in_flight` while its delivery PR is open.
+Draft publication keeps the lane's active claim and Working slot through
+integration. When a draft PR opens, run two commands in order:
+
+1. `plan-revise.mjs bind-pr --issue N --pr P --reason <reason>` — records
+   `issue.pr` in the dispatch plan without changing `issue.verdict`, moving the
+   lane out of `plan.lanes`, or releasing the claim.
+2. `track-work/assets/lifecycle-labels.sh claim --repo <owner/repo> --issue N --pr P --branch <branch> --record-file <claim.md> --claim-label <label> --registry-snapshot <registry.json> ...`
+   — mirrors the active `claim:*` labels onto draft PR `#P` (since the initial
+   claim usually ran before the PR existed, `bind-pr` writes only plan state, and
+   the live claim already on the issue takes `claim-transaction.sh`'s idempotent
+   `resume_exact` path without recording a duplicate claim).
+
+Send every pre-handoff draft remediation round to that live lane while it
+holds its Working slot and claim (`fix-request` and `reactivate` accept bound
+draft PRs in `plan.lanes` alongside retained handed-off lanes; `wave-release`
+and `merge_queue` eligibility stay keyed on `handed-off` / `done`, never a
+bound unhanded draft).
+
+Handoff releases a Working slot; it does not tear down a lane. Only after a
+passing live handoff check, run
+`plan-revise.mjs handoff --issue N --pr P --check-result <gate.json> --reason <reason>`.
+The writer refuses missing, stale, failing, bad-condition, or wrong-head gate
+evidence against live `OPEN` PR state and `headRefOid` before touching the
+claim, then releases the current branch's chain-owned claim through
+`track-work/assets/release-claim.sh` (shared across both `plan-revise.mjs
+handoff` and `lifecycle-labels.sh` `park`, `promote`, and `close` under the
+canonical `{repo, issue, branch}` idempotency key, clearing both the issue and
+every open same-repo delivery PR and verifying both by re-reading). A release
+refusal or partial release is an error, never a successful handoff. The writer
+then reads live labels on both the canonical issue and its delivery PR and
+requires a valid response with no `claim:*` or `agent:*` marker; even a
+successful release that preserves an unowned marker cannot publish a handoff.
+Because `plan-revise.mjs` and `lifecycle-labels.sh` share that canonical key
+and release semantics, after either writer finishes, the other sees an
+idempotent retry with zero duplicate mutations, and a retry after a partial
+release completes it. The plan moves the lane and its complete policy to typed
+`retained_lanes`, with state `idle`. It counts only toward `max_in_flight`
+while its delivery PR is open.
 Only § Lane teardown removes worktrees, after merge; a PR
 closed without merging still requires the maintainer's go-ahead for teardown.
 A parked or blocked lane's pane may close under § Orchestrator autonomy
@@ -467,23 +500,29 @@ pane was closed under § Orchestrator autonomy contract, relaunch the lane from
 its brief and disposition files and send the round there. Record
 `plan-revise.mjs fix-request --issue N --reason <finding>` with the usual slate,
 session and owner-token arguments. This records `pending` before admission.
-Run `plan-revise.mjs reactivate --issue N --reason <round>` with the claim
+Run `plan-revise.mjs reactivate --issue N --reason <round>` (with the claim
 resolver's explicit `--claim-record-file`, `--claim-label`, `--model-label`,
-`--family`, and fetched `--registry-snapshot` inputs (plus
-`--runtime-environment` where recorded; use `--claim-label none
---allow-label-less` only for a label-less resolver result). Never infer a model
-or re-add a label directly. If a verified late-review fix explicitly requires
-pulling back an existing `needs-review` marker, pass
-`--approve-review-pullback` only with the human's approval; by default the
-claim transaction continues to refuse that pull-back. The writer first holds the shared dispatch mutex and
-checks the same capacity predicate as `lane-init`; only after admission and
-the complete working-state plan candidate passes overlap and schema validation does it invoke the existing
-`claim/assets/claim-transaction.sh` with those inputs, then record `working`.
+`--family`, and fetched `--registry-snapshot` inputs plus optional
+`--runtime-environment` / `--allow-label-less` / `--approve-review-pullback`
+for a retained handed-off lane, or without restore flags when reactivating a
+bound pre-handoff draft PR whose claim was never released). Never infer a model
+or re-add a label directly. The integration stage remains present during pull-back. When restoring a claim on
+reactivation, `claim/assets/claim-transaction.sh` mirrors the active claim
+labels onto both the issue and every open same-repo delivery PR and verifies
+both by re-reading. The writer holds the outer plan mutex first, checks
+the same capacity predicate as `lane-init` under it, and validates the
+complete working-state plan candidate for overlaps and schema conformance.
+Either way, it then runs the publish step — checking run-id reservation,
+restoring the claim with `claim/assets/claim-transaction.sh` when restoring,
+and writing the validated plan that records `working` — holding the shared
+`dispatch` mutex around the run-id reservation check and those steps only
+when `--run-id` introduces a new run id (reactivation without `--run-id`
+never takes `dispatch`).
 A failed helper leaves the plan pending; retry the same record through the
 transaction helper's idempotent path. Pending open-PR fixes take the next free
 Working slot before any new lane. On success, send the fix round; the lane now
 counts toward both ceilings.
-After another passing handoff check, `handoff --issue N --pr P
+After another passing handoff check, `handoff --issue N --pr P --check-result <gate.json>
 --expected-revision R` returns it to `idle`. Capture the plan's current revision
 `R` with that check; the writer compares it under the plan mutex. An unqualified
 or stale handoff cannot release a working retained lane. If the revision moved,
@@ -592,9 +631,11 @@ integration and remediation budgets are counted by the checker and exit engine
 rather than a record this view reads, so they are missing and `next.action` is
 provisional. `conditions` surfaces a stale head, a stale reservation (compared
 against the local branch head, which is read with or without a saved lane
-status), a status newer than the run's last transition that names a stage the run cannot
-be in (a lane at `kickoff` or `claim` reports `implement`, and a handoff status
-leads the run's `security` stage), a brief that no longer
+status), any disagreeing lane status (a status older than the run's last
+transition is historical and triggers `verify-live-state` without contributing
+its pending decision or blocked marker; `implement` and `verify` statuses agree
+with every pre-confidence run stage, and a handoff status leads the run's
+`security` stage), a brief that no longer
 matches the plan (changed approval scope: issue, base, complete fence items with
 their section notes, caps, role tiers, breadth, or a brief deadline that differs
 from `started_at` plus the cap, reported as a `deadline` conflict), an exhausted
@@ -727,14 +768,18 @@ Both writers take the **slate lock** (`run-record.mjs lock
 acquire|release|status`), recorded under `<git-common-dir>/dev-flow-v2/locks/`
 with the slate's milestone and issue set. Every run-record.mjs and
 plan-revise.mjs write is refused while any lock other than this session's own
-covers the same slate, the same milestone, or any of the same issues; the
-owner-token caller contract below defines "own".
+covers the same slate, the same milestone, or any of the same issues, except
+that `membership --close --abandoned` can retire an unlocked slate's own markers;
+the owner-token caller contract below defines "own".
 Take it before publishing the plan (§ Planning
 step 6), with `--issues` and, for a milestone-backed slate, `--milestone`: an
-unlocked slate refuses every run-record.mjs and plan-revise.mjs write except explicit `lock acquire`, and a plan
+unlocked slate refuses writes except explicit `lock acquire` and `plan-revise.mjs membership --close --abandoned`, and a plan
 published before its reservation can overwrite another session's plan. Release it when the slate
 ends. `--session` is the `/kickoff` session name recorded by `/claim` on the
 claim comment's `session:` line; it is not a PID or a liveness signal.
+For abandoned membership cleanup, pass a session recorded under `locks/sessions/<slate>/` without an owner token; the flag asserts that no session will acquire the slate during close.
+Cleanup preserves other live holders and retires the abandoned slate's markers, including started and handed-off lanes. A locked `--close` retires only lanes that never started.
+If the slate is locked at the final check, abandoned cleanup exits non-zero and lists the markers to check and republish.
 A restart, `/clear` or compaction also loses the owner token; resume through
 the recovery procedure below: operator confirmation, force release, then a
 fresh `lock acquire`. A different session is refused even on the same host.
@@ -777,8 +822,11 @@ transactionally refreshing its claim:
 
 ```sh
 node assets/provision-lane.mjs --slate ID --session ID --owner-token TOKEN \
-  --lane ID --facts lane-facts.json --policy resolved-lane-policy.json --nonce ATTEMPT
+  --lane ID --facts lane-facts.json --policy resolved-lane-policy.json --nonce ATTEMPT [--model ID]
 ```
+
+Without a launch model (`--model`, or `facts.codex_model_id`), the reservation
+records no tuple and the identical-retry guard cannot match it.
 
 For an added lane, widen the lock with `run-record.mjs lock acquire --issues`
 and the existing owner token, then publish the plan revision through #1410's
@@ -807,9 +855,9 @@ The facts file is a JSON object with only these per-lane dispatch facts:
 `worktree_path`, `harness`, `harness_text`, `effort`, `codex_model_id`,
 `codex_launch_flags`, `scratch_dir`, `repo_tier`, `gate_bounds_override`,
 `gate_commands`, `git_sandbox_note`, `known_environmental_failure`, `unit_kind`,
-`pr_title`, `verified_facts_and_rulings` (nonempty strings), and the authenticated
+`pr_title`, `verified_facts_and_rulings` (strings), and the authenticated
 `claim_handoff` object described in the catalog below. Use `n/a` for inapplicable
-Codex facts. No plan-owned value may be overridden in facts. The builder uses
+Codex facts. All strings are nonempty except `effort`: use `''` when the harness declares an empty efforts list, and otherwise use one of its listed efforts (`''` is refused). No plan-owned value may be overridden in facts. The builder uses
 the last revision's lane profile (or its slate profile when lane profiles are
 absent), fence plus expansions, and other live lanes; overlap text is never
 copied from a previous brief. A prepared worktree must belong to the lane's
@@ -853,7 +901,12 @@ ownership. An omission waiver alone does not settle shared ownership; do not
 expand into another live fence without the recorded decision.
 Fence expansions count as coverage. An orchestrator may waive a candidate by recording
 `fence-waiver: <lane> <path>: <reason>` (or `fence-waiver: <path>: <reason>`)
-in the latest plan's dated operator pins or revision reason. Review each candidate and waiver;
+in the latest plan's dated operator pins or revision reason. A path containing
+whitespace, such as a Copier conditional path, is written double-quoted,
+`fence-waiver: <lane> "<path>": <reason>`. The scan refuses an unquoted line
+that could name a known whitespace path, and any `fence-waiver:` line that fits
+neither form; any other unquoted line is read as written, so a whitespace path
+in it is never waived and the check fails. Review each candidate and waiver;
 the textual inventory over-approximates and cannot prove discovery of dynamic
 references. Derive the fence from the issue's named surface and the candidates
 reported by `assets/validator-dependency-scan.sh <path>...`. Inspect and add the
@@ -1057,7 +1110,7 @@ same applies whenever the orchestrator itself opened the lane's draft PR.
 `apply` validates the values against the registry first and refuses
 an unknown value rather than guessing one; a refusal is a blocker to report,
 not a value to fill in. A harness whose registry entry declares no `efforts`
-(an Antigravity lane) records family, model and version only and leaves
+(a `claude-code-glm` lane, for example) records family, model and version only and leaves
 `model-effort` unset — pass no `--effort` and never invent one — while a
 harness that declares efforts still owes one from its list. On an
 organization the issue takes the issue fields; on a personal account,
@@ -1127,7 +1180,9 @@ or autostash, and no commits that are not on the PR's head branch. Fetch and
 compare against the live PR's `headRefOid`, never a stale upstream ref; if that
 head cannot be fetched or any local commit is absent from it, stop teardown
 and report the remaining work. Inspect untracked and ignored state too: preserve
-anything outside the disposable state named below before proceeding. Any failed
+anything outside the disposable state named below before proceeding. Confirm no
+remaining consumers (no other live session, lane, or active watcher spec still
+using that worktree or branch). Any failed
 precondition stops teardown and is reported; `--force` never overrides it.
 
 Once those checks pass:
@@ -1179,6 +1234,20 @@ Once those checks pass:
    revision arguments and validated writer from § Planning; retain run records
    and lane reports in the common Git directory. Report any incomplete step.
 
+Tab/pane closure, process termination, worktree removal, and branch deletion
+are separate operations with separately checked preconditions and authority.
+Once live `MERGED` and every precondition above hold, run steps 1–5, keeping durable
+evidence (`run.json`, `plan.json`, and lane reports) under `<git-common-dir>`. Before declaring completion, verify
+`claim:*` absence on issue and PR (assignment alone never implies a live lane
+or authorizes removing an unowned assignment), finish steps 1–5 (skipping
+`plan-revise.mjs done` if already retired, since repeating it refuses),
+reconcile `queue-order` if needed, and release the slate lock when all issues
+are `done`. Because `dev-flow-monitor.sh resume` is read-only and omits retired
+lanes, check worktrees, branches, and `run-record.mjs prune --dry-run`
+directly after a restart and recover any lost lock via § Durable orchestrator
+state (repository-wide `prune` and `membership --close` are not autonomous);
+keep incomplete cleanup visible rather than masquerading as a live lane.
+
 **Authority:** teardown of a verified merged lane is a routine orchestrator
 step and needs no per-lane approval. Repository rules still take precedence.
 An unmerged lane — abandoned, closed without merge, or escalated — is torn down
@@ -1213,10 +1282,11 @@ always the tab/pane ID recorded when the orchestrator created the surface.
 | Close or replace a dead, stuck or replaced lane agent's pane | Worktree committed or pushed, report or transcript saved, recorded ID; a live original writer is confirmed stopped (process ended, or pane closed per the process-ending convention) BEFORE any replacement starts, a dead agent needs no stop, and a lane branch never has two live writers |
 | Close the pane of a lane parked at a passing handoff or blocked | Only where the repository's own `AGENTS.md` permits closing a lane's pane or tab at a passing handoff; where it still requires the session to stay alive, the pane stays. Then: its report is saved and the PR is a draft or promoted per the handoff check; the pane closes but the worktree and branch are retained, and the lane is relaunched from its brief and disposition files for fix rounds; recorded ID |
 | Herdr control commands (`tab close`, `pane close`, `agent get`) | Resolved outside this skill: the sandbox configuration allows the Herdr control socket, so no per-call prompt appears |
+| Request a routine catch-up through `integrate/assets/update-branch.sh` (a draft at the gate, or the verified queue head under `--queue-head-upkeep`) | The bounds of `integrate/SKILL.md`'s "Standing routine catch-up authorization" paragraph; anything that paragraph excludes stops and asks |
 | Fast-forward a lane worktree to a catch-up OID | `/integrate`'s update-branch checks verified the OID (parents, web-flow signature); `git merge --ff-only --no-edit <OID>` on that feature branch after an explicit fetch |
 | `git fetch --prune` | Prunes only remote-tracking refs whose remote branch is already gone. Worktree records are cleaned only by `task worktree:rm`; never `git worktree prune` |
 | Delete a stale local branch, or unset a stale upstream | The remote branch is gone (live read) and, for a deletion, `assets/delete-merged-branch.sh` accepts it: the local tip is the merged PR's head or an ancestor of it; local only |
-| Add or remove `parked`, `blocked`, `merge-ready`, `needs-review` | Its condition changed; the label transition table decides which; a `blocked` label links its reason |
+| Add or remove `parked`, `blocked`, `merge-ready`, `stage:integration` | Its condition changed; the label transition table decides which; a `blocked` label links its reason; route `review-entry`, `review-clear`, `fix-round`, `park`, `unpark`, `promote`, `unpromote`, `block`, `unblock`, `resume` and `close` through `track-work/assets/lifecycle-labels.sh` without `--record-file`; `claim` restoration stays with `/claim` and `plan-revise.mjs reactivate` (see the paragraph that coordinates these labels) |
 | Reply in review threads with the adjudication; resolve settled threads | The finding is adjudicated and the reply carries the evidence; resolve only a thread the reviewer acknowledged or the agent answered last |
 | Re-run a CI job once | Flake policy: the failing file is untouched by the PR; record the re-run; the second sighting is filed, never re-run |
 | Post a Codex or Greptile trigger comment; post the stage ledger | The `/integrate` cadence calls for it on the current head |
@@ -1232,6 +1302,20 @@ P0/P1 invalidates the approach; tearing down an unmerged lane or deleting a
 branch whose content is not in the merge; force-pushes and history rewrites;
 anything whose precondition check fails or is indeterminate; surfaces the
 orchestrator did not create; stopping the Herdr server.
+
+**Before escalating:** deliver every pending disposition that does not depend
+on the maintainer's answer and start every pass that is due.
+
+**Non-blocking escalation:** while any other lane is live, ask the maintainer
+in plain text. Send a push notification if the harness offers one. Otherwise,
+the plain-text question stands on its own. Only the escalated lane waits.
+Reserve a blocking question for when no other lane can move.
+
+**Pass watchdog:** watch each dispatched challenger, reviewer or integrator
+pass. After 30 minutes without a write to its scratch directory or record,
+check the pass, nudge it if it is stalled, and replace it if it stays stalled.
+Follow the process-ending convention before replacing the pass. A quiet lane
+pane is never evidence that the pass is still working.
 
 ## Implementer selection
 
@@ -1256,7 +1340,18 @@ fallbacks spend the independent rounds envelope and never this implementer
 budget. The monitor pins the total implementer ceiling on the first reservation
 and durably accounts every slot under the active-run lock. A crash after
 reservation spends the slot; an exact event re-arm adopts it without spending
-twice. A changed or exhausted budget blocks before dispatch.
+twice. A changed or exhausted budget blocks before dispatch. An initial lane
+dispatch gives its launch model to `assets/provision-lane.mjs` (`--model` or
+`facts.codex_model_id`) and runs no retry preflight. For every dispatch into an
+existing run that takes a reservation, pass `--run-id`, `--stage` (`implement`
+for initial, proposal, or synthesis dispatches; `challenge`, `review`, or
+`integration` for a remediation fixing that stage's findings), and `--model` to
+`assets/dispatch-preflight.mjs` before calling `reserve-agent-run`, pass the
+matching `--harness`, `--model`, `--effort`, `--role`, and `--stage` flags to
+`reserve-agent-run`, and launch the session with those same `model` and `effort`
+values. When a reserved session ends without the result its brief requires,
+record `no-required-artifact` via `reconcile-agent-run` so both preflight and
+`reserve-agent-run` refuse an identical retry without refunding the slot.
 
 ## Lane launch and waits
 
@@ -1360,6 +1455,57 @@ lane watcher is also active, keep its same
 `<git-common-dir>/dev-flow-v2/slates/<slate>/lane-watch.state` across every
 re-arm. A failed Herdr state read remains exit 5 and a failed GitHub read
 remains exit 3; neither is settled.
+
+### Herdr lifecycle
+
+Follow the canonical
+[Herdr guide](https://github.com/evanharmon1/harmon-devkit/blob/main/docs/guides/herdr.md)
+for workspace, tab, pane, and agent primitives:
+
+1. **Startup without focus:** For a conductor lane, create its isolated
+   worktree with `task worktree:new` on the lane branch at the plan base before
+   provisioning; provision under § Lane briefs and bind the workspace
+   (`herdr worktree open --path <worktree> --label <lane> --no-focus`, never
+   launching in its root pane) before starting its harness: open the named tab
+   or pane using the `--no-focus --env ...` recipe above, start the resolved
+   harness (`herdr agent start <lane> --kind <kind> --pane <pane-id> -- <native args>`),
+   record `session`, `workspace`, `tab`, and `pane` IDs in
+   `<git-common-dir>/dev-flow-v2/slates/<slate-id>/orchestrator/<run-id>/<attempt-nonce>/`,
+   confirm prompt delivery (`--wait --until working`), and begin supervision
+   (`assets/lane-watch.sh` / `assets/settle-wait.sh`).
+2. **Tabs, panes, and limits:** One named Herdr tab per local PR-owning lane
+   is the default; use a pane split for side-by-side helper jobs or
+   operator-requested layout overrides, and never create a persistent tab for a
+   transient command or bounded role pass (`challenger`, `reviewer`,
+   `integrator`). Open tabs follow `max_in_flight`, Working slots follow
+   `max_parallel_agents`, and role passes spend only their stage round budgets.
+3. **Process and surface ownership:**
+
+   | Surface | Owner | Completion verification | Governing policy |
+   | --- | --- | --- | --- |
+   | `Foreground command` | Caller session | Command exit status | Wait synchronously within tool timeout; never retain |
+   | `Test fixture worker` | Test script (`trap` cleanup) | Suite exit status | Run in isolated fixture/named session; never touch unrelated sessions or `herdr server stop` |
+   | `Bounded/background job` | Launcher (lane or orchestrator) | Exit line (`GATE-EXIT=`), `settle-wait.sh` exit, or helper sentinel | § Lane launch and waits; § Orchestrator autonomy contract |
+   | `Watcher process` | Orchestrator (one per slate) | `WATCH-COMPLETE run: no active specs` (a bounded pass exit or single `PR-MERGED`/`PR-CLOSED` event is not completion) | § Persistent supervision; § Lane teardown; § Orchestrator autonomy contract |
+   | `Persistent agent` | Orchestrator | Sentinel (`DRAFT-PUBLISHED-`/`BLOCKED-`) + report file + live GitHub state (`done`/`idle` alone proves only stopped) | § Working-slot release and reactivation; § Orchestrator autonomy contract; § Lane teardown |
+   | `Herdr tab` | Creator (by recorded ID) | `herdr tab list` + recorded dispatch ID | § Working-slot release and reactivation; § Lane teardown; § Orchestrator autonomy contract; repo `AGENTS.md` |
+   | `Git worktree` | Repo / orchestrator | § Lane teardown preconditions against live `headRefOid` | § Working-slot release and reactivation; § Lane teardown; § Orchestrator autonomy contract |
+
+4. **Retention across states:**
+
+   | State | Session, tab, worktree & branch | Governing section |
+   | --- | --- | --- |
+   | `Draft publication` | Kept live; Working slot + claim kept | § Working-slot release and reactivation |
+   | `Parked PR` | Retained; PR watched; pane closure governed by § Orchestrator autonomy contract and repo `AGENTS.md` | § Working-slot release and reactivation; § Orchestrator autonomy contract |
+   | `Promoted PR` | Retained; PR watched until merge or close | § Working-slot release and reactivation; § Merge queue procedure |
+   | `Remediation` | Returned to live session (or relaunched per § Working-slot release and reactivation); Working slot + claim restored | § Working-slot release and reactivation |
+   | `Merged PR` | Governed by § Lane teardown and § Orchestrator autonomy contract | § Lane teardown |
+   | `Closed-unmerged / blocked / abandoned` | Governed by § Lane teardown (unmerged teardown requires maintainer go-ahead) and § Orchestrator autonomy contract (blocked pane) | § Lane teardown; § Orchestrator autonomy contract |
+
+   An idle agent (`idle`/`done`), an elapsed timer, or green checks alone never
+   trigger teardown. After compaction or restart, recover read-only slate
+   state via § Durable orchestrator state (`dev-flow-monitor.sh resume`),
+   recorded surface IDs, and operator-confirmed lock recovery when needed.
 
 ### Antigravity (agy) lane permission posture
 
@@ -1520,7 +1666,12 @@ The watcher also emits these supervision events:
   every lane after `--heartbeat-minutes` (default 15), including cloud lanes.
   Cloud age measures branch/PR changes; unavailable local progress has age
   `unknown`. A missing heartbeat means re-arm the watcher and investigate its
-  exit, rather than assuming the lanes are healthy.
+  exit, rather than assuming the lanes are healthy. When a slate ID is active
+  (`--slate` or inferred from `--state-file .../slates/<slate>/...`) and
+  `track-work/assets/label-lifecycle-audit.mjs` is present, the heartbeat also
+  runs that read-only audit against each active repository in the slate and
+  emits `LIFECYCLE-VIOLATION` lines (or `OBSERVATION-DEGRADED run: ...` if the
+  audit fails) without failing or stopping the watch itself.
 
 When `herdr agent explain --json` identifies fallback detection, a visible
 approval prompt derives `blocked`; otherwise the watcher uses `unknown`.
@@ -1648,6 +1799,10 @@ and disclose catch-up and re-review costs.
 - When the head merges, recompute the plan, catch up the next eligible PR once,
   re-check it, promote it, and apply `merge-ready` only after another live check passes.
   Use the server merge-mode update-branch procedure from AGENTS.md; never rebase.
+- These routine catch-ups, of the queue head and of the next eligible PR, are
+  the routine catch-up row of
+  [Orchestrator autonomy contract](#orchestrator-autonomy-contract) rather
+  than a fresh question; the live handoff check still runs on the new head.
 
 The orchestrator owns promoted and parked PRs until merge or close; Working-slot release
 never ends that ownership. Continue the session-and-PR watch and preserve
@@ -1655,13 +1810,31 @@ the withdrawal-first maintainer message above. A late review, red required CI,
 or base move removes `merge-ready`; settle or remediate under the linked policy
 before making another ready claim.
 
-Coordinate `claim:*`, `needs-review`, `parked`, `blocked`, and `merge-ready`
+Coordinate `claim:*`, `stage:integration`, `parked`, `blocked`, and `merge-ready`
 through the canonical [label transition table](https://github.com/evanharmon1/harmon-devkit/blob/main/docs/dev-loop/label-lifecycle.md):
-claim marks active work, needs-review marks agent review work owed, parked marks
+claim marks active work, stage:integration marks the recorded integration stage, parked marks
 a passed non-head draft, blocked names the missing human input while the PR
 stays draft, and merge-ready marks only the checked, promoted queue head.
 Use that table’s writer ownership, object scope and coexistence rules; confirm
-`parked` and `merge-ready` are provisioned before applying either label.
+`parked` and `merge-ready` are provisioned before applying either label. Run the events `review-entry`, `review-clear`, `fix-round`, `park`, `unpark`,
+`promote`, `unpromote`, `block`, `unblock`, `resume`, and `close` through
+`track-work/assets/lifecycle-labels.sh <event> --repo <owner/repo> --issue <n> [--pr <pr>] [--branch <branch>]`
+rather than raw `gh issue/pr edit` label writes, and without `--record-file`:
+restoring a released claim stays with `/claim` and `plan-revise.mjs reactivate`,
+which own the dispatch-capacity admission and the human's
+`--approve-review-pullback`. Both `plan-revise.mjs handoff` and
+`lifecycle-labels.sh` (`park`, `promote`, and keyed `close`) share the canonical
+`{repo, issue, branch}` release idempotency key through `release-claim.sh`
+and clear/verify both the issue and open same-repo delivery PRs, and `--pr`
+scopes PR preconditions and mutations (including `unpromote`) solely to the
+selected delivery PR without affecting open siblings. Event-causing scripts wire
+those transitions automatically: `integrate/assets/drive-codex-cycle.sh` fires
+`review-entry` when posting `@codex review`; `integrate/assets/promote.sh` checks
+and fires `promote` (refusing while any `claim:*` or `agent:*` remains on
+the issue or any delivery PR) and fires `unpromote` on gate failures;
+`integrate/assets/update-branch.sh` fires `unpromote` when catching up a
+promoted PR; and `claim/assets/claim-transaction.sh --approve-review-pullback`
+fires `fix-round`.
 
 For a failure in a file the PR does not touch, permit one recorded re-run.
 On the second sighting, file and fix the flake; never re-run it again. Follow
@@ -1701,3 +1874,12 @@ lane worktree at the recorded base, including when the clone's current
 checkout differs. A refused scan retains that tree for inspection and retry;
 it does not publish a run. Provisioning records the verified foreign clone
 and repository in the conductor's run branch binding for later stages.
+
+### Recorded stage projection
+
+The run writer projects `stage:*`, `fixing` and `verifying` only after the
+record commits. The `plan-revise.mjs handoff` writer clears them after the
+passed handoff revision commits. A failed GitHub projection never undoes the
+record: reconcile with `node <support-dir>/stage-labels.mjs reconcile --record
+<record-directory>` and verify its result. Reconcile after delivery PR binding
+to mirror onto the newly opened same-repository PR. Keep `stage:integration` through remediation and pull-back.

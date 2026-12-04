@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Marker-scan regressions, isolated from unrelated post-apply gates.
+# Post-apply regressions, isolated from unrelated gates.
 set -euo pipefail
 assets="$(cd "$(dirname "$0")" && pwd)"
-python3 -B - "$assets/verify-applied.sh" <<'PY_TEST'
+python3 -B - "$assets/verify-applied.sh" "$@" <<'PY_TEST'
 from pathlib import Path
 import subprocess
 import json
@@ -13,7 +13,8 @@ import sys
 import tempfile
 import unittest
 
-source = Path(sys.argv.pop()).read_text()
+verifier = Path(sys.argv.pop(1))
+source = verifier.read_text()
 scan = source.split('# ── 4. No unrendered template markers', 1)[1]
 scan = scan.split('# ── 5. No secrets', 1)[0]
 scan = '# ── 4. No unrendered template markers' + scan
@@ -115,6 +116,44 @@ if (next !== null) lines.push(`[% if ${GATE_ANSWER[next]} %]`)
         self.write(name, 'path="template/[% if use_codeql %]x[% endif %]"; [[ project_name ]]\n')
         self.run_scan([name])
 
+    def test_quoted_jinja_paths_in_non_test_scripts(self):
+        self.write('scripts/lint-hygiene.sh', '''#!/bin/bash
+case "$f" in
+.github/workflows/claude-*.yml | template/.github/workflows/claude-*.yml.jinja | \\
+    'template/.github/workflows/[% if use_claude_review %]claude-review.yml[% endif %].jinja' | \\
+    "template/[[ project_slug ]].code-workspace.jinja" | \\
+    "template/[% if devcontainer %].devcontainer[% endif %]/post-create.sh.jinja") ;;
+esac
+''')
+        self.run_scan([], git=True)
+        shutil.rmtree(self.root / '.git')
+        self.run_scan([])
+
+    def test_quoted_jinja_path_exemption_still_rejects_leaks(self):
+        jinja_path = "'template/.github/workflows/[% if use_claude_review %]claude-review.yml[% endif %].jinja'"
+        for name, text in {
+            'scripts/install.sh': 'echo "template/[% if use_codeql %]x[% endif %]"\n',
+            'scripts/legacy.sh': 'echo "template/{{ project_name }}.yml.jinja"\n',
+            'scripts/nested-legacy.sh': 'echo "template/[% if project_name == \'{{ project_name }}\' %]config[% endif %].jinja"\n',
+            'scripts/nested-legacy2.sh': 'echo "template/[% if {{ project_name }} %]x.jinja"\n',
+            'scripts/prose-jinja.sh': 'echo "see [[ project_name ]] in template/x.jinja"\n',
+            'scripts/bare-jinja.sh': 'echo "[[ project_name ]].jinja"\n',
+            'scripts/empty-stem-jinja.sh': 'echo "template/[[ project_name ]].jinja"\n',
+            'scripts/malformed-jinja.sh': 'echo "template/[% if use_codeql .jinja"\n',
+            'scripts/lint-hygiene.sh': jinja_path + '; [[ project_name ]]\n',
+            'scripts/subst-jinja.sh': 'echo "$([% if use_codeql %])" ' + jinja_path + '\n',
+            'scripts/comment-leak.sh': '# [% if use_codeql %]\n',
+            'scripts/leak.mjs': "const p = 'template/[[ project_name ]]-config.jinja';\n",
+            'scripts/leak-template.mjs': 'const p = `[[ project_name ]]/${a}/y.jinja`;\n',
+            'scripts/template-interp.mjs': 'const p = `template/${[% if use_codeql %]}/x.jinja`;\n',
+            'config.yml': 'path: ' + jinja_path + '\n',
+            'README.md': 'See `' + jinja_path[1:-1] + '`\n',
+        }.items():
+            with self.subTest(name=name):
+                self.write(name, text)
+                self.run_scan([name], git=True)
+                (self.root / name).unlink()
+
     def test_ansi_c_quotes_do_not_hide_a_leak(self):
         name = 'scripts/test-ansi.sh'
         for text in [
@@ -158,6 +197,77 @@ if (next !== null) lines.push(`[% if ${GATE_ANSWER[next]} %]`)
             (self.root / 'linked.txt').symlink_to(target)
             self.run_scan([])
             self.run_scan([], git=True)
+
+
+provenance_scan = source.split('# ── 3a. Skills-sync', 1)[1]
+provenance_scan = provenance_scan.split('# ── 3b.', 1)[0]
+# Discard the heading tail; the implementation begins at the manifest binding.
+provenance_scan = provenance_scan[provenance_scan.index('skills_sync_manifest='):]
+
+
+class SkillsProvenance(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def stamp(self, dest, kind='SKILLS', managed=True):
+        path = self.root / dest
+        path.mkdir(parents=True, exist_ok=True)
+        text = '# ref: v1.2.3\n'
+        if managed:
+            text += '# managed: example\n'
+        (path / ('.' + kind + '_PROVENANCE')).write_text(text)
+
+    def run_provenance(self, manifest, yq=True):
+        if manifest is not None:
+            (self.root / '.skills-sync.yaml').write_text(manifest)
+        have = ('have() { command -v "$1" >/dev/null 2>&1; }' if yq
+                else 'have() { [ "$1" != yq ] && command -v "$1" >/dev/null 2>&1; }')
+        result = subprocess.run(['bash', '-c', 'set -euo pipefail\n' + have
+                                 + '\n' + provenance_scan], cwd=self.root,
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stderr
+
+    def test_quoted_destination_with_spaces(self):
+        if not shutil.which('yq'):
+            self.fail('yq is required for YAML provenance regressions')
+        manifest = 'dest: "vendored skills"\n'
+        self.assertIn('skills have no # managed:', self.run_provenance(manifest))
+        self.stamp('vendored skills')
+        self.assertEqual(self.run_provenance(manifest), '')
+
+    def test_inline_agents_mapping(self):
+        manifest = 'dest: skills\nagents: {names: [implementer], dest: "vendored agents"}\n'
+        self.stamp('skills')
+        self.assertIn('agents have no # managed:', self.run_provenance(manifest))
+        self.stamp('vendored agents', 'AGENTS')
+        self.assertEqual(self.run_provenance(manifest), '')
+
+    def test_no_agents_manifest(self):
+        self.stamp('skills')
+        self.assertEqual(self.run_provenance('dest: skills\n'), '')
+
+    def test_markerless_stamp_preserves_current_contract(self):
+        # Legacy-state migration belongs to harmon-init#2103; here prove the
+        # current advisory stays visible and does not rewrite the old stamp.
+        self.stamp('skills', managed=False)
+        before = (self.root / 'skills/.SKILLS_PROVENANCE').read_bytes()
+        self.assertIn('skills have no # managed:', self.run_provenance('dest: skills\n'))
+        self.assertEqual((self.root / 'skills/.SKILLS_PROVENANCE').read_bytes(), before)
+
+    def test_no_yq_is_unknown_even_with_managed_stamps(self):
+        for managed in (False, True):
+            with self.subTest(managed=managed):
+                self.stamp('vendored skills', managed=managed)
+                output = self.run_provenance('dest: "vendored skills"\n', yq=False)
+                self.assertIn('cannot assess provenance', output)
+                self.assertIn('install yq', output)
+                self.assertNotIn('never vendored', output)
+
+    def test_absent_manifest_needs_no_yq_advisory(self):
+        self.assertEqual(self.run_provenance(None, yq=False), '')
 
 
 renovate_scan = source.split('# ── 5a. Renovate config', 1)[1]
@@ -523,6 +633,24 @@ sys.exit(subprocess.run([REAL, *args]).returncode)
         self.stub('copier', '#!/bin/sh\nmkdir "$3"\n')
         self.assertIn('lacks a valid config', self.run_audit(False).stderr)
 
+    def test_renovate_only_distinguishes_match_drift_and_unknown(self):
+        env = dict(self.env, PATH=str(self.bin) + os.pathsep + self.env['PATH'])
+        res = subprocess.run(['bash', str(verifier), '--renovate-only', str(self.root)],
+                             env=env, text=True, capture_output=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        (self.root / 'renovate.json').write_text(json.dumps(dict(self.expected, schedule=['later'])))
+        res = subprocess.run(['bash', str(verifier), '--renovate-only', str(self.root)],
+                             env=env, text=True, capture_output=True)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn('schedule', res.stderr)
+
+        (self.root / 'renovate.json').unlink()
+        (self.root / '.copier-answers.yml').write_text('project_name: demo\n')
+        res = subprocess.run(['bash', str(verifier), '--renovate-only', str(self.root)],
+                             env=env, text=True, capture_output=True)
+        self.assertEqual(res.returncode, 2, res.stderr)
+
 # Run the production advisory section with real go-task so its wrapper exit
 # semantics, target cwd, included tasks and diff output are part of the fixture.
 ruleset_scan = source.split('# ── 3r. Live ruleset drift', 1)[1]
@@ -537,15 +665,18 @@ class RulesetAudit(unittest.TestCase):
         self.task = shutil.which('task')
         self.assertIsNotNone(self.task, 'go-task is required for ruleset fixtures')
 
-    def run_audit(self, task_available=True):
+    def run_audit(self, task_available=True, reconcile_output=''):
         env = os.environ.copy()
         if not task_available:
             empty_bin = self.root / 'empty-bin'
             empty_bin.mkdir()
+            for name in ('bash', 'python3'):
+                (empty_bin / name).symlink_to(shutil.which(name))
             env['PATH'] = str(empty_bin)
         result = subprocess.run([shutil.which('bash'), '-c', 'set -euo pipefail\n'
-                                 'have() { command -v "$1" >/dev/null 2>&1; }\n'
-                                 'fail=0\n' + ruleset_scan + '\nexit "$fail"\n'],
+                                 'reconcile_probe="$1"\n'
+                                 'reconcile_output="$2"\n' + ruleset_scan,
+                                 'verify-applied', verifier.with_name('reconcile-probe.sh'), reconcile_output],
                                 cwd=self.root, env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout + result.stderr
@@ -575,6 +706,20 @@ class RulesetAudit(unittest.TestCase):
         self.assertIn(diff, output)
         self.assertNotIn('not checked', output)
 
+    def test_report_rows_share_the_advisory_run(self):
+        diff = '  --- old\n  +++ live\n  @@ -1,2 +1,2 @@\n  -expected\n  +actual\n   +context'
+        self.fixture(1, 'RULESET AUDIT DRIFT: Protect Main\n' + diff)
+        script = self.root / 'audit.sh'
+        script.write_text('printf "run\\n" >> ruleset-calls\n' + script.read_text())
+        rows_path = self.root / 'reconcile.json'
+        output = self.run_audit(reconcile_output=str(rows_path))
+        self.assertIn('WARN: ruleset audit drift (advisory)', output)
+        self.assertIn(diff, output)
+        self.assertEqual((self.root / 'ruleset-calls').read_text(), 'run\n')
+        ruleset = [row for row in json.loads(rows_path.read_text()) if row['item'] == 'audit:ruleset']
+        self.assertEqual(len(ruleset), 1)
+        self.assertEqual(ruleset[0]['probe'], 'drift: Protect Main (+1/-1 diff lines)')
+
     def test_alias_only_task_reports_its_result(self):
         self.fixture(0, 'RULESET AUDIT CLEAN: Protect Main')
         (self.root / 'Taskfile.yml').write_text(
@@ -593,6 +738,18 @@ class RulesetAudit(unittest.TestCase):
         self.assertIn('INFO: ruleset audit not checked — task --summary exited 203', output)
         self.assertNotIn('SKIP:', output)
         self.assertFalse((self.root / 'unexpected').exists())
+
+    def test_summary_failure_retains_diagnostic(self):
+        # A non-200 discovery failure keeps Task's own diagnostic beside the
+        # not-checked line, so the gap report says why discovery failed.
+        (self.root / 'Taskfile.yml').write_text(
+            "version: '3'\ntasks:\n"
+            "  first:\n    aliases: ['audit:ruleset']\n    cmds: ['true']\n"
+            "  second:\n    aliases: ['audit:ruleset']\n    cmds: ['true']\n")
+        output = self.run_audit()
+        self.assertIn('INFO: ruleset audit not checked — task --summary exited 203', output)
+        self.assertIn('Found multiple tasks (first, second) that match "audit:ruleset"', output)
+        self.assertNotIn('SKIP:', output)
 
     def test_prefixed_output_reports_drift(self):
         self.fixture(1, 'RULESET AUDIT DRIFT: Protect Main')

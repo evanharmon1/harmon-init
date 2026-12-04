@@ -111,8 +111,11 @@ import { hostname, tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { validateResolvedPolicy } from './devflow-policy.mjs'
+import { classifyIntegrationFinders } from './lib/integration-finder-requirements.mjs'
 import { authenticateCheckerCycle, authenticateIntegratorReceipt, authenticatePreCycleRemediation, integratorReceiptObservationErrors } from './lib/integrator-receipt-auth.mjs'
 import { AUTHORITY_NOTE_PREFIX, assertRemediationReviewSettled, unreceiptedReviewReservations, releasedReviewReservation, authorityIdentity, authorityNote, consumedRequestTimes, retainedAuthorities, retainedCarryPredecessor, retainedCarryReplay, retainedCycleOrigin, retainedCycleOriginEntry, retainedRetryReservation, retainedReservation, sameAuthoritySnapshot, validateAuthority } from './lib/integrator-review-authority.mjs'
+
+import { projectRecordBestEffort } from './stage-labels.mjs'
 
 import { checkerCycleHistory, terminalReviewHistory } from './lib/checker-cycle-history.mjs'
 
@@ -129,15 +132,16 @@ export class UsageError extends Error {}
 // Shared helpers (imported by plan-revise.mjs)
 // ---------------------------------------------------------------------------
 
-export function stateRoot(cwd = process.cwd()) {
+export function stateRoot(cwd = process.cwd(), execute = execFileSync) {
   let common
   try {
-    common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
+    common = execute('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim()
-  } catch {
+  } catch (error) {
+    if (error.code === 'ETIMEDOUT') throw error
     throw new Refusal('could not resolve the Git common directory from the current directory')
   }
   if (common === '') throw new Refusal('could not resolve the Git common directory from the current directory')
@@ -204,6 +208,10 @@ function ownerAlive(owner) {
 // mutex whose owner is a dead process on this host is broken under a
 // `.break` directory guard that re-reads the stamp first, so two contenders
 // cannot both break it and then both enter.
+// Invariant: never enter best-effort network projection from a mutex callback.
+// The adapter checks this depth before acquiring its own issue-projection lock.
+let mutexDepth = 0
+export function mutexHeld() { return mutexDepth !== 0 }
 export function withMutex(target, fn, { timeoutMs = 15000 } = {}) {
   const lock = `${target}.wlock`
   const stamp = JSON.stringify({ pid: process.pid, host: hostname(), nonce: randomBytes(8).toString('hex') })
@@ -261,8 +269,10 @@ export function withMutex(target, fn, { timeoutMs = 15000 } = {}) {
     sleepMs(100)
   }
   try {
+    mutexDepth++
     return fn()
   } finally {
+    mutexDepth--
     try {
       if (readFileSync(lock, 'utf8') === stamp) unlinkSync(lock)
     } catch {
@@ -303,20 +313,21 @@ function contextArgs(kind, file) {
   return ['--receipts', file, ...adjudications]
 }
 
-function runValidator(kind, file) {
+function runValidator(kind, file, execute = execFileSync) {
   try {
-    execFileSync(process.execPath, [VALIDATOR, kind, file, ...contextArgs(kind, file)], {
+    execute(process.execPath, [VALIDATOR, kind, file, ...contextArgs(kind, file)], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     return null
   } catch (error) {
+    if (error.code === 'ETIMEDOUT') throw error
     return `${error.stderr || ''}${error.stdout || ''}`.trim() || `validator exited ${error.status}`
   }
 }
 
-export function validateFile(kind, file, label) {
-  const failure = runValidator(kind, file)
+export function validateFile(kind, file, label, execute) {
+  const failure = runValidator(kind, file, execute)
   if (failure !== null) throw new Refusal(`${label} failed \`${kind}\` validation:\n${failure}`)
 }
 
@@ -376,12 +387,13 @@ function lockPaths(root, slate) {
 }
 
 // readValidatedPlan — the slate's plan document after `validate-result-schemas.mjs
-// plan` accepts it, or null when no plan exists. Nothing reads a plan for the
-// lock scope or a run's ownership before it has validated.
-function readValidatedPlan(root, slate) {
+// plan` accepts it, or null when no plan exists. Lock scope and run ownership
+// use this full read. The reservation scan reads a projection under the
+// dispatch mutex.
+function readValidatedPlan(root, slate, execute) {
   const file = join(root, 'slates', slate, 'plan.json')
   if (!existsSync(file)) return null
-  validateFile('plan', file, `slate ${slate}'s ${file}`)
+  validateFile('plan', file, `slate ${slate}'s ${file}`, execute)
   const document = readJson(file, 'plan')
   if (document.slate_id !== slate) {
     throw new Refusal(`${file} records slate_id ${JSON.stringify(document.slate_id)}, not ${slate}; a plan is bound to its slate directory`)
@@ -390,8 +402,8 @@ function readValidatedPlan(root, slate) {
 }
 
 // currentPlan — the slate's latest plan revision, or null when no plan exists.
-export function currentPlan(root, slate) {
-  const document = readValidatedPlan(root, slate)
+export function currentPlan(root, slate, execute) {
+  const document = readValidatedPlan(root, slate, execute)
   if (document === null) return null
   const file = join(root, 'slates', slate, 'plan.json')
   const plan = Array.isArray(document.revisions) ? document.revisions.at(-1)?.plan : null
@@ -417,6 +429,76 @@ function readRunOwner(root, runId) {
 export function assertRunOwner(root, slate, runId) {
   const owner = readRunOwner(root, runId)
   if (owner !== null && owner !== slate) throw new Refusal(`run ${runId} is owned by slate ${owner}, not ${slate}; refusing`)
+  return owner
+}
+
+// The plan writer validates the full document at publication. The cross-slate
+// scan binds just the latest snapshot and projects the lanes that reserve IDs.
+function readPlanReservations(root, slate) {
+  const file = join(root, 'slates', slate, 'plan.json')
+  const refuse = (cause) => new Refusal(`cannot determine reservations for locked slate ${slate} (${file}): ${cause}`)
+  let source
+  try {
+    source = readFileSync(file, 'utf8')
+  } catch (error) {
+    // A lock can be acquired before the genesis plan is published.
+    if (error.code === 'ENOENT') return []
+    throw refuse(`cannot read plan (${error.code ?? error.message})`)
+  }
+  let document
+  try {
+    document = JSON.parse(source)
+  } catch {
+    throw refuse('plan is not valid JSON')
+  }
+  if (document?.schema !== 1) throw refuse(`plan schema is ${JSON.stringify(document?.schema)}, expected 1`)
+  if (document.slate_id !== slate) throw refuse(`plan records slate_id ${JSON.stringify(document.slate_id)}, not ${slate}`)
+  const { revisions } = document
+  if (!Array.isArray(revisions) || revisions.length === 0) throw refuse('plan has no latest revision')
+  const { seq, plan, at, reason, prev_digest, digest } = revisions.at(-1) ?? {}
+  if (!Array.isArray(plan?.lanes) || (plan.retained_lanes !== undefined && !Array.isArray(plan.retained_lanes))) {
+    throw refuse('latest revision has invalid lanes or retained_lanes')
+  }
+  let expectedDigest
+  try {
+    expectedDigest = chainDigest({ seq, plan, at, reason }, prev_digest)
+  } catch (error) {
+    throw refuse(`cannot digest latest revision (${error.message})`)
+  }
+  if (digest !== expectedDigest) throw refuse('latest revision digest does not match its content')
+  const lanes = [...plan.lanes, ...(plan.retained_lanes ?? []).map((retained) => retained?.lane)]
+  return lanes.map((entry) => {
+    const { run_id, lane } = entry ?? {}
+    if (typeof lane !== 'string' || lane.length === 0) throw refuse('latest revision has a missing or invalid lane name')
+    try {
+      requireId('run-id', run_id)
+    } catch {
+      throw refuse(`lane ${lane} has an invalid run_id ${JSON.stringify(run_id)}`)
+    }
+    return { run_id, lane }
+  })
+}
+
+// The caller holds the dispatch mutex through reservation publication.
+export function assertRunIdsAvailable(root, slate, runIds) {
+  if (runIds.size === 0) return
+  for (const runId of runIds) {
+    const owner = assertRunOwner(root, slate, requireId('run-id', runId))
+    const directory = join(root, 'runs', runId)
+    if (owner === null && existsSync(directory)) {
+      throw new Refusal(`run ${runId} has an existing directory without an owner-slate record: ${directory}`)
+    }
+  }
+  const slates = join(root, 'slates')
+  if (!existsSync(slates)) return
+  for (const entry of readdirSync(slates, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === slate) continue
+    if (!existsSync(lockPaths(root, entry.name).file)) continue
+    const owner = readPlanReservations(root, entry.name).find((lane) => runIds.has(lane.run_id))
+    if (owner) {
+      throw new Refusal(`run ${owner.run_id} is reserved by locked slate ${entry.name} (lane ${owner.lane})`)
+    }
+  }
 }
 
 // bindRunToSlate — a run's owning slate is recorded once, at its first helper
@@ -466,8 +548,8 @@ export function repository(value) {
   return value.toLowerCase()
 }
 
-export function originRepository(cwd = process.cwd()) {
-  const origin = git(['remote', 'get-url', 'origin'], cwd)
+export function originRepository(cwd = process.cwd(), execute) {
+  const origin = git(['remote', 'get-url', 'origin'], cwd, execute)
   const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(origin)
   if (!match) throw new Refusal(`origin is not a supported GitHub repository: ${origin}`)
   return repository(match[1])
@@ -574,12 +656,17 @@ function assertLockOwner(held, session, ownerToken) {
 // recorded from --milestone (the plan schema carries none) and never changes
 // once recorded. Every acquisition that records a new or changed scope is
 // checked against every other session's lock.
-function validateSlateLock({ root, slate, session, ownerToken = process.env.RUN_RECORD_OWNER_TOKEN, milestone, issues, create = false }) {
+function validateSlateLock({ root, slate, session, ownerToken = process.env.RUN_RECORD_OWNER_TOKEN, milestone, issues, create = false }, execute) {
   const { dir, file, registry } = lockPaths(root, slate)
-  const plan = currentPlan(root, slate)
+  const plan = currentPlan(root, slate, execute)
   let conductor = plan?.repo
   if (conductor === undefined) {
-    try { conductor = originRepository() } catch { /* Legacy local fixtures may have no origin. */ }
+    try {
+      conductor = originRepository(undefined, execute)
+    } catch (error) {
+      if (error.code === 'ETIMEDOUT') throw error
+      // Legacy local fixtures may have no origin.
+    }
   }
   const identity = { repo: conductor }
   const lockKey = (value) => issueKey(identity, value)
@@ -632,10 +719,10 @@ function validateSlateLock({ root, slate, session, ownerToken = process.env.RUN_
   return { dir, file, registry, held, scope, changed: true }
 }
 
-export function checkSlateLock(args) {
+export function checkSlateLock(args, execute) {
   const { dir, registry } = lockPaths(args.root, args.slate)
-  if (!existsSync(dir)) return validateSlateLock(args)
-  return withMutex(registry, () => validateSlateLock(args))
+  if (!existsSync(dir)) return validateSlateLock(args, execute)
+  return withMutex(registry, () => validateSlateLock(args, execute))
 }
 
 export function acquireSlateLock({ root, slate, session, ownerToken = process.env.RUN_RECORD_OWNER_TOKEN, milestone, issues, create = false }) {
@@ -845,13 +932,27 @@ function preCycleRemediationRecord(record, stage, args, remediation, context) {
   if (!['P0', 'P1'].includes(original) || !['P0', 'P1'].includes(adjudicated) || original !== adjudicated) {
     throw new Refusal('pre-cycle remediation preserves its original P0/P1 exactly; it cannot be lowered or re-scored')
   }
+  const integrationEntries = record.stage_transitions.filter((transition) => transition?.stage === 'integration')
+  const latestIntegrationEntry = integrationEntries.at(-1)
+  const integrationEnteredAt = typeof latestIntegrationEntry?.entered_at === 'string'
+    ? Date.parse(latestIntegrationEntry.entered_at)
+    : Number.NaN
+  if (Number.isNaN(integrationEnteredAt)) {
+    throw new Refusal('pre-cycle remediation requires a readable entered_at on the applicable integration entry')
+  }
+  const chronologyValid = (srcCreated, srcUpdated, verCreated, verUpdated) =>
+    integrationEnteredAt <= Date.parse(srcCreated) && integrationEnteredAt <= Date.parse(verCreated) &&
+    Date.parse(srcCreated) <= Date.parse(srcUpdated) && Date.parse(verCreated) <= Date.parse(verUpdated) &&
+    Date.parse(srcUpdated) <= Date.parse(verUpdated) && Date.parse(verUpdated) <= Date.parse(args.at)
   const sourceCreatedAt = timestamp('pre-cycle-source-created-at')
   const sourceUpdatedAt = timestamp('pre-cycle-source-updated-at')
   const verifiedAt = timestamp('pre-cycle-verification-created-at')
   const verifiedUpdatedAt = timestamp('pre-cycle-verification-updated-at')
-  if (!(Date.parse(sourceCreatedAt) <= Date.parse(sourceUpdatedAt) && Date.parse(verifiedAt) <= Date.parse(verifiedUpdatedAt) &&
-      Date.parse(sourceUpdatedAt) <= Date.parse(verifiedUpdatedAt) && Date.parse(verifiedUpdatedAt) <= Date.parse(args.at))) {
-    throw new Refusal('pre-cycle source revision, verification, and remediation entry must be chronologically ordered')
+  // Bounding source.created_at and verification.created_at to >= integrationEnteredAt
+  // also bounds source.updated_at and verification.updated_at because
+  // sourceCreatedAt <= sourceUpdatedAt and verifiedAt <= verifiedUpdatedAt are enforced below.
+  if (!chronologyValid(sourceCreatedAt, sourceUpdatedAt, verifiedAt, verifiedUpdatedAt)) {
+    throw new Refusal('pre-cycle source revision, verification, and remediation entry must be chronologically ordered and not precede the applicable integration entry')
   }
   const sourceHead = sha('pre-cycle-source-head')
   const verificationHead = sha('pre-cycle-verification-head')
@@ -922,10 +1023,11 @@ function preCycleRemediationRecord(record, stage, args, remediation, context) {
       const sha40 = (value) => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value)
       const bodyDigest = (value) => typeof value === 'string' && /^sha256:[0-9a-f]{64}$/.test(value)
       if (!id(source.comment_id) || !id(source.author_actor_id) || !sane(source.created_at) || !sane(source.updated_at) || !sha40(source.head) || !bodyDigest(source.body_digest) ||
-          !id(verification.reply_id) || !id(verification.author_actor_id) || !sane(verification.created_at) || !sane(verification.updated_at) || !bodyDigest(verification.body_digest) || source.head === verification.head ||
-          !(Date.parse(source.created_at) <= Date.parse(source.updated_at) && Date.parse(verification.created_at) <= Date.parse(verification.updated_at) &&
-            Date.parse(source.updated_at) <= Date.parse(verification.updated_at) && Date.parse(verification.updated_at) <= Date.parse(args.at))) {
+          !id(verification.reply_id) || !id(verification.author_actor_id) || !sane(verification.created_at) || !sane(verification.updated_at) || !bodyDigest(verification.body_digest) || source.head === verification.head) {
         throw new UsageError('--pre-cycle-batch has invalid finding evidence timestamps or identities')
+      }
+      if (!chronologyValid(source.created_at, source.updated_at, verification.created_at, verification.updated_at)) {
+        throw new Refusal('--pre-cycle-batch source revision, verification, and remediation entry must be chronologically ordered and not precede the applicable integration entry')
       }
       if (prior.some((item) => item.finding_id === candidate.finding_id) || findings.some((item) => item.finding_id === candidate.finding_id)) throw new Refusal(`pre-cycle finding ${candidate.finding_id} is already retained`)
       const previous = findings.at(-1)
@@ -1163,6 +1265,7 @@ function recordMutation(command, args, { check = false } = {}) {
     return result
   })
   if (check) return `checked ${summary === null ? 'no change (already recorded)' : summary} (read-only)`
+  if (summary !== null && ['transition', 'bind-pr', 'promote', 'close'].includes(command)) projectRecordBestEffort(dirname(canonical))
   const retirement = command === 'promote' || command === 'close' ? retireActivePointer(runId) : null
   if (command === 'close') {
     const moved = archiveOrchestratorFiles(root, slate, runId)
@@ -1267,6 +1370,50 @@ function remediationStatePaths({ runDir, commonDir, gitDir }, slug, repo, pr) {
   ])]
 }
 
+// Derive advisory integration finder slugs from the run's own validated policy
+// projection; policies stamped with another run_id fail closed to gating.
+function runAdvisoryFinders(runDir, record) {
+  let raw
+  try {
+    raw = readFileSync(join(runDir, 'policy.json'), 'utf8')
+  } catch (error) {
+    return { finders: new Set(), reason: error?.code === 'ENOENT' ? 'missing' : 'invalid' }
+  }
+  let policy
+  try {
+    policy = JSON.parse(raw)
+    if (!policy || typeof policy !== 'object' || Array.isArray(policy)) {
+      return { finders: new Set(), reason: 'invalid' }
+    }
+    validateResolvedPolicy(policy)
+  } catch {
+    return { finders: new Set(), reason: 'invalid' }
+  }
+  if (Object.hasOwn(policy, 'run_id') && policy.run_id !== undefined) {
+    if (typeof policy.run_id !== 'string' || !policy.run_id.trim()) {
+      return { finders: new Set(), reason: 'invalid' }
+    }
+    if (policy.run_id !== record.run_id) {
+      return { finders: new Set(), reason: 'foreign' }
+    }
+  }
+  try {
+    const selected = (record.finder_selection ?? [])
+      .filter((entry) => entry?.stage === 'integration')
+      .flatMap((entry) => entry?.effective ?? [])
+      .map((entry) => (typeof entry === 'string' ? entry : entry?.finder))
+    const candidates = [...new Set([...(policy.stages?.integration?.finders ?? []), ...selected])]
+    if (candidates.length === 0) return { finders: new Set(), reason: null }
+    const { classes } = classifyIntegrationFinders(record, policy, candidates)
+    return {
+      finders: new Set(candidates.filter((id) => classes[id] === 'advisory')),
+      reason: null,
+    }
+  } catch {
+    return { finders: new Set(), reason: 'invalid' }
+  }
+}
+
 // Resolve the bound branch's worktree, including a cross-worktree conductor.
 // Caller-named files assert a supported live location, never a scratch snapshot.
 function requireRemediationReceipts(record, args, { common, root }) {
@@ -1295,8 +1442,12 @@ function requireRemediationReceipts(record, args, { common, root }) {
     const commonDir = stateRoot(lane).common
     const locations = { runDir, commonDir, gitDir }
     const entries = retainedAuthorities(record, { common, runId: record.run_id })
+    const advisory = runAdvisoryFinders(runDir, record)
+    const policyClause = advisory.reason
+      ? `; every finder was treated as gating because the run policy is ${advisory.reason}`
+      : ''
     const retainedFinders = new Set()
-    const debts = unreceiptedReviewReservations(record, entries, { recordDir: runDir })
+    const debts = unreceiptedReviewReservations(record, entries, { recordDir: runDir, advisoryFinders: advisory.finders })
     for (const entry of entries) {
       const state = entry.authority.snapshot
       if (state.repo !== repo || state.pr !== pr) recover('retained review authority belongs to another PR binding')
@@ -1345,7 +1496,7 @@ function requireRemediationReceipts(record, args, { common, root }) {
       }))
       const debt = debts.find((entry) => (entry.authority.snapshot.finder?.slug ?? 'codex-cloud') === slug &&
         !candidates.some(({ state }) => releasedReviewReservation(entry, state, entries)))
-      if (debt) recover(`integration-receipt-required: retained reservation for ${slug} cycle ${debt.authority.snapshot.charged_cycles + debt.authority.snapshot.exempt_cycles} has no admitted terminal receipt or exact released-unused proof`)
+      if (debt) recover(`integration-receipt-required: retained reservation for ${slug} cycle ${debt.authority.snapshot.charged_cycles + debt.authority.snapshot.exempt_cycles} has no admitted terminal receipt or exact released-unused proof${policyClause}`)
       const hasSpend = candidates.some(({ spendMap }) => spendMap && Object.hasOwn(spendMap, record.run_id) &&
         (spendMap[record.run_id]?.charged !== 0 || spendMap[record.run_id]?.exempt !== 0))
       for (const { file, state, spendMap } of candidates) {
@@ -1369,7 +1520,10 @@ function requireRemediationReceipts(record, args, { common, root }) {
         if (hasRunSpend && spend.charged + spend.exempt > state.charged_cycles + state.exempt_cycles) {
           recover(`${slug} current-run spend exceeds its matching live state's cumulative cycles`)
         }
-        assertRemediationReviewSettled(record, state, entries, { recordDir: runDir })
+        assertRemediationReviewSettled(record, state, entries, {
+          recordDir: runDir,
+          advisoryFinders: advisory.finders,
+        })
         if (canonicalJson(readJson(file, 'live finder state')) !== canonicalJson(state)) {
           recover(`${slug} checker state changed during the remediation check; retry on its current frontier`)
         }
@@ -1484,19 +1638,17 @@ export function assertDispatchCapacity(root, candidatePlan, candidateLane, slate
   return { working: working.size, in_flight: inFlight.size }
 }
 
-// solo-init creates its own single-lane solo-* slate; these are per-slate
-// breadth limits, so solo initialization is outside this dispatch guard.
+// The caller holds the plan mutex. Capacity is scoped to that slate, so its
+// GitHub reads need only the plan mutex before taking the dispatch mutex.
 export function withSlateDispatch(root, slate, laneName, action) {
-  return withMutex(join(root, 'dispatch'), () => {
-    const plan = currentPlan(root, slate)
-    if (!plan) throw new Refusal(`dispatch admission: missing owner plan for slate ${slate}`)
-    const retained = plan.retained_lanes?.find((entry) => entry.lane.lane === laneName)
-    if (retained && retained.state !== 'working') throw new Refusal('reactivate the retained lane before initializing its fresh run')
-    const lane = plan.lanes.find((entry) => entry.lane === laneName) ?? retained?.lane
-    if (!lane) throw new Refusal(`unknown lane ${laneName} in the last validated plan revision`)
-    const counts = assertDispatchCapacity(root, plan, lane, slate)
-    return action(plan, lane, counts)
-  })
+  const plan = currentPlan(root, slate)
+  if (!plan) throw new Refusal(`dispatch admission: missing owner plan for slate ${slate}`)
+  const retained = plan.retained_lanes?.find((entry) => entry.lane.lane === laneName)
+  if (retained && retained.state !== 'working') throw new Refusal('reactivate the retained lane before initializing its fresh run')
+  const lane = plan.lanes.find((entry) => entry.lane === laneName) ?? retained?.lane
+  if (!lane) throw new Refusal(`unknown lane ${laneName} in the last validated plan revision`)
+  const counts = assertDispatchCapacity(root, plan, lane, slate)
+  return withMutex(join(root, 'dispatch'), () => action(plan, lane, counts))
 }
 
 // Initialize a planned lane without inventing a slate or changing its scope.
@@ -1696,8 +1848,8 @@ export function soloSlate(runId) {
   return `solo-${runId}`
 }
 
-function git(args, cwd = process.cwd()) {
-  return execFileSync('git', ['--no-replace-objects', ...args], {
+function git(args, cwd = process.cwd(), execute = execFileSync) {
+  return execute('git', ['--no-replace-objects', ...args], {
     cwd,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
@@ -1870,8 +2022,8 @@ function governingRegistryRevision(repoRoot, base, branch) {
 // refuseGrafts — every proof here (merge bases, ancestry, diffs) reads the
 // commit graph; replace refs are disabled per call, but no flag disables an
 // info/grafts file, so its presence is a refusal before any of them runs.
-function refuseGrafts(repoRoot = process.cwd()) {
-  const grafts = git(['rev-parse', '--path-format=absolute', '--git-path', 'info/grafts'], repoRoot)
+function refuseGrafts(repoRoot = process.cwd(), execute) {
+  const grafts = git(['rev-parse', '--path-format=absolute', '--git-path', 'info/grafts'], repoRoot, execute)
   if (existsSync(grafts)) throw new Refusal(`${grafts} exists; a grafted history cannot prove a reviewed head or a fix, refusing`)
 }
 
@@ -1918,18 +2070,41 @@ function soloInit(args) {
   const slate = soloSlate(runId)
   const runDir = join(root, 'runs', runId)
 
-  // Preconditions — every one refusable, all resolved before the first write.
-  // An ended run is never re-armed: its record is final.
-  const existing = join(runDir, 'run.json')
-  if (existsSync(existing) && readJson(existing, 'run record').outcome !== null) {
-    throw new Refusal(`run ${runId} has ended (outcome ${readJson(existing, 'run record').outcome}); reserve a fresh run id`)
-  }
   const revision = governingRegistryRevision(repoRoot, args.base, branch)
   if (args['registry-revision'] !== undefined && args['registry-revision'] !== revision) {
     throw new Refusal(`--registry-revision ${args['registry-revision']} differs from the merge base's governing revision ${revision}`)
   }
   if (!trustedAt(repoRoot, revision).includes(actor)) {
     throw new Refusal(`actor ${actor} is not in agent-registry.json's trusted_orchestrator_actor_ids at ${revision}; its evidence markers would not authenticate, so no solo run is reserved`)
+  }
+  // A pre-acquired slate lock creates the state root. Diagnose a missing
+  // reservation without creating the root just to take the plan mutex.
+  if (!existsSync(root)) checkSlateLock({ root, slate, session, ownerToken: args['owner-token'], issues: [issue] })
+  const planDirectory = join(root, 'slates', slate)
+  const planFile = join(planDirectory, 'plan.json')
+  const created = mkdirSync(planDirectory, { recursive: true })
+  try {
+    return withMutex(planFile, () => initializeSoloRun({
+      common, root, session, runId, issue, branch, at, repoRoot, policy, plannedPolicy, selection, slate, runDir, revision, planFile,
+    }, args))
+  } catch (error) {
+    if (created !== undefined) {
+      for (let directory = planDirectory; directory !== dirname(created); directory = dirname(directory)) {
+        try { rmdirSync(directory) } catch { break }
+      }
+    }
+    throw error
+  }
+}
+
+function initializeSoloRun({
+  common, root, session, runId, issue, branch, at, repoRoot, policy, plannedPolicy, selection, slate, runDir, revision, planFile,
+}, args) {
+  // An ended run is never re-armed: its record is final.
+  const existing = join(runDir, 'run.json')
+  if (existsSync(existing)) {
+    const { outcome } = readJson(existing, 'run record')
+    if (outcome !== null) throw new Refusal(`run ${runId} has ended (outcome ${outcome}); reserve a fresh run id`)
   }
   const activationPredecessor = checkActivationAllowed(repoRoot, branch, runId)
   const active = activePointerPath(root, branch)
@@ -1946,59 +2121,46 @@ function soloInit(args) {
   if (bindingExisted && readJson(binding, 'run branch binding').branch !== branch) {
     throw new Refusal(`run ${runId} is already bound to branch ${readJson(binding, 'run branch binding').branch}, not ${branch}`)
   }
-  assertRunOwner(root, slate, runId)
-
-  const slates = join(root, 'slates')
-  if (existsSync(slates)) for (const entry of readdirSync(slates, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name === slate || !existsSync(join(slates, entry.name, 'plan.json'))) continue
-    currentPlan(root, entry.name) // Validate the full revision chain before inspecting it.
-    const document = readJson(join(slates, entry.name, 'plan.json'), 'dispatch plan')
-    if (document.revisions.some((revision) => revision.plan.lanes.some((lane) => lane.run_id === runId))) {
-      throw new Refusal(`run ${runId} is reserved by slate ${entry.name}'s plan history; refusing solo-init`)
-    }
-  }
-
   // Writes. Each records how to undo itself, so a later failure leaves
   // nothing this call created behind (a re-arm adopts what already existed).
   const undo = []
   try {
-    acquireSlateLock({ root, slate, session, ownerToken: args['owner-token'], issues: [issue] })
-    const planFile = join(root, 'slates', slate, 'plan.json')
-    mkdirSync(dirname(planFile), { recursive: true })
-    withMutex(planFile, () => {
+    withMutex(join(root, 'dispatch'), () => {
+      assertRunIdsAvailable(root, slate, new Set([runId]))
+      acquireSlateLock({ root, slate, session, ownerToken: args['owner-token'], issues: [issue] })
       if (existsSync(planFile)) {
         const plan = currentPlan(root, slate)
         if (!plan.lanes.some((lane) => lane.run_id === runId && lane.issue === issue && lane.branch === branch)) {
           throw new Refusal(`${planFile} exists but does not plan run ${runId} for issue ${issue} on ${branch}`)
         }
-        return
+      } else {
+        const reason = `solo run reserved by interactive session ${session} (inline confidence stages, harmon-devkit#1183)`
+        const content = {
+          seq: 0,
+          at,
+          reason,
+          plan: {
+            base_sha: args.base,
+            policy: plannedPolicy,
+            dispatcher: { kind: 'interactive', parallel_cap: plannedPolicy.breadth.max_parallel_agents, foreman_max_parallel: null },
+            issues: [{ number: issue, title: args.title, url: args.url, verdict: 'valid', candidate_files: ['**'], blocked_by: [] }],
+            overlaps: [],
+            waves: [{ number: 1, issues: [issue] }],
+            lanes: [{ lane: 'solo', issue, wave: 1, branch, run_id: runId, fence: ['**'], expansions: [] }],
+          },
+        }
+        writeValidated('plan', planFile, {
+          schema: 1,
+          slate_id: slate,
+          revisions: [{ ...content, prev_digest: 'genesis', digest: chainDigest(content, 'genesis') }],
+        })
+        undo.push(() => rmSync(planFile, { force: true }))
       }
-      const reason = `solo run reserved by interactive session ${session} (inline confidence stages, harmon-devkit#1183)`
-      const content = {
-        seq: 0,
-        at,
-        reason,
-        plan: {
-          base_sha: args.base,
-          policy: plannedPolicy,
-          dispatcher: { kind: 'interactive', parallel_cap: plannedPolicy.breadth.max_parallel_agents, foreman_max_parallel: null },
-          issues: [{ number: issue, title: args.title, url: args.url, verdict: 'valid', candidate_files: ['**'], blocked_by: [] }],
-          overlaps: [],
-          waves: [{ number: 1, issues: [issue] }],
-          lanes: [{ lane: 'solo', issue, wave: 1, branch, run_id: runId, fence: ['**'], expansions: [] }],
-        },
-      }
-      writeValidated('plan', planFile, {
-        schema: 1,
-        slate_id: slate,
-        revisions: [{ ...content, prev_digest: 'genesis', digest: chainDigest(content, 'genesis') }],
-      })
-      undo.push(() => rmSync(join(root, 'slates', slate), { recursive: true, force: true }))
+      const ownerFile = join(runDir, 'owner-slate')
+      const ownerExisted = existsSync(ownerFile)
+      bindRunToSlate(root, slate, runId)
+      if (!ownerExisted) undo.push(() => rmSync(ownerFile, { force: true }))
     })
-    const ownerFile = join(runDir, 'owner-slate')
-    const ownerExisted = existsSync(ownerFile)
-    bindRunToSlate(root, slate, runId)
-    if (!ownerExisted) undo.push(() => rmSync(ownerFile, { force: true }))
 
     // policy.json is the projection itself; the one field the renderer needs
     // and a default resolution leaves unset is the rigor source it discloses.
@@ -2080,10 +2242,12 @@ function soloInit(args) {
         // best effort: the refusal below names the original cause
       }
     }
-    try {
-      rmdirSync(runDir)
-    } catch {
-      // not empty, or never created
+    if (undo.length > 0) {
+      try {
+        rmdirSync(runDir)
+      } catch {
+        // not empty, or never created
+      }
     }
     throw error
   }
@@ -2133,15 +2297,15 @@ function adjudicatedRounds(runDir, stage) {
 
 // Run state stays in the conductor. Provisioning records the independently
 // verified clone for a foreign lane; never discover a branch by caller cwd.
-export function runRepository(runDir, conductorRoot = process.cwd()) {
+export function runRepository(runDir, conductorRoot = process.cwd(), execute) {
   const root = resolve(runDir, '../..')
-  if (stateRoot(conductorRoot).root !== root) throw new Refusal('run record is not in the conductor repository')
+  if (stateRoot(conductorRoot, execute).root !== root) throw new Refusal('run record is not in the conductor repository')
   const binding = readJson(join(runDir, 'branch.json'), 'run branch binding')
   const owner = join(runDir, 'owner-slate')
   let target
   if (existsSync(owner)) {
     const slate = requireId('slate', readFileSync(owner, 'utf8').trim())
-    const document = readValidatedPlan(root, slate)
+    const document = readValidatedPlan(root, slate, execute)
     const runId = readJson(join(runDir, 'run.json'), 'run record').run_id
     // Handoff retires the live lane, not the open run's repository binding.
     const assignment = document?.revisions.slice().reverse().map(({ plan }) => ({
@@ -2163,22 +2327,23 @@ export function runRepository(runDir, conductorRoot = process.cwd()) {
   }
   if (binding.repo !== target || typeof binding.repo_root !== 'string') throw new Refusal('foreign lane needs its provisioned repository binding')
   const repoRoot = realpathSync(binding.repo_root)
-  if (git(['rev-parse', '--show-toplevel'], repoRoot) !== repoRoot || originRepository(repoRoot) !== target) {
+  if (git(['rev-parse', '--show-toplevel'], repoRoot, execute) !== repoRoot || originRepository(repoRoot, execute) !== target) {
     throw new Refusal('run clone origin does not match the planned lane repository')
   }
-  refuseGrafts(repoRoot)
+  refuseGrafts(repoRoot, execute)
   return repoRoot
 }
 
 // Shared refs resolve the lane head even when the lane worktree is elsewhere.
-export function branchHead(runDir, conductorRoot = process.cwd()) {
+export function branchHead(runDir, conductorRoot = process.cwd(), execute) {
   const binding = join(runDir, 'branch.json')
   if (!existsSync(binding)) throw new Refusal(`${binding} is missing; the run is bound to no branch`)
   const { branch } = readJson(binding, 'run branch binding')
-  const repoRoot = runRepository(runDir, conductorRoot)
+  const repoRoot = runRepository(runDir, conductorRoot, execute)
   try {
-    return { branch, repoRoot, head: git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], repoRoot) }
-  } catch {
+    return { branch, repoRoot, head: git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], repoRoot, execute) }
+  } catch (error) {
+    if (error.code === 'ETIMEDOUT') throw error
     throw new Refusal(`branch ${branch} does not resolve to a commit in its bound clone`)
   }
 }
@@ -2240,6 +2405,43 @@ function admitPass(record, envelope, runDir) {
   return `${stage}-r${round}-${slot}`
 }
 
+// Check each finder's history independently, counting the Codex mirror once.
+export function assertFinderOrdinals(record, envelope, runDir) {
+  const cycles = [...(envelope.payload?.finder_cycles ?? [])]
+  const mirror = envelope.payload?.codex_cycle
+  const namedCodex = cycles.find((cycle) => cycle.finder === 'codex-cloud')
+  if (mirror && namedCodex) {
+    const { finder: _finder, ...named } = namedCodex
+    if (canonicalJson(named) !== canonicalJson(mirror)) throw new Refusal('codex_cycle disagrees with finder_cycles codex-cloud mirror')
+  }
+  if (envelope.payload?.codex_cycle && !cycles.some((cycle) => cycle.finder === 'codex-cloud')) {
+    cycles.push({ finder: 'codex-cloud', ...envelope.payload.codex_cycle })
+  }
+  if (cycles.length === 0) return
+  const history = terminalReviewHistory(record, runDir)
+  for (const cycle of cycles) {
+    const previous = history.flatMap((item) => item.cycles
+      .filter((entry) => entry.finder === cycle.finder).map((entry) => entry.cycle))
+    // Older receipts may carry Codex solely in finder_cycles; the shared
+    // history projection predates that representation.
+    if (cycle.finder === 'codex-cloud') {
+      for (const receipt of record.receipts ?? []) {
+        if (receipt.kind !== 'pass' || !/^integration-r[1-9][0-9]*-integrator$/.test(receipt.file ?? '')) continue
+        const pass = readJson(join(runDir, 'passes', `${receipt.file}.json`), 'integration pass')
+        if (pass?.run?.run_id !== record.run_id || pass.role !== 'integrator' || pass.status !== 'completed') continue
+        for (const item of pass.payload?.finder_cycles ?? []) {
+          if (item.finder === 'codex-cloud') previous.push(item.cycle)
+        }
+      }
+    }
+    const ordinal = Math.max(0, ...previous)
+    if (cycle.cycle !== ordinal && cycle.cycle !== ordinal + 1) {
+      const prefix = cycle.finder === 'codex-cloud' ? '' : `${cycle.finder} `
+      throw new Refusal(`integration-history-incomplete: ${prefix}cycle ${cycle.cycle} follows receipted cycle ${ordinal}; capture and receipt each terminal integrator pass before moving its head. Restore original authenticated evidence through the owner recovery procedure; never fabricate a historical pass or renumber counters.`)
+    }
+  }
+}
+
 // admitIntegratorPass — integration has one durable coordinator result per
 // pass, rather than one finder slot per confidence round.  Keep it on the
 // same immutable receipt path as confidence evidence: it must describe the
@@ -2284,15 +2486,7 @@ function admitIntegratorPass(record, envelope, runDir, args, { adoptOrphan = fal
       isBefore(envelope.produced_at, active.entered_at) || Date.now() < Date.parse(envelope.produced_at)) {
     refuse(`produced_at ${JSON.stringify(envelope.produced_at)} is outside the stage's span (${active.entered_at} to now)`)
   }
-  const cycle = envelope.payload?.codex_cycle
-  if (cycle) {
-    const previous = terminalReviewHistory(record, runDir)
-      .flatMap((item) => item.cycles.filter((entry) => entry.finder === 'codex-cloud').map((entry) => entry.cycle))
-    const ordinal = Math.max(0, ...previous)
-    if (cycle.cycle !== ordinal && cycle.cycle !== ordinal + 1) {
-      refuse(`integration-history-incomplete: cycle ${cycle.cycle} follows receipted cycle ${ordinal}; capture and receipt each terminal integrator pass before moving its head. Restore original authenticated evidence through the owner recovery procedure; never fabricate a historical pass or renumber counters.`)
-    }
-  }
+  assertFinderOrdinals(record, envelope, runDir)
   const authErrors = authenticateIntegratorReceipt(envelope, {
     record,
     policy: resolution,
@@ -2302,6 +2496,40 @@ function admitIntegratorPass(record, envelope, runDir, args, { adoptOrphan = fal
   })
   if (authErrors.length) refuse(authErrors.join('; '))
   return `${stage}-r${round}-${slot}`
+}
+
+// collectionState — what an integrator pass observed, without when it looked,
+// which pass ordinal it was given, or which wakeup asked (harmon-devkit#1897).
+// Everything else stays in: the head, each review cycle, the checks, the
+// findings by their source, and the collection snapshot with its review-
+// activity fingerprint. A difference anywhere therefore records a real pass.
+function collectionState(envelope) {
+  const { settled_at: _settledAt, integration_round: _round, findings, collection, ...observed } = envelope.payload
+  const { trigger: _trigger, ...snapshot } = collection
+  return canonicalJson({
+    status: envelope.status,
+    head: envelope.head,
+    ...observed,
+    findings: Array.isArray(findings) ? findings.map((finding) => ({ source: finding?.source_id, body: finding?.body })) : findings,
+    collection: snapshot,
+  })
+}
+
+// duplicateWakeup — the receipt owns de-duplication. A result that carries a
+// collection record and observed exactly what the latest receipted integrator
+// pass of this integration entry observed is a second wakeup over unchanged
+// state, not a second pass: returns that retained pass's name. The caller asks
+// only about a result it has already admitted. A result from a producer that
+// records no collection is never a duplicate, and a pass receipted before the
+// stage was re-entered is not compared.
+function duplicateWakeup(record, envelope, runDir) {
+  const active = record.stage_transitions.at(-1)
+  if (active.stage !== 'integration' || !envelope.payload?.collection) return null
+  const latest = receiptedPassNames(record).filter((file) => /^integration-r[1-9][0-9]*-integrator$/.test(file)).at(-1)
+  if (latest === undefined) return null
+  const retained = readJson(join(runDir, 'passes', `${latest}.json`), 'receipted pass')
+  if (!retained.payload?.collection || isBefore(retained.produced_at, active.entered_at)) return null
+  return collectionState(retained) === collectionState(envelope) ? latest : null
 }
 
 // ledgerEntries — the change ledger for one fix: how the commits between two
@@ -2404,12 +2632,13 @@ const SIDE_EFFECTS = {
       throw new Refusal(`pass ${JSON.stringify(name)} is not admissible: its stage, round and slot do not form a safe file name`)
     }
     const canonical = join(runDir, 'passes', `${name}.json`)
-    if (receiptedPassNames(record).includes(name)) {
-      if (!existsSync(canonical) || !readFileSync(canonical).equals(bytes)) {
-        throw new Refusal(`pass ${name} is already receipted with different content; a receipted pass is immutable`)
-      }
-      return null
-    }
+    const receipted = receiptedPassNames(record).includes(name)
+    if (receipted && existsSync(canonical) && readFileSync(canonical).equals(bytes)) return null
+    // Only an integrator result that records its collection can be a duplicate
+    // wakeup; every other changed replay keeps the immutable-pass refusal.
+    const collected = integrator && Boolean(envelope.payload?.collection)
+    const immutable = () => new Refusal(`pass ${name} is already receipted with different content; a receipted pass is immutable`)
+    if (receipted && !collected) throw immutable()
     const orphan = integrator && existsSync(canonical) && readFileSync(canonical).equals(bytes)
     if (integrator) {
       // A crash may have published immutable bytes before its receipt write.
@@ -2419,6 +2648,19 @@ const SIDE_EFFECTS = {
       admitIntegratorPass(record, envelope, runDir, args, { adoptOrphan })
     }
     else admitPass(record, envelope, runDir)
+    // Admission comes first, so only an admissible pass can be a duplicate: a
+    // result for a head the branch has left, a wrong ordinal or a producer
+    // below the tier floor is refused as it always was, never answered as one.
+    const retained = collected ? duplicateWakeup(record, envelope, runDir) : null
+    if (retained !== null) {
+      // A duplicate is still a result: it must validate before it is reported,
+      // and it publishes nothing and changes no receipt.
+      const invalid = withBytesTemp(runDir, bytes, (snapshot) =>
+        runValidatorWith(['envelope', snapshot, '--run-id', record.run_id, '--initiated-by', record.initiated_by]))
+      if (invalid !== null) throw new Refusal(`pass ${args.pass} failed validation; nothing was published:\n${invalid}`)
+      return { write: false, summary: `duplicate wakeup: the head, review cycle and review activity are unchanged since ${retained}, so no second pass was receipted` }
+    }
+    if (receipted) throw immutable()
     const knownIds = receiptedPassNames(record).flatMap((file) => {
       const path = join(runDir, 'passes', `${file}.json`)
       if (!existsSync(path)) throw new Refusal(`run.json receipts pass ${file}, but ${path} does not exist`)
@@ -3046,7 +3288,14 @@ function main(argv) {
     return lockCommand(sub, parseScopeFlags(parseFlags(flags)))
   }
   if (command === 'solo-init') return soloInit(parseFlags(rest, VALUE_FLAGS, BOOLEAN_FLAGS, new Set(['operator-pin'])))
-  if (command === 'lane-init') return laneInit(parseFlags(rest))
+  if (command === 'lane-init') {
+    const args = parseFlags(rest)
+    const { root } = stateRoot()
+    const slate = requireId('slate', args.slate)
+    const planFile = join(root, 'slates', slate, 'plan.json')
+    if (!existsSync(planFile)) throw new Refusal(`dispatch admission: missing owner plan for slate ${slate}`)
+    return withMutex(planFile, () => laneInit(args))
+  }
   if (command === 'integration-review-capture') return captureIntegrationReviewAuthority(parseFlags(rest))
   if (command === 'takeover' || command === 'takeover-promote') {
     return takeoverMutation(command, parseFlags(rest, VALUE_FLAGS, new Set(['check'])))
@@ -3062,4 +3311,4 @@ function main(argv) {
   return recordMutation(command, parseScopeFlags(parseFlags(rest, VALUE_FLAGS, BOOLEAN_FLAGS, new Set(['finder-state']))))
 }
 
-if (realpathSync(process.argv[1] ?? '') === realpathSync(fileURLToPath(import.meta.url))) runCli(main)
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) runCli(main)

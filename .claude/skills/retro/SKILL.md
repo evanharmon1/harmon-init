@@ -68,6 +68,9 @@ When closing a slate as part of this retrospective, before releasing its lock
 run sibling `dev-flow-support/assets/plan-revise.mjs membership --slate <slate>
 --session <session> --owner-token <token> --close`. This removes membership for
 issues whose lanes never started; report any failed or skipped reconciliation.
+On an unlocked abandoned slate, `--close --abandoned` also retires started
+and handed-off lanes and exits non-zero with a warning if the slate is locked
+at the final check.
 
 Dev flow v2 leaves a durable record per run — a run record and one adjudicated
 round comment per confidence round on the issue, a stage projection on the PR
@@ -367,8 +370,10 @@ most of the signal:
   shows it, the improvement cites that stage, its convergence policy or skill,
   and this run id.
 - **Interventions.** `interventions[]` holds human touchpoints plus answered
-  prompts (kind `prompt`), plus owner integration-review authority captures,
-  which the retro tools drop as machine bookkeeping. The success metric never
+  prompts (kind `prompt`), plus owner integration-review authority captures
+  and automatic pre-cycle remediation admissions (only in their exact writer
+  shape and backed by the run's recorded admission), which the retro tools
+  drop as machine bookkeeping. The success metric never
   counts kind `prompt`. Ask
   what would have had to be true for each touchpoint or prompt not to happen.
 - **Integrity.** A forged-author or orphan comment is a finding about the
