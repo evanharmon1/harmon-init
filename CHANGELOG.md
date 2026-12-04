@@ -8,6 +8,15 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.22.4](https://github.com/evanharmon1/harmon-init/compare/v5.22.3...v5.22.4) (2026-12-04)
+
+
+### Bug Fixes
+
+* **claim-release:** align test-claim-release-merged.sh with devkit v0.77.0 ([#2159](https://github.com/evanharmon1/harmon-init/issues/2159)) ([be469d3](https://github.com/evanharmon1/harmon-init/commit/be469d393a941f4f182e77e6871bfe22aa4aebdf))
+* **template:** mirror the stage:integration cleanup in claim-release ([#2158](https://github.com/evanharmon1/harmon-init/issues/2158)) ([7c18b98](https://github.com/evanharmon1/harmon-init/commit/7c18b98e2e0ed8f577d4d71af44862b940e5eb52))
+* **template:** sync harmon-devkit skills to v0.77.0 ([#2162](https://github.com/evanharmon1/harmon-init/issues/2162)) ([a7f58c3](https://github.com/evanharmon1/harmon-init/commit/a7f58c3f1904b571fecc4f8207272801b6ed90cc))
+
 ## [5.22.3](https://github.com/evanharmon1/harmon-init/compare/v5.22.2...v5.22.3) (2026-12-04)
 
 
