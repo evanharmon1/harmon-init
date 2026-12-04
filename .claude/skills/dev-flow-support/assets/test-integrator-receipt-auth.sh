@@ -12,7 +12,7 @@ fail() {
     exit 1
 }
 
-ASSET="$asset_dir/lib/integrator-receipt-auth.mjs" AUTHORITY="$asset_dir/lib/integrator-review-authority.mjs" AUTH_UNIT_DIR="$tmp" node --input-type=module <<'NODE'
+RUN_RECORD="$asset_dir/run-record.mjs" ASSET="$asset_dir/lib/integrator-receipt-auth.mjs" AUTHORITY="$asset_dir/lib/integrator-review-authority.mjs" AUTH_UNIT_DIR="$tmp" node --input-type=module <<'NODE'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -59,6 +59,12 @@ writeFileSync(join(runRoot, 'passes', 'integration-r1-integrator.json'), JSON.st
   run: { run_id: runId }, role: 'integrator', status: 'completed', head: h1,
   payload: { verdict: 'clean', codex_cycle: { head: h1, exit_code: 0, cycle: 1, attempt: 1, trigger_comment_id: '200' } },
 }))
+// Finder ordinals are independent; a Codex mirror is one observation.
+const { assertFinderOrdinals } = await import(pathToFileURL(process.env.RUN_RECORD).href)
+const codexCycle = { head: h1, exit_code: 0, cycle: 1, attempt: 1, trigger_comment_id: '200' }
+assert.throws(() => assertFinderOrdinals(record, { payload: { finder_cycles: [{ finder: 'other-reviewer', ...codexCycle, cycle: 3 }] } }, runRoot), /integration-history-incomplete/)
+assert.doesNotThrow(() => assertFinderOrdinals(record, { payload: { codex_cycle: codexCycle, finder_cycles: [{ finder: 'codex-cloud', ...codexCycle }] } }, runRoot))
+assert.throws(() => assertFinderOrdinals(record, { payload: { codex_cycle: codexCycle, finder_cycles: [{ finder: 'codex-cloud', ...codexCycle, cycle: 2 }] } }, runRoot), /disagrees/)
 // A terminal captured cycle must be receipted before catch-up/remediation.
 assert.doesNotThrow(() => assertTerminalReviewReceipted(record, terminalState, { recordDir: runRoot }))
 assert.throws(() => assertTerminalReviewReceipted({ ...record, receipts: [] }, terminalState, { recordDir: runRoot }), /integration-receipt-required/)
@@ -303,6 +309,9 @@ const retryReserve = { schema: 1, kind: 'reserve', captured_at: '2026-01-01T00:0
   snapshot: { ...state, phase: 'reserved', attempt: 2, trigger_comment_id: null, requested_at: null } }
 const retryPrior = [{ kind: 'reserve', digest: reserveDigest, authority: reserve }, { kind: 'attach', digest: terminalAttachDigest, authority: attach }]
 assert.doesNotThrow(() => validateAuthority(retryReserve, retryPrior, record, { common, runId }))
+const shortOrigin = { ...attach, snapshot: { ...attach.snapshot, timeout_min: 5 } }
+const shortPrior = [{ kind: 'reserve', digest: reserveDigest, authority: reserve }, { kind: 'attach', digest: terminalAttachDigest, authority: shortOrigin }]
+assert.doesNotThrow(() => validateAuthority({ ...retryReserve, snapshot: { ...retryReserve.snapshot, timeout_min: 5 } }, shortPrior, record, { common, runId }))
 assert.throws(() => validateAuthority({ ...retryReserve, snapshot: { ...retryReserve.snapshot, first_trigger_comment_id: '50' } }, retryPrior, record, { common, runId }), /retained first-request controls/)
 assert.throws(() => validateAuthority({ ...retryReserve, snapshot: { ...retryReserve.snapshot, finder: { ...finder, clean_verdict: 'drifted' } } }, retryPrior, record, { common, runId }), /retry reserve authority/)
 // A historical origin supports a same-cycle retry, but cannot revive it after
@@ -495,3 +504,372 @@ for malformed_state in 'null' '[]' '"scalar"' '{}'; do
     esac
 done
 echo "public strict validator contains malformed legacy checker-state diagnostics"
+
+# Bound pre-cycle retrieval to the two retained comment IDs before Node buffers
+# the CLI output. Unrelated comments span more than execFileSync's 1 MiB default.
+AUTH_ASSET="$asset_dir/lib/integrator-receipt-auth.mjs" AUTH_LARGE_DIR="$tmp/large-comments" node --input-type=module <<'NODE'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
+
+const { authenticatePreCycleRemediation } = await import(pathToFileURL(process.env.AUTH_ASSET).href)
+const root = process.env.AUTH_LARGE_DIR
+const bin = join(root, 'bin')
+mkdirSync(bin, { recursive: true })
+const sourceBody = '**P1** recovery finding'
+const head = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim()
+const attestation = { disposition: 'fix', finding_id: 'pre-cycle-fixture-1', source_comment_id: 7001,
+  fixed_head: head, original_priority: 'P1', adjudicated_priority: 'P1' }
+const replyBody = `<!-- dev-flow-pre-cycle-remediation: ${JSON.stringify(attestation)} -->`
+const source = { id: 7001, user: { id: 42 }, commit_id: head, created_at: '2026-01-01T00:00:00Z',
+  updated_at: '2026-01-01T00:00:00Z', body: sourceBody }
+const reply = { id: 7002, in_reply_to_id: 7001, user: { id: 37220977 }, commit_id: head,
+  created_at: '2026-01-01T00:01:00Z', updated_at: '2026-01-01T00:01:00Z', body: replyBody }
+writeFileSync(join(root, 'comments.json'), JSON.stringify([[source, { id: 8000, body: 'x'.repeat(1200000) }], [reply]]))
+const stub = join(bin, 'gh')
+writeFileSync(stub, `#!/usr/bin/env node
+const fs = require('fs')
+const args = process.argv.slice(2)
+if (args.includes('--slurp') && (args.includes('--jq') || args.includes('--template'))) {
+  console.error('the \`--slurp\` option is not supported with \`--jq\` or \`--template\`')
+  process.exit(1)
+}
+if (args[0] === 'pr' && args[1] === 'view') { console.log(process.env.AUTH_BASE); process.exit(0) }
+if (args[0] === 'api' && args[1].includes('/contents/agent-registry.json')) {
+  console.log(Buffer.from(fs.readFileSync(process.env.AUTH_REGISTRY)).toString('base64')); process.exit(0)
+}
+const pages = JSON.parse(fs.readFileSync(process.env.AUTH_FIXTURE, 'utf8'))
+const index = args.indexOf('--jq')
+if (index >= 0) {
+  const query = args[index + 1]
+  if (!query.includes('7001') || !query.includes('7002')) process.exit(8)
+  for (const page of pages) {
+    for (const item of page.filter(item => item.id === 7001 || item.id === 7002)) {
+      process.stdout.write(JSON.stringify(item) + '\\n')
+    }
+  }
+} else {
+  process.stdout.write(JSON.stringify(pages))
+}
+`)
+chmodSync(stub, 0o755)
+process.env.PATH = `${bin}:${process.env.PATH}`
+process.env.AUTH_FIXTURE = join(root, 'comments.json')
+process.env.AUTH_BASE = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim()
+process.env.AUTH_REGISTRY = join(root, 'registry.json')
+writeFileSync(process.env.AUTH_REGISTRY,
+  spawnSync('git', ['show', 'HEAD:agent-registry.json'], { encoding: 'utf8' }).stdout)
+const digest = body => `sha256:${createHash('sha256').update(body, 'utf8').digest('hex')}`
+const pre = { finding_id: 'pre-cycle-fixture-1', original_priority: 'P1', adjudicated_priority: 'P1',
+  source: { comment_id: 7001, author_actor_id: 42, created_at: source.created_at, updated_at: source.updated_at,
+    head, body_digest: digest(sourceBody) },
+  verification: { head, reply_id: 7002, author_actor_id: 37220977, created_at: reply.created_at,
+    updated_at: reply.updated_at, body_digest: digest(replyBody) } }
+const unsupported = spawnSync(stub, ['api', '--paginate', '--slurp', '--jq', '.',
+  'repos/evanharmon1/harmon-devkit/pulls/1/comments?per_page=100'], { encoding: 'utf8' })
+assert.equal(unsupported.status, 1)
+assert.equal(unsupported.stderr.trim(), 'the `--slurp` option is not supported with `--jq` or `--template`')
+const authenticate = () => authenticatePreCycleRemediation(pre,
+  { record: { pr_bindings: [{ number: 1, url: 'https://github.com/evanharmon1/harmon-devkit/pull/1' }] }, repoDir: process.cwd() })
+assert.deepEqual(authenticate(), [])
+for (const [name, change, expected] of [
+  ['missing evidence', pages => { pages[0] = pages[0].filter(item => item.id !== 7001) }, /^.*source: paginated review comment does not match the retained id, actor, commit\/original_commit, timestamp, and digest$/m],
+  ['altered body', pages => { pages[0][0].body += ' altered' }, /^.*source: paginated review comment does not match the retained id, actor, commit\/original_commit, timestamp, and digest$/m],
+  ['mismatched author', pages => { pages[0][0].user.id = 999 }, /^.*source: paginated review comment does not match the retained id, actor, commit\/original_commit, timestamp, and digest$/m],
+  ['incorrect thread', pages => { pages[1][0].in_reply_to_id = 8000 }, /verification/],
+]) {
+  const pages = JSON.parse(readFileSync(process.env.AUTH_FIXTURE, 'utf8'))
+  change(pages)
+  writeFileSync(process.env.AUTH_FIXTURE, JSON.stringify(pages))
+  assert.match(authenticate().join('\n'), expected, name)
+  writeFileSync(process.env.AUTH_FIXTURE, JSON.stringify([[source, { id: 8000, body: 'x'.repeat(1200000) }], [reply]]))
+}
+console.log('pre-cycle authentication filters large paginated responses and fails closed for missing, altered, mismatched-author, and misthreaded evidence')
+NODE
+
+# The legacy-terminal commit read projects the sha in gh, so a commit response
+# larger than execFileSync's 1 MiB default still authenticates by sha alone.
+AUTH_ASSET="$asset_dir/lib/integrator-receipt-auth.mjs" AUTH_COMMIT_DIR="$tmp/large-commit" node --input-type=module <<'NODE'
+import assert from 'node:assert/strict'
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const { headFromReviewedCommit } = await import(pathToFileURL(process.env.AUTH_ASSET).href)
+const bin = join(process.env.AUTH_COMMIT_DIR, 'bin')
+mkdirSync(bin, { recursive: true })
+const head = 'a'.repeat(40)
+writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node
+const { execFileSync } = require('child_process')
+const args = process.argv.slice(2)
+if (args[0] !== 'api' || args[1] !== 'repos/example/repo/commits/aaaaaaa') process.exit(8)
+const commit = JSON.stringify({ sha: '${head}', files: [{ patch: 'x'.repeat(1200000) }] })
+const jq = args.indexOf('--jq')
+process.stdout.write(jq < 0 ? commit : execFileSync('jq', ['-c', args[jq + 1]], { input: commit }))
+`)
+chmodSync(join(bin, 'gh'), 0o755)
+process.env.PATH = `${bin}:${process.env.PATH}`
+const body = '**Reviewed commit:** `aaaaaaa`'
+for (const [name, expected, error] of [
+  ['valid reviewed commit', head, null],
+  ['mismatched sha', 'b'.repeat(40), /legacy terminal source names a different immutable commit/],
+]) {
+  if (error) assert.throws(() => headFromReviewedCommit(body, 'example/repo', expected), error, name)
+  else assert.doesNotThrow(() => headFromReviewedCommit(body, 'example/repo', expected), name)
+}
+console.log('legacy-terminal commit read projects the sha from a >1 MiB response and fails closed on a mismatched sha')
+NODE
+
+# #1940: a receipted quota-exhausted (exit 15) cycle discharges remediation
+# debt only when the caller classifies that finder in its advisoryFinders set.
+AUTHORITY="$asset_dir/lib/integrator-review-authority.mjs" \
+    AUTH_QUOTA_DIR="$tmp/quota-advisory" \
+    node --input-type=module <<'NODE'
+import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const { assertRemediationReviewSettled, digestBytes, retainedAuthorities, unreceiptedReviewReservations } =
+  await import(pathToFileURL(process.env.AUTHORITY).href)
+
+const h1 = 'a'.repeat(40)
+const common = join(process.env.AUTH_QUOTA_DIR, 'common')
+mkdirSync(common, { recursive: true })
+
+const cases = [
+  {
+    name: 'advisory non-codex finder exit 15 is discharged once receipted',
+    slug: 'greptile',
+    advisoryFinders: new Set(['greptile']),
+    receiptExit: 15,
+    expectedDebts: 0,
+  },
+  {
+    name: 'advisory codex-cloud finder exit 15 is discharged once receipted',
+    slug: 'codex-cloud',
+    advisoryFinders: new Set(['codex-cloud']),
+    receiptExit: 15,
+    expectedDebts: 0,
+  },
+  {
+    name: 'gating finder stays a debt even when another finder is in advisoryFinders',
+    slug: 'greptile',
+    advisoryFinders: new Set(['codex-cloud']),
+    receiptExit: 15,
+    expectedDebts: 1,
+  },
+  {
+    name: 'empty advisoryFinders treats every finder as gating on exit 15',
+    slug: 'codex-cloud',
+    advisoryFinders: new Set(),
+    receiptExit: 15,
+    expectedDebts: 1,
+  },
+  {
+    name: 'omitted advisoryFinders fails closed to gating on exit 15',
+    slug: 'greptile',
+    omitAdvisory: true,
+    receiptExit: 15,
+    expectedDebts: 1,
+  },
+  {
+    name: 'advisory finder exit 13 remains an outstanding debt',
+    slug: 'greptile',
+    advisoryFinders: new Set(['greptile']),
+    receiptExit: 13,
+    expectedDebts: 1,
+  },
+  {
+    name: 'advisory finder exit 14 remains an outstanding debt',
+    slug: 'greptile',
+    advisoryFinders: new Set(['greptile']),
+    receiptExit: 14,
+    expectedDebts: 1,
+  },
+  {
+    name: 'unreceipted advisory reservation remains an outstanding debt',
+    slug: 'greptile',
+    advisoryFinders: new Set(['greptile']),
+    receiptExit: null,
+    expectedDebts: 1,
+  },
+  {
+    name: 'retry attempt-2 reservation stays unreceipted when only attempt 1 exited 15',
+    slug: 'greptile',
+    advisoryFinders: new Set(['greptile']),
+    receiptExit: 15,
+    reserveAttempt: 2,
+    expectedDebts: 1,
+  },
+]
+
+for (const [index, tc] of cases.entries()) {
+  const runId = `quota-case-${index}`
+  const runRoot = join(common, 'dev-flow-v2', 'runs', runId)
+  mkdirSync(join(runRoot, 'rulings'), { recursive: true })
+  mkdirSync(join(runRoot, 'passes'), { recursive: true })
+
+  const finder = tc.slug === 'codex-cloud'
+    ? { slug: 'codex-cloud', actor_id: '199175422', clean_verdict: 'clean' }
+    : { slug: tc.slug, actor_id: '165735046', clean_verdict: 'clean' }
+  const baseState = {
+    repo: 'example/repo', pr: 1, head: h1, phase: 'reserved',
+    trigger_comment_id: null, first_trigger_comment_id: null,
+    requested_at: null, timeout_min: 15, charged_cycles: 1, exempt_cycles: 0,
+    attempt: 1, run_id: runId, reserved_at: '2026-01-01T00:00:00Z', finder,
+  }
+
+  const interventions = []
+  const writeRuling = (kind, snapshot, prev = null) => {
+    const ruling = { schema: 1, kind, captured_at: '2026-01-01T00:01:00Z', previous_authority_digest: prev, snapshot }
+    const bytes = Buffer.from(`${JSON.stringify(ruling)}\n`)
+    const digest = digestBytes(bytes)
+    writeFileSync(join(runRoot, 'rulings', digest), bytes)
+    interventions.push({
+      kind: 'other',
+      note: `integration-review-authority v1 ${kind} sha256=${digest} [ruling dev-flow-v2/runs/${runId}/rulings/${digest} sha256=${digest}]`,
+    })
+    return digest
+  }
+
+  const d1 = writeRuling('reserve', baseState, null)
+  const attached = {
+    ...baseState, phase: 'attached', trigger_comment_id: '200', first_trigger_comment_id: '200',
+    requested_at: '2026-01-01T00:01:00Z', quota_exhausted_at: '2026-01-01T00:02:00Z',
+  }
+  const d2 = writeRuling('attach', attached, d1)
+  let liveState = attached
+  if (tc.reserveAttempt === 2) {
+    const retryReserve = {
+      ...baseState, attempt: 2, first_trigger_comment_id: '200', reserved_at: '2026-01-01T00:03:00Z',
+    }
+    writeRuling('reserve', retryReserve, d2)
+    liveState = retryReserve
+  }
+
+  const receipts = []
+  if (tc.receiptExit !== null) {
+    const cyclePayload = { head: h1, cycle: 1, charged: 1, exempt: 0, attempt: 1, trigger_comment_id: '200', exit_code: tc.receiptExit }
+    const payload = tc.slug === 'codex-cloud'
+      ? { verdict: 'escalate', codex_cycle: cyclePayload, finder_cycles: [{ finder: 'codex-cloud', ...cyclePayload }] }
+      : { verdict: 'escalate', codex_cycle: null, finder_cycles: [{ finder: tc.slug, ...cyclePayload }] }
+    writeFileSync(join(runRoot, 'passes', 'integration-r1-integrator.json'), JSON.stringify({
+      run: { run_id: runId }, role: 'integrator', status: 'completed', head: h1, payload,
+    }))
+    receipts.push({ kind: 'pass', file: 'integration-r1-integrator' })
+  }
+
+  const record = {
+    run_id: runId,
+    pr_bindings: [{ number: 1, url: 'https://github.com/example/repo/pull/1' }],
+    interventions,
+    receipts,
+  }
+  const options = {
+    recordDir: runRoot,
+    ...(tc.omitAdvisory ? {} : { advisoryFinders: tc.advisoryFinders }),
+  }
+  const entries = retainedAuthorities(record, { common, runId })
+  const debts = unreceiptedReviewReservations(record, entries, options)
+  const expectedDebtCount = tc.reserveAttempt === 2 ? 1 : tc.expectedDebts
+  assert.equal(debts.length, expectedDebtCount, `${tc.name}: unexpected debt count`)
+  if (tc.expectedDebts === 0) {
+    assert.doesNotThrow(() => assertRemediationReviewSettled(record, liveState, entries, options), tc.name)
+  } else {
+    assert.throws(() => assertRemediationReviewSettled(record, liveState, entries, options), /integration-receipt-required/, tc.name)
+  }
+}
+console.log('advisory quota-exhausted (exit 15) remediation debt discharge checks OK')
+NODE
+
+# Verify lib/integrator-review-authority.mjs loads and behaves consistently when lib/ is copied standalone without ../devflow-policy.mjs.
+standalone_dir="$tmp/standalone-lib"
+mkdir -p "$standalone_dir"
+cp -R "${asset_dir}/lib" "$standalone_dir/lib"
+STANDALONE_DIR="$standalone_dir" \
+    node --input-type=module <<'NODE'
+import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const standaloneDir = process.env.STANDALONE_DIR
+const {
+  assertRemediationReviewSettled,
+  digestBytes,
+  retainedAuthorities,
+  unreceiptedReviewReservations,
+} = await import(pathToFileURL(join(standaloneDir, 'lib', 'integrator-review-authority.mjs')).href)
+
+const runId = 'quota-standalone'
+const common = join(standaloneDir, 'common')
+const runRoot = join(common, 'dev-flow-v2', 'runs', runId)
+mkdirSync(join(runRoot, 'rulings'), { recursive: true })
+mkdirSync(join(runRoot, 'passes'), { recursive: true })
+
+const h1 = 'a'.repeat(40)
+const finder = { slug: 'greptile', actor_id: '165735046', clean_verdict: 'clean' }
+const reserve = {
+  schema: 1, kind: 'reserve', captured_at: '2026-01-01T00:00:00Z', previous_authority_digest: null,
+  snapshot: {
+    repo: 'example/repo', pr: 1, head: h1, phase: 'reserved',
+    trigger_comment_id: null, first_trigger_comment_id: null,
+    requested_at: null, timeout_min: 15, charged_cycles: 1, exempt_cycles: 0,
+    attempt: 1, run_id: runId, reserved_at: '2026-01-01T00:00:00Z', finder,
+  },
+}
+const reserveBytes = Buffer.from(`${JSON.stringify(reserve)}\n`)
+const reserveDigest = digestBytes(reserveBytes)
+writeFileSync(join(runRoot, 'rulings', reserveDigest), reserveBytes)
+
+const attachedState = {
+  ...reserve.snapshot, phase: 'attached', trigger_comment_id: '200', first_trigger_comment_id: '200',
+  requested_at: '2026-01-01T00:01:00Z', quota_exhausted_at: '2026-01-01T00:02:00Z',
+}
+const attach = {
+  schema: 1, kind: 'attach', captured_at: '2026-01-01T00:01:00Z',
+  previous_authority_digest: reserveDigest, snapshot: attachedState,
+}
+const attachBytes = Buffer.from(`${JSON.stringify(attach)}\n`)
+const attachDigest = digestBytes(attachBytes)
+writeFileSync(join(runRoot, 'rulings', attachDigest), attachBytes)
+
+writeFileSync(join(runRoot, 'passes', 'integration-r1-integrator.json'), JSON.stringify({
+  run: { run_id: runId }, role: 'integrator', status: 'completed', head: h1,
+  payload: {
+    verdict: 'escalate', codex_cycle: null,
+    finder_cycles: [{ finder: 'greptile', head: h1, cycle: 1, charged: 1, exempt: 0, attempt: 1, trigger_comment_id: '200', exit_code: 15 }],
+  },
+}))
+
+const record = {
+  run_id: runId,
+  pr_bindings: [{ number: 1, url: 'https://github.com/example/repo/pull/1' }],
+  interventions: [
+    { kind: 'other', note: `integration-review-authority v1 reserve sha256=${reserveDigest} [ruling dev-flow-v2/runs/${runId}/rulings/${reserveDigest} sha256=${reserveDigest}]` },
+    { kind: 'other', note: `integration-review-authority v1 attach sha256=${attachDigest} [ruling dev-flow-v2/runs/${runId}/rulings/${attachDigest} sha256=${attachDigest}]` },
+  ],
+  receipts: [{ kind: 'pass', file: 'integration-r1-integrator' }],
+}
+
+const entries = retainedAuthorities(record, { common, runId })
+assert.equal(unreceiptedReviewReservations(record, entries, { recordDir: runRoot }).length, 1, 'standalone lib/ with omitted advisoryFinders stays gating')
+assert.throws(
+  () => assertRemediationReviewSettled(record, attachedState, entries, { recordDir: runRoot }),
+  /integration-receipt-required/,
+  'standalone lib/ with omitted advisoryFinders rejects exit 15 settlement',
+)
+assert.equal(
+  unreceiptedReviewReservations(record, entries, { recordDir: runRoot, advisoryFinders: new Set(['greptile']) }).length,
+  0,
+  'standalone lib/ discharges exit 15 when caller supplies advisory slug',
+)
+assert.doesNotThrow(
+  () => assertRemediationReviewSettled(record, attachedState, entries, { recordDir: runRoot, advisoryFinders: new Set(['greptile']) }),
+)
+console.log('standalone lib/ fail-closed load check OK')
+NODE

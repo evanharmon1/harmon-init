@@ -107,15 +107,13 @@ canonical remote itself — and it refuses to run at all on a repo with no
    lint to a Taskfile target, is itself a finding (the standard is "every hook /
    CI job delegates to a `task` target").
 
-   **Run the live ruleset comparison when the target defines `audit:ruleset`.**
-   `assets/verify-applied.sh "$TARGET"` detects it with
-   `task --color=false --summary audit:ruleset`, which resolves aliases. It uses
-   `task --color=false --list-all` only to prove the Taskfile can be listed, then
-   runs `task --color=false --exit-code --output=interleaved audit:ruleset` in
-   the target. WARN and INFO lines go to stderr; the captured audit output,
-   including any diff, goes to stdout. Capture both streams in the fleet gap
-   report. Fleet audits must include this advisory check even when no
-   remediation is applied.
+   **Include the live ruleset comparison when the target defines `audit:ruleset`.**
+   Run the [reconcile probe](#5-record-the-reconcile-probe) after collecting
+   the other evidence, before writing the gap report or starting remediation.
+   The helper
+   uses Task's summary to resolve aliases and runs the comparison once. The
+   helper writes the advisory, including any diff, to stderr and the report
+   rows to stdout. Capture the advisory in the fleet gap report.
    The `--exit-code` flag preserves the helper's status through go-task. A
    result is reported only when its status and output marker agree:
 
@@ -124,9 +122,9 @@ canonical remote itself — and it refuses to run at all on a repo with no
    | 0 + `RULESET AUDIT CLEAN:` — identical | OK: live ruleset matches the checked-in file |
    | 1 + `RULESET AUDIT DRIFT:` — drift | advisory: include the emitted diff and propose reconciliation |
    | 2 + `RULESET AUDIT UNAVAILABLE:` — unavailable (permissions / absent ruleset) | not checked: include the diagnostic; never report drift or OK |
-   | No Taskfile or task absent | skipped: target does not ship `audit:ruleset` |
+   | No Taskfile, or no `audit:ruleset` task (`--summary` exits 200) | skipped: target does not ship `audit:ruleset` |
    | Taskfile present but `task` unavailable | not checked: install go-task and retry |
-   | Discovery failure, unexpected status, missing or mismatched marker | not checked: retain the diagnostic |
+   | Discovery failure (any other `--summary` exit), unexpected status, missing or mismatched marker | not checked: retain the probe's diagnostic |
 
    Ruleset drift does not fail the applied-state verifier or raise a blocker by
    itself. Preserve its diff in the fleet gap report as **advisory**, separately
@@ -498,7 +496,16 @@ curated list was last edited — or one a hand-reconciled update dropped — is 
 caught (`.gitkeep` dir-stubs show as benign `ABSENT`).
 An absent tracked path that still exists in the index is compared from an index
 snapshot, so a transient, unstaged working-tree deletion does not create false
-drift; once the deletion is staged it is real `MISSING`. Mature nested Terraform
+drift; once the deletion is staged it is real `MISSING`. The index is read per
+path, and two of its states stop the audit with exit 2 rather than report a
+verdict: an **unmerged** (conflicted) entry, because the next commit's content
+is undecided until the conflict is resolved, and a staged entry whose blob is
+**unreadable** from the object store, because its staged bytes cannot be
+compared. Resolve the conflict or repair the object store, then re-run. An
+**intent-to-add** entry (`git add -N`) is a placeholder rather than staged
+content: it produces no staged-content finding, a deleted worktree copy of one is
+plain `MISSING`, and one standing over a path still in `HEAD` is the staged
+removal described under class K. Mature nested Terraform
 roots and an established ADR log (numbered or date-named records) are reported
 as benign `EQUIV` instead of false `MISSING` and do not affect the helper's exit
 status. Separately audit ADR naming: report each remaining `NNNN-` record as
@@ -560,6 +567,20 @@ withheld even under `--show`:
   body stays withheld all the same: withholding follows the path under the
   union of both rule sets, so being wrong about whether something is drift never
   makes its contents safe to print.
+
+**`SUSPECT`** — a **companion triage signal** emitted beside a gating `DRIFT`
+line for a regular, non-symlink, non-withheld shell script (`*.sh` or shell
+shebang) whose repo copy defines **no shell function that the render does not
+define** (`name()` and `function name` both count). Unlike
+`OWNED`/`CO-OWNED`/`IGNORED`, `SUSPECT` is not an exemption—the underlying
+`DRIFT` still gates, and `SUSPECT` never changes `DRIFT` counts or exit codes.
+Treat it as a heuristic that over-reports on purpose so humans triage likely
+marker-less partial merges before dismissing `DRIFT` as customization.
+Limits: staged-only content drift gets no `SUSPECT`; matches functions
+line-by-line (a definition-shaped line inside a here-document can suppress
+`SUSPECT`); does not cover non-shell files; and counts any function missing
+from the render—including one the template removed or renamed, not only
+repo-added ones—so that file is not flagged.
 
 Symlinks are compared by **link target**, so the `CLAUDE.md` / `GEMINI.md` /
 `.github/copilot-instructions.md` aliases stay silent instead of restating one
@@ -811,10 +832,11 @@ Apply fixes on a branch, prefer re-templating for files copier owns, then verify
    `security` aggregates.
 
 4. **Run the applied-state verifier.** Confirm the audited drift classes are
-   actually resolved by running the skill's checker:
+   actually resolved by running the skill's checker. Set `RECONCILE_ROWS` to
+   an absolute file path in your run scratch directory before running:
 
    ```bash
-   assets/verify-applied.sh "$TARGET"
+   assets/verify-applied.sh --reconcile-output "$RECONCILE_ROWS" "$TARGET"
    ```
 
    (See [`../assets/verify-applied.sh`](../assets/verify-applied.sh) — it should
@@ -833,3 +855,27 @@ Apply fixes on a branch, prefer re-templating for files copier owns, then verify
    promote it to ready for human + code-owner review only after the complete
    readiness gate passes, and then stop — releases and merges stay intentional;
    do not merge or tag.
+
+## 5. Record the reconcile probe
+
+Set `RECONCILE_ROWS`, `RULESET_ADVISORY`, and `RENOVATE_ROW` to absolute paths in
+the run scratch directory. If no reconcile probe has run, or if the target's
+GitHub setup changed since the last probe, run `reconcile-probe.sh` and capture
+both streams after the other audit checks; otherwise reuse its array and
+advisory from the verifier call with `--reconcile-output`:
+
+```bash
+assets/reconcile-probe.sh "$TARGET" > "$RECONCILE_ROWS" 2> "$RULESET_ADVISORY"
+```
+
+Always run `renovate-health.sh` unconditionally (even when reusing
+`--reconcile-output`):
+
+```bash
+assets/renovate-health.sh --checkout "$TARGET" > "$RENOVATE_ROW"
+```
+
+Record the `audit:github`, optional `audit:ruleset`, and `renovate-health`
+results in `reconcile`, and attach the advisory diff to the gap report. A fleet
+lane makes no GitHub-side write. Follow the
+[reporting contract](./fleet-report.md#reconcile-probe).

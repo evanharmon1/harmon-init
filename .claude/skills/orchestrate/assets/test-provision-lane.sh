@@ -6,6 +6,9 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY G
 asset_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/provision-lane-test.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
+# Git reports every root symlink-resolved (macOS /var is /private/var), and the expected paths
+# below are built from this one, so spell the fixture root the same way.
+tmp="$(cd "$tmp" && pwd -P)"
 
 source_root="$(git -C "$asset_dir" rev-parse --show-toplevel)"
 # Execute tools from a current, isolated Git root, independent of the outer branch.
@@ -23,8 +26,8 @@ asset_dir="$tool_root/ai/skills/universal/orchestrate/assets"
 node --input-type=module - "$asset_dir" "$tmp" <<'NODE'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { cpSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { cpSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 
 const [assets, temporary] = process.argv.slice(2)
 // Imported CLI guards expect argv[1] to name a real path, unlike stdin's '-'.
@@ -80,9 +83,13 @@ if (process.env.PROVISION_RELEASE_UNCLAIMED === '1' && process.argv[2] === 'api'
 }
 if (kind === 'label' && operation === 'list') { console.log('[]'); process.exit(0) }
 if (states[url] === 'unavailable') process.exit(1)
-console.log(JSON.stringify(states[url] ?? (kind === 'issue' ? { state: 'OPEN', labels: [{ name: 'claim:gpt' }] } : { state: 'OPEN' })))
+console.log(JSON.stringify(states[url] ?? (kind === 'issue' ? { state: 'OPEN', labels: [{ name: 'claim:gpt' }] } : { state: 'OPEN', headRefOid: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', labels: [] })))
 `)
 chmodSync(gh, 0o755)
+const gateStub = join(bin, 'readiness-gate.sh')
+writeFileSync(gateStub, '#!/usr/bin/env bash\nprintf \'{"status":"fingerprint","fingerprint":"provision-gate"}\\n\'\n')
+chmodSync(gateStub, 0o755)
+process.env.PLAN_REVISE_READINESS_GATE = gateStub
 process.env.PATH = bin + ':' + process.env.PATH
 const at = '2026-10-20T06:00:00Z'
 const policy = {
@@ -124,7 +131,7 @@ function fixture(maxInFlight, parallel = 4, conductor, extraFence = [], original
   mkdirSync(repo)
   git(repo, 'init', '-q', '-b', 'lane-one')
   if (conductor) git(repo, 'remote', 'add', 'origin', `https://github.com/${conductor}.git`)
-  writeFileSync(join(repo, 'agent-registry.json'), JSON.stringify({ trusted_orchestrator_actor_ids: [1] }))
+  writeFileSync(join(repo, 'agent-registry.json'), JSON.stringify({ ...JSON.parse(readFileSync(resolve(assets, '../../../../../agent-registry.json'), 'utf8')), trusted_orchestrator_actor_ids: [1] }))
   mkdirSync(join(repo, 'src'))
   writeFileSync(join(repo, 'src/one'), 'fixture surface\n')
   writeFileSync(join(repo, 'src/two'), 'fixture surface\n')
@@ -183,15 +190,484 @@ function fixture(maxInFlight, parallel = 4, conductor, extraFence = [], original
   }
   return { repo, root, token, lane, plan, facts, planFile, factsFile, policyFile, publish, saveFacts, args }
 }
-function refusal(f, pattern, file = command, args = f.args()) {
+function refusal(f, pattern, file = command, args = f.args(), name = 'refusal') {
   const before = snapshot(f.root)
   const result = spawnSync(process.execPath, [file, ...args], { cwd: f.repo, encoding: 'utf8' })
-  assert.equal(result.status, 1, `expected refusal, got ${result.status}: ${result.stderr}`)
+  assert.equal(result.status, 1, `${name}: expected refusal, got ${result.status}: ${result.stderr}`)
   assert.match(result.stderr, pattern,
     `unexpected refusal output (stdout=${JSON.stringify(result.stdout)}, stderr=${JSON.stringify(result.stderr)}, error=${result.error}, signal=${result.signal})`)
-  assert.deepEqual(snapshot(f.root), before, 'refusal changed durable record tree')
+  assert.deepEqual(snapshot(f.root), before, `${name}: refusal changed durable record tree`)
   assert.ok(f.token.length > 0, 'fixture owner token must be non-empty')
   assert.ok(!result.stdout.includes(f.token) && !result.stderr.includes(f.token), 'owner token leaked')
+}
+
+// Every capability refusal must leave both Git worktrees and run state untouched.
+function allCapabilityRefusals(f, laneName, targetRepo, targetPath) {
+  const base = git(f.repo, 'rev-parse', 'HEAD')
+  const originalRegistry = readFileSync(join(f.repo, 'agent-registry.json'), 'utf8')
+  for (const kind of ['unsupported-harness', 'unsupported-role', 'unsupported-effort', 'missing-result-schema', 'registry-snapshot-unavailable']) {
+    const modified = JSON.parse(originalRegistry)
+    if (kind === 'unsupported-role') modified.harnesses.find((entry) => entry.slug === 'codex-cli').roles = []
+    if (kind === 'missing-result-schema') modified.roles.find((entry) => entry.slug === 'implementer').result_schema = 'ai/schemas/result.missing.schema.json'
+    if (kind === 'registry-snapshot-unavailable') git(f.repo, 'rm', '-q', 'agent-registry.json')
+    else writeFileSync(join(f.repo, 'agent-registry.json'), JSON.stringify(modified))
+    if (['unsupported-role', 'missing-result-schema', 'registry-snapshot-unavailable'].includes(kind)) {
+      git(f.repo, 'add', '-u')
+      git(f.repo, '-c', 'user.name=test', '-c', 'user.email=test@example.test', 'commit', '-qm', `registry ${kind}`)
+      const snapshotRef = git(f.repo, 'rev-parse', 'HEAD')
+      git(f.repo, 'reset', '-q', '--hard', base)
+      git(f.repo, 'update-ref', 'refs/remotes/origin/main', snapshotRef)
+    } else writeFileSync(join(f.repo, 'agent-registry.json'), originalRegistry)
+    f.facts.harness = kind === 'unsupported-harness' ? 'missing' : 'codex-cli'
+    f.facts.effort = kind === 'unsupported-effort' ? 'invalid' : 'high'
+    f.saveFacts()
+    const worktrees = git(targetRepo, 'worktree', 'list', '--porcelain')
+    refusal(f, new RegExp(`dispatch-preflight: ${kind}`), command, f.args(laneName), `${laneName} ${kind}`)
+    assert.equal(git(targetRepo, 'worktree', 'list', '--porcelain'), worktrees, `${laneName} ${kind}: worktree changed`)
+    if (targetPath) assert.ok(!existsSync(targetPath), `${laneName} ${kind}: worktree created`)
+    const lane = f.plan.lanes.find((entry) => entry.lane === laneName)
+    assert.ok(!existsSync(join(f.root, 'runs', lane.run_id)), `${laneName} ${kind}: run or reservation created`)
+    assert.ok(!existsSync(join(f.root, 'slates/s/orchestrator', lane.run_id)), `${laneName} ${kind}: brief created`)
+    git(f.repo, 'update-ref', 'refs/remotes/origin/main', base)
+  }
+  f.facts.harness = 'codex-cli'
+  f.facts.effort = 'high'
+  f.saveFacts()
+}
+
+// Capability checks share one registry lookup for every role and fail closed.
+const { preflightCapability } = await import(join(assets, 'lib/preflight-capability.mjs'))
+const registry = JSON.parse(readFileSync(resolve(assets, '../../../../../agent-registry.json'), 'utf8'))
+const schemas = join(support, 'schemas')
+const supportedRoles = registry.harnesses.find((entry) => entry.slug === 'claude-code').roles
+assert.ok(supportedRoles.length > 0 && JSON.stringify([...new Set(supportedRoles)].sort()) === JSON.stringify(registry.roles.filter((entry) => entry.result_schema && supportedRoles.includes(entry.slug)).map((entry) => entry.slug).sort()), 'harness roles must be nonempty and match roles with result schemas')
+for (const role of supportedRoles) {
+  assert.equal(preflightCapability(registry, { harness: 'claude-code', role, effort: 'high' }, schemas), null)
+}
+for (const [tuple, expected] of [
+  [{ harness: 'missing', role: 'implementer', effort: 'high' }, 'unsupported-harness'],
+  [{ harness: 'codex-cli', role: 'missing', effort: 'high' }, 'unsupported-role'],
+  [{ harness: 'codex-cli', role: 'implementer', effort: 'missing' }, 'unsupported-effort'],
+  [{ harness: 'claude-code-glm', role: 'implementer', effort: 'high' }, 'unsupported-effort'],
+]) assert.equal(preflightCapability(registry, tuple, schemas), expected)
+assert.equal(preflightCapability(registry, { harness: 'codex-cli', role: 'implementer', effort: 'high' }, temporary), 'missing-result-schema')
+assert.equal(preflightCapability({ ...registry, harnesses: [null] }, { harness: 'missing', role: 'implementer', effort: 'high' }, schemas), 'unsupported-harness')
+assert.equal(preflightCapability({ ...registry, roles: [null] }, { harness: 'codex-cli', role: 'implementer', effort: 'high' }, schemas), 'missing-result-schema')
+for (const effort of [null, undefined, 0]) assert.equal(preflightCapability(registry, { harness: 'claude-code-glm', role: 'implementer', effort }, schemas), 'unsupported-effort')
+assert.equal(preflightCapability(registry, { harness: 'claude-code-glm', role: 'implementer', effort: '' }, schemas), null)
+// A refusal reports the trusted policy's one-rung escalation option, with its source, and never applies it (#1994).
+{
+  const { escalationOption } = await import(join(assets, 'lib/preflight-capability.mjs'))
+  const { escalationReport } = await import(join(assets, 'dispatch-preflight.mjs'))
+  const toolRoot = resolve(assets, '../../../../..')
+  const ref = 'refs/remotes/origin/main'
+  const noPolicy = join(temporary, 'no-policy')
+  mkdirSync(noPolicy)
+  git(noPolicy, 'init', '-q', '-b', 'main')
+  writeFileSync(join(noPolicy, 'agent-registry.json'), JSON.stringify(registry))
+  git(noPolicy, 'add', 'agent-registry.json')
+  git(noPolicy, '-c', 'user.name=test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'registry only')
+  git(noPolicy, 'update-ref', ref, 'HEAD')
+  git(noPolicy, 'symbolic-ref', 'refs/remotes/origin/HEAD', ref)
+  // HEAD and the working tree disable standard's escalation; only origin/main's policy may decide.
+  const diverged = join(temporary, 'diverged-policy')
+  const branchPolicy = policySource.replace(/(\[rigor\.standard\][^[]*?tier_escalation\s*=\s*)true/, '$1false')
+  assert.equal(resolvePolicy(parseToml(branchPolicy), { rigor: 'standard' }).rigor.tier_escalation, false, 'diverged fixture precondition')
+  mkdirSync(diverged)
+  git(diverged, 'init', '-q', '-b', 'main')
+  writeFileSync(join(diverged, 'agent-registry.json'), JSON.stringify(registry))
+  writeFileSync(join(diverged, '.devflow.toml'), policySource)
+  git(diverged, 'add', 'agent-registry.json', '.devflow.toml')
+  git(diverged, '-c', 'user.name=test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'trusted policy')
+  git(diverged, 'update-ref', ref, 'HEAD')
+  git(diverged, 'symbolic-ref', 'refs/remotes/origin/HEAD', ref)
+  writeFileSync(join(diverged, '.devflow.toml'), branchPolicy)
+  git(diverged, '-c', 'user.name=test', '-c', 'user.email=test@example.test', 'commit', '-qam', 'branch policy')
+  // [repo, rigor, role, why, expected rungs]; no rigor means default_rigor (standard).
+  for (const [repo, rigor, role, why, rungs] of [
+    [toolRoot, 'standard', 'implementer', 'enabled', ['standard', 'frontier']],
+    [diverged, 'standard', 'implementer', 'enabled', ['standard', 'frontier']],
+    [toolRoot, 'thorough', 'reviewer', 'enabled', ['frontier', 'apex']],
+    [toolRoot, undefined, 'integrator', 'enabled', ['economy', 'standard']],
+    [toolRoot, 'cursory', 'implementer', 'disabled', null],
+    [toolRoot, 'thorough', 'challenger', 'top', null],
+    [noPolicy, undefined, 'implementer', 'disabled', null],
+    [toolRoot, 'bogus', 'implementer', 'unavailable', null],
+  ]) {
+    const label = `${repo === noPolicy ? 'no policy' : repo === diverged ? 'diverged policy' : 'policy'} ${rigor ?? 'default'} ${role}`
+    const tuple = Object.freeze({ harness: 'missing', role, effort: 'high' })
+    const option = rungs && { role, rigor: rigor ?? 'standard', tier_escalation: true, from: rungs[0], to: rungs[1] }
+    const report = escalationReport({ repo, defaultRef: ref, role, rigor })
+    if (why === 'unavailable') assert.match(report.unavailable, /rigor level "bogus"/, label)
+    else {
+      const policy = repo === noPolicy ? null : resolvePolicy(parseToml(policySource), rigor ? { rigor } : {})
+      if (policy) assert.equal(policy.rigor.tier_escalation, why !== 'disabled', `${label}: fixture precondition`)
+      if (why === 'top') assert.equal(policy.roles[role].tier, policy.tier_order.at(-1), `${label}: fixture precondition`)
+      if (policy) assert.deepEqual(escalationOption(policy, tuple.role), option, label)
+      assert.deepEqual(report, { option }, label)
+    }
+    assert.equal(preflightCapability(registry, tuple, schemas), 'unsupported-harness', label)
+    assert.deepEqual(tuple, { harness: 'missing', role, effort: 'high' }, `${label}: library tuple changed`)
+    const state = () => [git(repo, 'rev-parse', 'HEAD'), git(repo, 'status', '--porcelain'), git(repo, 'for-each-ref')]
+    const before = state()
+    const cli = spawnSync(process.execPath, [join(assets, 'dispatch-preflight.mjs'), ...(rigor ? ['--rigor', rigor] : []), repo, ref, ...Object.values(tuple)], { cwd: repo, encoding: 'utf8' })
+    const lines = cli.stderr.trimEnd().split('\n')
+    assert.equal(cli.status, 1, `${label}: ${cli.stderr}`)
+    assert.equal(cli.stdout, '', `${label}: CLI dispatched a substitute`)
+    assert.equal(lines[0], 'dispatch-preflight: unsupported-harness', label)
+    if (why === 'unavailable') assert.match(lines[1], /^dispatch-preflight: escalation-unavailable: rigor level "bogus"/, label)
+    else assert.deepEqual(lines.slice(1), option ? [`dispatch-preflight: escalation-option role=${role} rigor=${option.rigor} tier_escalation=true from=${option.from} to=${option.to}`] : [], label)
+    assert.equal(lines.length, why === 'unavailable' || option ? 2 : 1, label)
+    assert.deepEqual(state(), before, `${label}: CLI changed the repository`)
+  }
+  // A ref other than the trusted origin/HEAD target never supplies the policy.
+  for (const untrusted of ['refs/heads/main', 'HEAD']) {
+    assert.match(escalationReport({ repo: diverged, defaultRef: untrusted, role: 'implementer', rigor: 'standard' }).unavailable ?? '', /is not the trusted/, `untrusted ref ${untrusted}`)
+  }
+
+  // #1915: refuse identical retry after no-required-artifact and offer only [role.*]-authorized escalation.
+  const retryMonitorBin = join(assets, 'dev-flow-monitor.sh')
+  const retryRunId = 'run-1915-retry-fixture'
+  const retryBranch = 'feat/retry-fixture'
+  const retryRev = git(diverged, 'rev-parse', `${ref}^{commit}`)
+  const retryActive = execFileSync('bash', [retryMonitorBin, 'active-path', '--branch', retryBranch, '--repo-root', diverged], { encoding: 'utf8' }).trim()
+  const retryState = execFileSync('bash', [retryMonitorBin, 'state-path', '--run-id', retryRunId, '--repo-root', diverged], { encoding: 'utf8' }).trim()
+  mkdirSync(dirname(retryState), { recursive: true })
+  writeFileSync(join(dirname(retryState), 'owner-slate'), 'fixture\n')
+  writeFileSync(join(dirname(retryState), 'run.json'), JSON.stringify({
+    schema: 2, run_id: retryRunId, outcome: null,
+    dispatch_admission: { slate: 'fixture', working: 1, in_flight: 1, at: '2026-11-30T00:00:00Z' },
+  }))
+  execFileSync('bash', [retryMonitorBin, 'activate', '--active-state', retryActive, '--run-id', retryRunId,
+    '--branch', retryBranch, '--expected-predecessor', 'absent', '--expected-generation', '0',
+    '--registry-revision', retryRev, '--writer', 'feature-owner', '--repo-root', diverged], { encoding: 'utf8' })
+
+  const preflightCli = join(assets, 'dispatch-preflight.mjs')
+  const runPreflight = (extraArgs, repoPath = diverged) => spawnSync(process.execPath, [preflightCli, ...extraArgs], { cwd: repoPath, encoding: 'utf8' })
+  // Partial retry context must fail closed; removed --state locator is rejected by CLI usage.
+  const partialPreflight = runPreflight(['--run-id', retryRunId, diverged, ref, 'claude-code', 'integrator'])
+  assert.notEqual(partialPreflight.status, 0, 'partial retry args must refuse')
+  const legacyStateFlag = runPreflight(['--state', retryState, '--stage', 'integration', '--model', 'haiku', diverged, ref, 'claude-code', 'integrator', 'low'])
+  assert.equal(legacyStateFlag.status, 2, 'single-locator contract rejects --state')
+
+  // First attempt before any failure is permitted.
+  const firstAttempt = runPreflight(['--rigor', 'standard', '--run-id', retryRunId, '--stage', 'integration', '--model', 'haiku', diverged, ref, 'claude-code', 'integrator', 'low'])
+  assert.equal(firstAttempt.status, 0, firstAttempt.stderr)
+  assert.equal(firstAttempt.stdout.trim(), 'ok')
+
+  // Table: malformed/empty/null/wrong-version state, dangling symlink, and unknown run id must fail closed.
+  const badStateRunId = 'run-1915-bad-state'
+  const badStatePath = execFileSync('bash', [retryMonitorBin, 'state-path', '--run-id', badStateRunId, '--repo-root', diverged], { encoding: 'utf8' }).trim()
+  mkdirSync(dirname(badStatePath), { recursive: true })
+  writeFileSync(join(dirname(badStatePath), 'run.json'), JSON.stringify({
+    schema: 2, run_id: badStateRunId, outcome: null,
+    dispatch_admission: { slate: 'fixture', working: 1, in_flight: 1, at: '2026-11-30T00:00:00Z' },
+  }))
+  for (const [label, setupState, targetRun, expectedRefusal] of [
+    ['empty object monitor state', () => writeFileSync(badStatePath, '{}'), badStateRunId, 'monitor-state-invalid'],
+    ['null monitor state', () => writeFileSync(badStatePath, 'null'), badStateRunId, 'monitor-state-invalid'],
+    ['wrong version monitor state', () => writeFileSync(badStatePath, JSON.stringify({ version: 99, actions: 'bad' })), badStateRunId, 'monitor-state-invalid'],
+    ['false tuple in monitor state', () => writeFileSync(badStatePath, JSON.stringify({ version: 1, actions: [], agent_run_budget: { max_agent_runs: 4, reservations: [{ event: 'e1', ordinal: 1, tuple: false }] } })), badStateRunId, 'monitor-state-invalid'],
+    ['dangling symlink monitor state', () => { rmSync(badStatePath, { force: true }); symlinkSync('/nonexistent/target/monitor.json', badStatePath) }, badStateRunId, 'monitor-state-invalid'],
+    ['unknown run id', () => {}, 'run-1915-does-not-exist', 'unknown-run'],
+  ]) {
+    rmSync(badStatePath, { force: true })
+    setupState()
+    const cli = runPreflight(['--rigor', 'standard', '--run-id', targetRun, '--stage', 'integration', '--model', 'haiku', diverged, ref, 'claude-code', 'integrator', 'low'])
+    assert.equal(cli.status, 1, `${label}: expected refusal, got ${cli.status}: ${cli.stdout} ${cli.stderr}`)
+    assert.equal(cli.stdout, '', label)
+    assert.deepEqual(cli.stderr.trimEnd().split('\n'), [`dispatch-preflight: ${expectedRefusal}`], label)
+  }
+
+  // Record first failures for each table case via reserve-agent-run + reconcile-agent-run.
+  const recordNoArtifact = (eventId, tuple, ordinal) => {
+    execFileSync('bash', [retryMonitorBin, 'reserve-agent-run', '--state', retryState, '--event', eventId,
+      '--max-agent-runs', '20', '--writer', 'feature-owner', '--active-state', retryActive, '--run-id', retryRunId,
+      '--branch', retryBranch, '--generation', '1', '--repo-root', diverged,
+      '--harness', tuple.harness, '--model', tuple.model, '--effort', tuple.effort, '--role', tuple.role, '--stage', tuple.stage], { encoding: 'utf8' })
+    const obsPath = join(temporary, `obs-${eventId}.json`)
+    writeFileSync(obsPath, JSON.stringify({ event: eventId, status: 'no-required-artifact' }))
+    execFileSync('bash', [retryMonitorBin, 'reconcile-agent-run', '--state', retryState, '--event', eventId,
+      '--observed', obsPath, '--active-state', retryActive, '--run-id', retryRunId,
+      '--branch', retryBranch, '--generation', '1', '--repo-root', diverged], { encoding: 'utf8' })
+    const recorded = JSON.parse(readFileSync(retryState, 'utf8')).agent_run_budget.reservations.find((entry) => entry.event === eventId)
+    assert.equal(recorded.ordinal, ordinal)
+    assert.equal(recorded.outcome, 'no-required-artifact')
+  }
+
+  // Stage outside run vocabulary refuses; arbitrary or effort-suffixed launch model strings preflight without unsupported-model refusal.
+  const badStage = runPreflight(['--rigor', 'standard', '--run-id', retryRunId, '--stage', 'integrate', '--model', 'haiku', diverged, ref, 'claude-code', 'integrator', 'low'])
+  assert.equal(badStage.status, 1)
+  assert.equal(badStage.stdout, '')
+  assert.deepEqual(badStage.stderr.trimEnd().split('\n'), ['dispatch-preflight: unsupported-stage'])
+  for (const [label, flags] of [
+    ['gemini-4-hydrogen-high at effort high', ['--stage', 'implement', '--model', 'gemini-4-hydrogen-high', diverged, ref, 'antigravity', 'implementer', 'high']],
+    ['gemini-3.8-flash-high at effort high', ['--stage', 'implement', '--model', 'gemini-3.8-flash-high', diverged, ref, 'antigravity', 'implementer', 'high']],
+  ]) {
+    const cli = runPreflight(['--rigor', 'standard', '--run-id', retryRunId, ...flags])
+    assert.equal(cli.status, 0, `${label}: expected ok, got ${cli.status}: ${cli.stdout} ${cli.stderr}`)
+    assert.equal(cli.stdout.trim(), 'ok', label)
+  }
+
+  const cases = [
+    {
+      label: 'allowed same-family escalation for integrator (claude-code/haiku -> standard sonnet); respelled claude-haiku-5-5 is a different tuple',
+      eventId: 'evt-integrator-economy',
+      rigor: 'standard',
+      tuple: { harness: 'claude-code', model: 'haiku', effort: 'low', role: 'integrator', stage: 'integration' },
+      differentTupleModels: ['claude-haiku-5-5'],
+      expectedEscalation: 'dispatch-preflight: escalation-option role=integrator rigor=standard tier_escalation=true from=economy to=standard',
+      escalatedModel: 'sonnet',
+      differentStage: 'implement',
+    },
+    {
+      label: 'launch id with effort suffix (gemini-4-hydrogen-high at effort high) offers standard -> frontier escalation',
+      eventId: 'evt-impl-gemini-effort-suffix',
+      rigor: 'standard',
+      tuple: { harness: 'antigravity', model: 'gemini-4-hydrogen-high', effort: 'high', role: 'implementer', stage: 'implement' },
+      expectedEscalation: 'dispatch-preflight: escalation-option role=implementer rigor=standard tier_escalation=true from=standard to=frontier',
+      escalatedModel: 'gemini-4-argon-high',
+    },
+    {
+      label: 'another version of the same model line (claude-fable-5-2 after claude-fable-5-1) is a different tuple; failed unknown/apex model says no escalation available',
+      eventId: 'evt-impl-fable-5-1',
+      rigor: 'standard',
+      tuple: { harness: 'claude-code', model: 'claude-fable-5-1', effort: 'high', role: 'implementer', stage: 'implement' },
+      differentTupleModels: ['claude-fable-5-2'],
+      expectedEscalation: null,
+    },
+    {
+      label: 'disallowed escalation when rigor disables tier_escalation (cursory)',
+      eventId: 'evt-impl-cursory',
+      rigor: 'cursory',
+      tuple: { harness: 'claude-code', model: 'haiku', effort: 'medium', role: 'implementer', stage: 'implement' },
+      expectedEscalation: null,
+    },
+    {
+      label: 'disallowed escalation when [role.*].families excludes tuple family',
+      eventId: 'evt-integrator-disallowed-family',
+      rigor: 'standard',
+      tuple: { harness: 'claude-code-qwen', model: 'flash', effort: '', role: 'integrator', stage: 'integration' },
+      expectedEscalation: null,
+    },
+    {
+      label: 'disallowed escalation when [role.*].harnesses excludes tuple harness',
+      eventId: 'evt-impl-disallowed-harness',
+      rigor: 'standard',
+      tuple: { harness: 'claude-code-action', model: 'sonnet', effort: 'high', role: 'implementer', stage: 'implement' },
+      expectedEscalation: null,
+    },
+    {
+      label: 'disallowed escalation when family has no higher-tier model (no vendor switch)',
+      eventId: 'evt-impl-no-higher-model',
+      rigor: 'standard',
+      tuple: { harness: 'claude-code-deepseek', model: 'flash', effort: 'high', role: 'implementer', stage: 'implement' },
+      expectedEscalation: null,
+    },
+    {
+      label: 'hyphenated model id after recorded failure at escalated rung says no escalation available',
+      eventId: 'evt-integrator-already-escalated',
+      rigor: 'standard',
+      tuple: { harness: 'claude-code', model: 'claude-sonnet-5-5', effort: 'medium', role: 'integrator', stage: 'integration' },
+      differentTupleModels: ['sonnet'],
+      expectedEscalation: null,
+    },
+    {
+      label: 'failed model below profile rung says no escalation available',
+      eventId: 'evt-impl-below-profile',
+      rigor: 'deep',
+      tuple: { harness: 'claude-code', model: 'haiku', effort: 'high', role: 'implementer', stage: 'implement' },
+      expectedEscalation: null,
+    },
+    {
+      label: 'model that does not resolve in registry says no escalation available',
+      eventId: 'evt-impl-unresolvable-model',
+      rigor: 'standard',
+      tuple: { harness: 'claude-code', model: 'custom-unregistered-model', effort: 'high', role: 'implementer', stage: 'implement' },
+      expectedEscalation: null,
+    },
+  ]
+
+  for (const [index, testCase] of cases.entries()) {
+    const { label, eventId, rigor, tuple, differentTupleModels = [], expectedEscalation, escalatedModel, differentStage } = testCase
+    recordNoArtifact(eventId, tuple, index + 1)
+    const beforeState = readFileSync(retryState, 'utf8')
+    const cli = runPreflight([
+      '--rigor', rigor, '--run-id', retryRunId, '--stage', tuple.stage, '--model', tuple.model,
+      diverged, ref, tuple.harness, tuple.role, tuple.effort,
+    ])
+    const lines = cli.stderr.trimEnd().split('\n')
+    assert.equal(cli.status, 1, `${label}: expected refusal, got ${cli.status} stdout=${cli.stdout} stderr=${cli.stderr}`)
+    assert.equal(cli.stdout, '', label)
+    assert.equal(lines[0], 'dispatch-preflight: identical-retry-after-no-required-artifact', label)
+    assert.deepEqual(lines.slice(1), [expectedEscalation ?? 'dispatch-preflight: escalation-unavailable: no escalation is available'], label)
+    assert.equal(readFileSync(retryState, 'utf8'), beforeState, `${label}: preflight mutated monitor state`)
+    for (const altModel of differentTupleModels) {
+      const altCli = runPreflight([
+        '--rigor', rigor, '--run-id', retryRunId, '--stage', tuple.stage, '--model', altModel,
+        diverged, ref, tuple.harness, tuple.role, tuple.effort,
+      ])
+      assert.equal(altCli.status, 0, `${label} (${altModel}): expected ok for different tuple, got ${altCli.status}: ${altCli.stderr}`)
+      assert.equal(altCli.stdout.trim(), 'ok', `${label} (${altModel})`)
+    }
+    if (escalatedModel) {
+      const escalated = runPreflight([
+        '--rigor', rigor, '--run-id', retryRunId, '--stage', tuple.stage, '--model', escalatedModel,
+        diverged, ref, tuple.harness, tuple.role, tuple.effort,
+      ])
+      assert.equal(escalated.status, 0, `${label}: escalated tuple refused: ${escalated.stderr}`)
+      assert.equal(escalated.stdout.trim(), 'ok', label)
+    }
+    if (differentStage) {
+      const otherStage = runPreflight([
+        '--rigor', rigor, '--run-id', retryRunId, '--stage', differentStage, '--model', tuple.model,
+        diverged, ref, tuple.harness, tuple.role, tuple.effort,
+      ])
+      assert.equal(otherStage.status, 0, `${label}: different stage refused: ${otherStage.stderr}`)
+      assert.equal(otherStage.stdout.trim(), 'ok', label)
+    }
+  }
+  // Omitted --rigor reads the run's own policy.json rigor instead of defaulting to standard.
+  const deepRunId = 'run-1915-deep-policy'
+  const deepBranch = 'feat/deep-retry-fixture'
+  const deepActive = execFileSync('bash', [retryMonitorBin, 'active-path', '--branch', deepBranch, '--repo-root', diverged], { encoding: 'utf8' }).trim()
+  const deepState = execFileSync('bash', [retryMonitorBin, 'state-path', '--run-id', deepRunId, '--repo-root', diverged], { encoding: 'utf8' }).trim()
+  mkdirSync(dirname(deepState), { recursive: true })
+  writeFileSync(join(dirname(deepState), 'owner-slate'), 'fixture\n')
+  writeFileSync(join(dirname(deepState), 'run.json'), JSON.stringify({
+    schema: 2, run_id: deepRunId, outcome: null,
+    dispatch_admission: { slate: 'fixture', working: 1, in_flight: 1, at: '2026-11-30T00:00:00Z' },
+  }))
+  writeFileSync(join(dirname(deepState), 'policy.json'), JSON.stringify(resolvePolicy(parseToml(policySource), { rigor: 'deep' })))
+  execFileSync('bash', [retryMonitorBin, 'activate', '--active-state', deepActive, '--run-id', deepRunId,
+    '--branch', deepBranch, '--expected-predecessor', 'absent', '--expected-generation', '0',
+    '--registry-revision', retryRev, '--writer', 'feature-owner', '--repo-root', diverged], { encoding: 'utf8' })
+  execFileSync('bash', [retryMonitorBin, 'reserve-agent-run', '--state', deepState, '--event', 'evt-deep-1',
+    '--max-agent-runs', '10', '--writer', 'feature-owner', '--active-state', deepActive, '--run-id', deepRunId,
+    '--branch', deepBranch, '--generation', '1', '--repo-root', diverged,
+    '--harness', 'claude-code', '--model', 'opus', '--effort', 'high', '--role', 'implementer', '--stage', 'implement'], { encoding: 'utf8' })
+  const deepObs = join(temporary, 'obs-deep-1.json')
+  writeFileSync(deepObs, JSON.stringify({ event: 'evt-deep-1', status: 'no-required-artifact' }))
+  execFileSync('bash', [retryMonitorBin, 'reconcile-agent-run', '--state', deepState, '--event', 'evt-deep-1',
+    '--observed', deepObs, '--active-state', deepActive, '--run-id', deepRunId,
+    '--branch', deepBranch, '--generation', '1', '--repo-root', diverged], { encoding: 'utf8' })
+  const deepOmittedRigor = runPreflight([
+    '--run-id', deepRunId, '--stage', 'implement', '--model', 'opus',
+    diverged, ref, 'claude-code', 'implementer', 'high',
+  ])
+  assert.equal(deepOmittedRigor.status, 1)
+  assert.deepEqual(deepOmittedRigor.stderr.trimEnd().split('\n'), [
+    'dispatch-preflight: identical-retry-after-no-required-artifact',
+    'dispatch-preflight: escalation-option role=implementer rigor=deep tier_escalation=true from=frontier to=apex',
+  ])
+  // Once the escalated tier (sonnet / standard) has also recorded no-required-artifact, retrying haiku says no escalation available.
+  const exhausted = runPreflight([
+    '--rigor', 'standard', '--run-id', retryRunId, '--stage', 'integration', '--model', 'haiku',
+    diverged, ref, 'claude-code', 'integrator', 'low',
+  ])
+  assert.equal(exhausted.status, 1)
+  assert.deepEqual(exhausted.stderr.trimEnd().split('\n'), [
+    'dispatch-preflight: identical-retry-after-no-required-artifact',
+    'dispatch-preflight: escalation-unavailable: no escalation is available',
+  ])
+}
+{
+  // Provisioning refuses two disagreeing model values, takes facts.codex_model_id or --model, and keeps legacy shape with neither.
+  const fConflict = fixture()
+  fConflict.facts.codex_model_id = 'gpt-6-luna'
+  fConflict.saveFacts()
+  refusal(fConflict, /facts\.codex_model_id \(gpt-6-luna\) disagrees with --model \(gpt-6\.1-sol\)/, command, [...fConflict.args(), '--model', 'gpt-6.1-sol'], 'disagreeing model values')
+
+  const fFacts = fixture()
+  fFacts.facts.codex_model_id = 'gpt-6.1-sol'
+  fFacts.saveFacts()
+  const provisionedFacts = JSON.parse(node(fFacts.repo, command, fFacts.args()))
+  const monitorFacts = JSON.parse(readFileSync(join(provisionedFacts.record_directory, 'monitor.json'), 'utf8'))
+  assert.deepEqual(monitorFacts.agent_run_budget.reservations[0].tuple, {
+    harness: 'codex-cli',
+    model: 'gpt-6.1-sol',
+    effort: 'high',
+    role: 'implementer',
+    stage: 'implement',
+  }, 'provisioned implementer reservation carries tuple from facts.codex_model_id')
+
+  const fArg = fixture()
+  fArg.facts.harness = 'antigravity'
+  fArg.facts.codex_model_id = 'n/a'
+  fArg.saveFacts()
+  const provisionedArg = JSON.parse(node(fArg.repo, command, [...fArg.args(), '--model', 'gemini-4-hydrogen-high']))
+  const monitorArg = JSON.parse(readFileSync(join(provisionedArg.record_directory, 'monitor.json'), 'utf8'))
+  assert.deepEqual(monitorArg.agent_run_budget.reservations[0].tuple, {
+    harness: 'antigravity',
+    model: 'gemini-4-hydrogen-high',
+    effort: 'high',
+    role: 'implementer',
+    stage: 'implement',
+  }, 'provisioned implementer reservation carries tuple from --model when facts model is n/a')
+
+  const fNone = fixture()
+  fNone.facts.harness = 'claude-code-glm'
+  fNone.facts.effort = ''
+  fNone.facts.codex_model_id = 'n/a'
+  fNone.saveFacts()
+  const provisionedNone = JSON.parse(node(fNone.repo, command, fNone.args()))
+  const monitorNone = JSON.parse(readFileSync(join(provisionedNone.record_directory, 'monitor.json'), 'utf8'))
+  assert.deepEqual(monitorNone.agent_run_budget.reservations[0], {
+    event: 'dispatch-l1-a1',
+    ordinal: 1,
+  }, 'provisioning with neither facts model nor --model keeps legacy tuple-less reservation')
+}
+{
+  const f = fixture()
+  f.facts.harness = 'missing'
+  f.saveFacts()
+  const worktrees = git(f.repo, 'worktree', 'list', '--porcelain')
+  refusal(f, /dispatch-preflight: unsupported-harness/, command, f.args(), 'capability refusal precedes every provisioning write')
+  assert.equal(git(f.repo, 'worktree', 'list', '--porcelain'), worktrees, 'preflight refusal must not create a worktree')
+  assert.ok(!existsSync(join(f.root, 'runs', f.lane.run_id)), 'preflight refusal must not create a run or reservation')
+  assert.ok(!existsSync(join(f.root, 'slates/s/orchestrator', f.lane.run_id)), 'preflight refusal must not create a brief')
+  console.log('PASS: capability refusal precedes every provisioning write')
+}
+{ const f = fixture(); allCapabilityRefusals(f, 'l1', f.repo) }
+{
+  const f = fixture()
+  f.facts.harness = 'claude-code-glm'
+  f.facts.effort = ''
+  f.saveFacts()
+  const result = JSON.parse(node(f.repo, command, f.args()))
+  assert.ok(existsSync(result.brief_path), 'empty effort for a harness without efforts must provision')
+}
+
+
+// Malformed facts and an absent default ref refuse by name before any write.
+{
+  const f = fixture()
+  const args = f.args()
+  writeFileSync(f.factsFile, 'null')
+  refusal(f, /facts must be an object/, command, args)
+}
+{
+  const f = fixture()
+  const args = f.args()
+  git(f.repo, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD')
+  refusal(f, /dispatch-preflight: registry-snapshot-unavailable/, command, args)
+}
+
+// The CLI reads only the remote default snapshot, not a candidate worktree file.
+{
+  const f = fixture()
+  const preflight = join(assets, 'dispatch-preflight.mjs')
+  writeFileSync(join(f.repo, 'agent-registry.json'), '{}')
+  assert.equal(node(f.repo, preflight, [f.repo, 'refs/remotes/origin/main', 'codex-cli', 'implementer', 'high']), 'ok')
+  const rejected = spawnSync(process.execPath, [preflight, f.repo, 'HEAD', 'codex-cli', 'implementer', 'high'], { cwd: f.repo, encoding: 'utf8' })
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stderr, /registry-snapshot-unavailable/)
+}
+{
+  const f = fixture()
+  f.facts.effort = 'invalid'
+  f.saveFacts()
+  refusal(f, /dispatch-preflight: unsupported-effort/)
 }
 
 // #1722: refusal precedes lane-init and every durable provisioning write.
@@ -241,34 +717,45 @@ function live(f, state) { writeFileSync(join(f.repo, 'github.json'), JSON.string
   f.lane.expansions = []
   f.publish()
   f.args()
-  refusal(f, /run run-1-reserved is reserved by slate s's plan history/, writer,
+  refusal(f, /run run-1-reserved is reserved by locked slate s \(lane l1\)/, writer,
     ['solo-init', '--session', 'owner', '--run-id', 'run-1-reserved', '--issue', '1', '--title', 'fixture',
       '--url', 'https://github.com/owner/repo/issues/1', '--branch', 'lane-one', '--base', f.plan.base_sha,
       '--policy', f.policyFile, '--actor-id', '1', '--strategy-source', 'operator'])
   console.log('PASS: solo-init refuses a run reserved by a current slate plan')
 }
-// Historical lane reservations survive retirement, including in another slate.
+// A retired lane's run record preserves ownership, including in another slate.
 for (const otherSlate of [false, true]) {
   const f = fixture(undefined, 4, undefined, [], undefined, 'https://github.com/owner/repo/issues/1')
   f.lane.run_id = 'run-1-reserved'
   f.lane.expansions = []
   f.publish()
   process.env.PROVISION_RELEASE_UNCLAIMED = '1'
-  node(f.repo, join(support, 'plan-revise.mjs'), ['handoff', '--slate', 's', '--session', 'owner', '--owner-token', f.token, '--issue', '1', '--pr', '101', '--reason', 'fixture handoff', '--at', at])
+  const gateFile = join(f.repo, 'handoff-gate.json')
+  writeFileSync(gateFile, JSON.stringify({ status: 'pass', condition: 'ready', head: 'a'.repeat(40), fingerprint: 'provision-gate' }))
+  node(f.repo, join(support, 'plan-revise.mjs'), ['handoff', '--slate', 's', '--session', 'owner', '--owner-token', f.token, '--issue', '1', '--pr', '101', '--check-result', gateFile, '--reason', 'fixture handoff', '--at', at])
   delete process.env.PROVISION_RELEASE_UNCLAIMED
   if (otherSlate) {
     const document = JSON.parse(readFileSync(f.planFile, 'utf8'))
     document.slate_id = 'second'
     mkdirSync(join(f.root, 'slates/second'), { recursive: true })
     writeFileSync(join(f.root, 'slates/second/plan.json'), JSON.stringify(document))
-    // Remove the original slate so only the second slate holds the reservation.
+    // Leave the plan only under the unlocked second slate.
     rmSync(join(f.root, 'slates/s/plan.json'))
   }
   f.args()
-  refusal(f, new RegExp(`run run-1-reserved is reserved by slate ${otherSlate ? 'second' : 's'}'s plan history`), writer,
-    ['solo-init', '--session', 'owner', '--run-id', 'run-1-reserved', '--issue', '1', '--title', 'fixture',
-      '--url', 'https://github.com/owner/repo/issues/1', '--branch', 'lane-one', '--base', f.plan.base_sha,
-      '--policy', f.policyFile, '--actor-id', '1', '--strategy-source', 'operator'])
+  const soloArgs = ['solo-init', '--session', 'owner', '--run-id', 'run-1-reserved', '--issue', '1', '--title', 'fixture',
+    '--url', 'https://github.com/owner/repo/issues/1', '--branch', 'lane-one', '--base', f.plan.base_sha,
+    '--policy', f.policyFile, '--actor-id', '1', '--strategy-source', 'operator']
+  const runDir = join(f.root, 'runs/run-1-reserved')
+  if (otherSlate) {
+    assert.equal(existsSync(runDir), false)
+    // A missing solo lock is now the next precondition, after checking the run ID.
+    refusal(f, /is unlocked; run lock acquire/, writer, soloArgs, 'unlocked plan without a run')
+  }
+  const owner = otherSlate ? 'second' : 's'
+  mkdirSync(runDir, { recursive: true })
+  writeFileSync(join(runDir, 'owner-slate'), `${owner}\n`)
+  refusal(f, new RegExp(`run run-1-reserved is owned by slate ${owner}`), writer, soloArgs)
 }
 console.log('PASS: solo-init refuses historical reservations across slates')
 // Fence completeness is checked before any durable provisioning state exists.
@@ -636,7 +1123,9 @@ for (const stage of ['claim', 'implement', 'verify', 'challenge', 'review', 'sec
     '--run-id', 'run-one', '--stage', stage, ...(stage === 'claim' ? [] : ['--exit', 'fixture gate passed']), '--at', at])
 }
 process.env.PROVISION_RELEASE_UNCLAIMED = '1'
-node(equal.repo, join(support, 'plan-revise.mjs'), ['handoff', '--slate', 's', '--session', 'owner', '--owner-token', equal.token, '--issue', '1', '--pr', '101', '--reason', 'verified boundary handoff', '--at', at])
+const equalGateFile = join(equal.repo, 'handoff-gate.json')
+writeFileSync(equalGateFile, JSON.stringify({ status: 'pass', condition: 'ready', head: 'a'.repeat(40), fingerprint: 'provision-gate' }))
+node(equal.repo, join(support, 'plan-revise.mjs'), ['handoff', '--slate', 's', '--session', 'owner', '--owner-token', equal.token, '--issue', '1', '--pr', '101', '--check-result', equalGateFile, '--reason', 'verified boundary handoff', '--at', at])
 delete process.env.PROVISION_RELEASE_UNCLAIMED
 node(equal.repo, join(support, 'plan-revise.mjs'), ['wave-release', '--slate', 's', '--session', 'owner', '--owner-token', equal.token, '--wave', '2', '--reason', 'verified boundary handoff', '--at', at])
 refusal(equal, /max_in_flight 1: working 1, in-flight 2/, command, equal.args('l2'))
@@ -707,11 +1196,11 @@ exec bash "$(dirname "$0")/validator-dependency-scan-real.sh" "$@"
       const child = spawn(process.execPath, [command, ...args], {
         cwd: f.repo, env: { ...process.env, TEST_SCAN_SIGNAL: signal, TEST_SCAN_RELEASE: release },
       })
-      let stderr = ''
-      child.stdout.resume()
+      let stderr = '', stdout = ''
+      child.stdout.on('data', (data) => { stdout += data })
       child.stderr.on('data', (data) => { stderr += data })
       child.on('error', reject)
-      child.on('close', (status) => resolve({ status, stderr }))
+      child.on('close', (status) => resolve({ status, stderr, stdout }))
     })
   }
   try {
@@ -748,6 +1237,23 @@ exec bash "$(dirname "$0")/validator-dependency-scan-real.sh" "$@"
     assert.match(result.stderr, /plan revised during the fence scan; retry/)
     assert.deepEqual(snapshot(revised.root), afterRevision, 'revised plan refusal changed durable state')
     console.log('PASS: a revision during the scan refuses before durable writes')
+
+    const factsRace = fixture()
+    const factsArgs = factsRace.args()
+    const factsSignal = join(temporary, 'facts-scan-started')
+    const factsRelease = join(temporary, 'facts-scan-release')
+    const factsPending = startSlow(factsRace, factsArgs, factsSignal, factsRelease)
+    await waitForScan(factsSignal)
+    factsRace.facts.effort = 'invalid'
+    factsRace.saveFacts()
+    writeFileSync(factsRelease, '')
+    const factsResult = await factsPending
+    assert.equal(factsResult.status, 0, `facts snapshot race: ${factsResult.stderr}`)
+    const factsBrief = readFileSync(JSON.parse(factsResult.stdout).brief_path, 'utf8')
+    assert.match(factsBrief, /reasoning effort `high`/)
+    assert.doesNotMatch(factsBrief, /reasoning effort `invalid`/)
+    console.log('PASS: facts snapshot survives a rewrite during the scan')
+
   } finally {
     cpSync(realScanner, scanner)
     rmSync(realScanner, { force: true })
@@ -1066,6 +1572,20 @@ printf prepared > ".worktrees/$lane/prepared.fixture"
   f.facts.claim_handoff.branch = lane.branch
   f.publish(); f.saveFacts()
   node(f.repo, writer, ['lock', 'acquire', '--slate', 's', '--session', 'owner', '--owner-token', f.token, '--issues', '1,owner/b#1'])
+  allCapabilityRefusals(f, lane.lane, clone, f.facts.worktree_path)
+  // Foreign dispatch is governed by the conductor, and refuses before worktree creation.
+  assert.ok(!existsSync(join(clone, 'agent-registry.json')), 'foreign target must not have a registry')
+  f.facts.harness = 'missing'
+  f.saveFacts()
+  const beforeWorktrees = git(clone, 'worktree', 'list', '--porcelain')
+  refusal(f, /dispatch-preflight: unsupported-harness/, command, f.args(lane.lane))
+  assert.equal(git(clone, 'worktree', 'list', '--porcelain'), beforeWorktrees, 'foreign refusal must not create a worktree')
+  assert.ok(!existsSync(f.facts.worktree_path), 'foreign refusal created a worktree path')
+  assert.ok(!existsSync(join(f.root, 'runs', lane.run_id)), 'foreign refusal created a run or reservation')
+  assert.ok(!existsSync(join(f.root, 'slates/s/orchestrator', lane.run_id)), 'foreign refusal created a brief')
+  f.facts.harness = 'codex-cli'
+  f.saveFacts()
+  console.log('PASS: foreign capability refusal precedes every provisioning write')
   // A missing repository and an explicitly wrong origin must fail before writes.
   const args = f.args(lane.lane)
   refusal(f, /no matching clone for owner\/b/, command, [...args, '--repo-root', `owner/b=${f.repo}`])

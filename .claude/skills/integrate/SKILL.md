@@ -460,8 +460,9 @@ trigger. Report the mismatch, wait until `reserved_at + 600 s`, then run once
 `"$helper" release --state "$state" --note "PR changed before trigger"`
 before returning the mismatch. For a draft flip without a head change, leave
 the reservation untouched and report the draft-flip blocker. It releases only an untriggered Codex reservation
-after the age check and live comment scan with the 10-minute skew margin; attached
-triggers, matching live comments and unreadable evidence refuse recovery. The
+only when its POST-intent marker is false, after the age check and live comment scan
+with the 10-minute skew margin; absent or true markers, attached triggers, matching
+live comments and unreadable evidence refuse recovery. The
 same order binds every per-finder trigger (#804) — its fresh cycle, its
 owner-run attempt-2 retry, and its reconcile path alike.
 
@@ -492,14 +493,16 @@ reserved head, posts, and attaches immediately. It prints a bare integer id;
 callers do not attach again. A failed attach names the posted id for the next
 dispatch's reconciliation or a re-run that adopts instead of posting; report
 a blocker on exit 3. Exit 2 refuses before posting; report other failures
-without blindly re-running. For a failed trigger POST with no returned id, run
-`"$helper" release --state "$state" --note "trigger POST failed"` too: a lost
-response may hide a successful POST, so only the live scan can permit release.
-Wait 10 minutes after a failed trigger before releasing: the reservation must
+without blindly re-running. A failed trigger POST with no returned id leaves its
+intent marker set and cannot be refunded: a lost response may hide a successful
+POST. Reconcile it rather than releasing it. For a reservation whose marker is
+false, wait 10 minutes before releasing: the reservation must
 be at least 10 minutes old by the local clock, and the scan must find no
 matching trigger from any author at or after `reserved_at` minus 10 minutes.
-One `RELEASE_MARGIN_SEC=600` constant sets both boundaries; broker adoption
-still uses the exact reservation time.
+The scan can only refuse a release, never prove no POST was attempted. An
+outside POST still invisible beyond the margin is a residual limitation. One
+`RELEASE_MARGIN_SEC=600` constant sets both boundaries; broker adoption still
+uses the exact reservation time.
 Release records head, reservation time and reason in `superseded_reservations`,
 retains charged/exempt counters and the run-spend file, and permits the next
 `reserve --attempt 1` on either the same or a moved head. Route same-head
@@ -1010,32 +1013,30 @@ timing (§2's first bullet), then begin the checks watch. Leave Project fields u
   esac
   ```
 
-  Follow the canonical table’s `needs-review` review-entry transition.
+  Follow the canonical table’s `stage:integration` review-entry transition.
   Before requesting or starting review work on the delivery PR (including a late
   finding or a new head owing another cycle), remove `merge-ready` and `parked`
-  from each object when present, then apply `needs-review` to both issue and PR.
+  from each object when present, then apply `stage:integration` to both issue and PR.
   Read the live labels first, use case-insensitive exact matches and their exact
-  live spelling, and never create labels. A label-less claim is `n/a`: report
-  `needs-review not added: label-less claim` and CONTINUE the stage. Check
-  provisioning first; a missing or unverifiable label is reported as
-  `needs-review not added: <reason>` and the stage CONTINUES. Do not claim
-  paired success for a skipped transition. For a provisioned label, keep issue
-  and PR writes separate and verify both afterwards:
+  live spelling, and never create labels. This stage is independent of claim
+  labels. Check provisioning first; a missing or unverifiable label is reported as
+  `stage:integration not added: <reason>` and the stage CONTINUES. Do not claim
+  paired success for a skipped transition. For a provisioned label, run the
+  lifecycle transition asset to apply `stage:integration` to the issue and delivery PR
+  and verify both afterwards:
 
   ```sh
-  gh issue edit <n> --repo "$repo" --add-label needs-review
-  gh pr edit <pr> --repo "$repo" --add-label needs-review
+  "$skill_dir/../track-work/assets/lifecycle-labels.sh" review-entry \
+    --repo "$repo" --issue <n> --pr <pr>
   ```
 
+  `assets/drive-codex-cycle.sh` invokes `track-work/assets/lifecycle-labels.sh review-entry`
+  automatically whenever it posts the `@codex review` trigger, passing
+  `--skip-cross-repository` so cross-repository fork PRs emit a one-line
+  `NOTE:` and continue without same-repo label writes.
   If a provisioned-label write fails, retry, reconcile and report the result;
-  never claim paired success from only one object. `needs-review` never coexists with `merge-ready`
-  or `parked`. For claim-owned fix rounds, §6's pull-back restores and verifies
-  the exact chain-owned claim labels before removing either review marker;
-  reapply both review markers when review becomes due. A failed or unverified
-  pull-back stops fixes with the marker-state blocker report required by §6.
-  Before the readiness check, §6 requires paired cleanup once every needed
-  review is complete. An issue with an open delivery PR remains outside
-  the Agent queue even after handoff clears `needs-review` and `claim:*`.
+  never claim paired success from only one object. `stage:integration` never coexists with `merge-ready`
+  or `parked`. Fix rounds and pull-backs retain the projected stage and restore the claim. Handoff clears the stage; an issue with an open delivery PR remains outside the Agent queue.
 
   - `order == after-ci` — today's sequence, unchanged: run the checks watch
     to settled-green first, then dispatch the integrator (or drive the cycle
@@ -1494,6 +1495,42 @@ timing (§2's first bullet), then begin the checks watch. Leave Project fields u
   integrator nor adjudicates, replies, receipts, promotes, or attests readiness;
   the owner still performs those steps under this procedure.
 
+  For the owner half that follows a returned integrator result,
+  `assets/drive-handoff.sh` composes the receipt, a supplied adjudication, the
+  round's evidence publication and the PR-body render in one resumable command;
+  with `--promote`, it also runs `readiness-gate.sh`, server-side catch-up via
+  `update-branch.sh` (with fresh CI and checker `carry` when eligible), and
+  promotion through `promote.sh` (exiting `20` for `handoff-complete` only on
+  `promote.sh` exit `0`):
+
+  ```sh
+  "$skill_dir/assets/drive-handoff.sh" --repo OWNER/REPO --pr N --slate SLATE \
+    --session SESSION --owner-token TOKEN --run-id RUN [--result RESULT.json \
+    --actor-id ACTOR] [--adjudication ADJUDICATION.json] \
+    [--codex-state STATE.json --codex-repo-dir /path/to/target-clone] \
+    [--promote] [--retry-catchup] [--allow-edited-root ID]... [--wait-seconds N] [--interval-seconds N] \
+    [--command-timeout-ms N]
+  ```
+
+  Pass `--codex-state` and `--codex-repo-dir` together whenever the result
+  carries a Codex cycle (or when `--promote` runs the checker-only path); the
+  receipt authenticates the cycle against them. Pending CI (`checks-pending` at
+  `readiness-gate.sh` or `settle-wait.sh` timeout) exits `11` (`wait` for
+  `CI checks on <head>`); pass `--retry-catchup` only after inspecting GitHub when
+  an unresolved catch-up left the PR head unmoved.
+  A stop after the run and its head are bound prints one stage outcome. A
+  stop before binding or an interrupted driver prints none. The header lists
+  the exits and the signals the driver forwards. When the driver dies,
+  including by SIGKILL, the watchdog kills the active command's group
+  within the one-second cleanup grace period. Descendants that call `setsid()`
+  themselves escape that cleanup ([harmon-devkit#2159](https://github.com/evanharmon1/harmon-devkit/issues/2159)).
+  A write already in flight can still land. A watchdog killed during a
+  command's launch, or killed together with the driver, can leave that
+  command's group running.
+  Without `--promote`, the command never writes an adjudication, replies,
+  promotes, or attests readiness; even with `--promote`, it never writes an
+  adjudication or replies in threads, and promotes only through `promote.sh`.
+
   Capture `reserve` immediately. After broker `attach`, the integrator polls
   first. On a terminal clean/findings result, first-window exit 12, final exit
   13, or quota answer, the owner calls `run-record.mjs integration-review-capture`
@@ -1632,6 +1669,14 @@ timing (§2's first bullet), then begin the checks watch. Leave Project fields u
     model you are dispatching it with and the tier resolved for the
     integrator role (economy by default); the agent cannot introspect this
     and stamps it verbatim;
+  - the **collection trigger** (harmon-devkit#1897) — why you are launching
+    this invocation: `stage-entry` (the stage's first head),
+    `remediation-push` (a fix push moved the head), `base-catch-up` (a
+    server-side base merge moved it), `pending-result` (a predicate the last
+    result named has changed, or its wait is overdue), `late-review` (a
+    review or finding landed after the last result), or `collection-retry`
+    (the one retry the last result asked for). The agent stamps it into
+    `payload.collection.trigger`;
   - `applied_dispositions` accumulated so far this integration stage, so a
     pass that comes back clean can echo them into a schema-valid result
     (empty list if this is the stage's first pass);
@@ -1676,6 +1721,47 @@ timing (§2's first bullet), then begin the checks watch. Leave Project fields u
   dispatched role's result is a claim, not a fact, until it passes its own
   schema; a malformed result is rejected outright, never adjudicated or
   patched into shape.
+
+  **A returned result ends that collector, not your watch**
+  (harmon-devkit#1897). The agent reads its evidence, takes one final
+  snapshot and returns. `payload.collection` records whether collection
+  completed, each predicate that did not hold (`incomplete`), the head and
+  review-activity fingerprint it last saw (`snapshot`), and your next action
+  (`next_action`, in the stage-outcome shape). Act on that action, and launch
+  another collector only when something the result names has changed:
+
+  | `next_action.kind` | What you do | When a new collector is launched |
+  | --- | --- | --- |
+  | `continue` | Receipt the result, adjudicate, and go to §6's handoff check, which re-reads everything live. | Not for this state. |
+  | `request-judgment` | Adjudicate the findings (§3) and reply (§4). | After your fix push or replies change the head or the review activity. |
+  | `wait` | Keep the PR watch running and do other work. | Once, with trigger `pending-result`, when a named predicate changes (CI concludes, the review answers, the replies are posted) or the wait passes `overdue_after_seconds`. |
+  | `retry` | Launch the one retry, with trigger `collection-retry`: review activity moved while the last collection read. | Once. A retry that fails again answers `stop`. |
+  | `stop` | Report the blocker and leave the PR draft. | Only after the cause is removed; a moved head is verified first. |
+
+  A `pending` result that names `read-failed` (including a cycle at exit
+  `16`), `review-pending` or `ci-pending` answers `wait`, never `retry`,
+  whatever else moved; a `findings` or `escalate` result keeps its own
+  action. A failed read follows the exit-`16` rule below and adds no path of
+  its own: bounded wait, re-dispatch so the read is repeated, and stop only
+  on the agent's third consecutive `16`, which arrives as `blocked`. A
+  `blocked` result always answers `stop` and is never a complete collection.
+
+  `run-record.mjs receipt` de-duplicates what is submitted. It admits the
+  result first (stage, ordinal, live branch head, tier, authentication) and
+  only then compares: a result that observed exactly what the latest
+  receipted pass of this integration entry observed is answered
+  `duplicate wakeup`, publishes nothing and adds no pass. Deciding whether a
+  wakeup should launch a collector at all, so that a duplicate wakeup is
+  suppressed before dispatch, is tracked in harmon-devkit#2097.
+
+  **Collection is finite; supervision is not.** Returning a result abandons
+  nothing and freezes nothing. You keep watching the PR until it merges or
+  closes. CI re-runs in full on every new head, carried or not. A late review
+  or finding is collected with trigger `late-review` and handled as before.
+  §6 still re-reads the head and the review activity immediately before every
+  promotion, label and readiness message. A carried head still goes through
+  `carry` and its receipt (§ "Retain each cycle before moving its head"), and
+  the collection record changes none of that.
 
   Branch on the validated result:
 
@@ -2491,9 +2577,11 @@ evanharmon1/harmon-init#1311 the base moved five times in one session and the
 branch was merged three times; two were mid-stage reactions that re-reviewed
 source which had not changed and found nothing.
 
-**Settle before catching up.** When a cycle or carry attests the current head,
-run a final checker `check` after settling every finding, and require its clean
-result before the catch-up moves the head. Replies and `settle` alone do not refresh the recorded
+**Settle before catching up.** When a required finder's cycle or carry attests
+the current head (every cycle is treated as required without `--record`), run
+a final checker `check` after settling every finding, and require its clean
+result before the catch-up moves the head. The `--state` paragraph below
+states the exceptions for a non-gating (advisory) finder's cycle. Replies and `settle` alone do not refresh the recorded
 verdict; catching up while it still says `findings` makes both `check` and
 `carry` refuse the moved head (harmon-devkit#1390). Pass `--state` to the
 helper: it refuses a cycle or carry for the captured head without a recorded
@@ -2501,7 +2589,14 @@ clean verdict (17), telling the caller to run a final `check` first. A cycle
 for a superseded head does not block reconciliation before the new head's
 review. Absent state means no open cycle and prints a one-line notice;
 omitting `--state` preserves legacy behaviour without this guard.
-The guard checks recorded state only, so the final live `check` remains owed.
+For a run-owned cycle or carry, pass `--record` and require an admitted clean
+receipt for that exact cycle on the current head as well. If only a findings
+receipt exists, settle every finding, run the final live `check`, then dispatch
+the integrator to replay the same cycle. Admit the clean pass with
+`run-record.mjs receipt` while that head is still current, then retry catch-up.
+The helper checks recorded state and receipts before any GitHub write
+(harmon-devkit#1947). If the head already moved and the original clean receipt
+is missing, stop for owner recovery.
 
 **Standard path — GitHub update-branch, on the server.** When the base merges
 cleanly, GitHub makes the merge commit and the agent pushes nothing. A
@@ -2522,13 +2617,63 @@ Compute the path from the lane worktree. Pass one `--state` per configured
 PR-side finder, repeating the argument: Codex uses the path above, and other
 finders use `integrate-<finder slug>/<owner>/<repo>/<pr>.json` under the same
 `git rev-parse --path-format=absolute --git-path` lookup. Every named state
-must pass its guard; a missing file prints the no-cycle-state notice so a
-wrong path cannot skip the guard silently.
+must pass its structural guard; a missing file prints the no-cycle-state notice so a
+wrong path cannot skip the guard silently. With `--record`, the helper
+classifies each state by finder slug against the run record's own resolved
+policy (`policy.json`, through the strict `classifyIntegrationFinders`, which
+shares `selectedFinders` and `profileGates` with the lenient `codexRequired`
+receipt authentication uses, so the two agree on whether a finder gates;
+`readiness-gate.sh` keeps its own): a required finder's cycle must be settled clean. A
+non-gating finder's cycle that the checker can reserve afresh on the new head
+without a cycle receipt (a usage-limit answer recorded, or its reservation
+released) prints `advisory-unsettled` and does not block (harmon-devkit#1887).
+It is not a completed clean review: the helper writes no state, so its
+recorded budget and quota answer stay as they are, but once the head moves the
+checker's `check` on that state stops at `head-changed` and reads no further
+evidence; `reserve` a fresh cycle on the new head if the finder is to review
+it. A non-gating cycle still reserved or awaiting its answer refuses with
+`advisory-cycle-open` (17) and no GitHub write, because the move would strand
+it (`check` stops before its late evidence, `attach` refuses a moved head, and
+a reservation blocks the next one). So does a non-gating cycle with a verdict
+(findings or clean) recorded for its own head that does not settle the
+captured head (a clean attached cycle for the captured head passes the guard
+on its own): the checker's `reserve` owes that terminal cycle a
+receipt before reserving the finder afresh, and the integrator keeps
+non-gating activity out of `finder_cycles` and `codex_cycle`, so such a cycle
+blocks catch-up until a non-gating cycle can be receipted
+(harmon-devkit#1944). Catch-up waits until every advisory cycle has reached
+its own finder's terminal completion signal, or has been settled through that
+finder's documented path. Only for a Codex cycle does that mean a checker
+command: a `check` that answers with a usage limit, or `release` of an
+untriggered reservation (`release` accepts only a Codex reservation), so the
+refusal names those commands for Codex alone. The
+caller cannot choose the class. Without `--record`, or when the record cannot
+classify a state (missing or unreadable policy, unbound record, unknown slug),
+every state is guarded as required. A relaxation refuses with
+`required-state-missing` (17) unless a present, readable `--state` names every
+required finder. An advisory finder's findings are adjudicated through the
+integrator's `findings[]` and settled (thread replies, dispositions) before
+the handoff check, independently of cycle receipts. A run-owned terminal cycle
+still requires `--record`, and every relaxed state still passes the receipt
+guard's binding to the run record.
 
 Pass `--state` only once this run has reserved its own cycle (the state's
 `run_id` is this run's). At integration cap 0 or before this run's first
 reservation, omit `--state`: there is no cycle of this run to settle, and
 state left by an earlier run must not block reconciliation.
+
+**Standing routine catch-up authorization.** A routine catch-up through this
+helper, on a draft at the gate or on the queue head under
+`--queue-head-upkeep`, needs no fresh approval each time: in an orchestrated
+run it is a row of `orchestrate` § Orchestrator autonomy contract, which is
+the authority for the operator's standing authorization of routine catch-ups
+(harmon-init#1948) and owns its recording rule; this paragraph's bounds are that row's preconditions. It never covers a
+genuine scope or authority question: a promoted PR that is not the queue head
+(`--maintainer-requested` stays a per-request assertion), a retarget (14), a
+refusal (16), the local-merge fallback (an ordinary remediation round), or a
+required finder's unsettled cycle (17). The live handoff check still runs on
+the new head, with fresh exact-head CI and every required review complete or
+carried.
 
 The helper's exits are the invariant, stated once (0 caught up, printing the
 new OID; 10 refused; 11 conflict; 12 stale head; 13 indeterminate; 14
@@ -2665,6 +2810,27 @@ receipt to the terminal record. Claim and delivery-label restoration use §6's
 fresh-run follow-up text beginning "A later human request to reverse a
 **recorded handoff**", not a new writer here.
 
+Before sending a catch-up request on a promoted PR (`isDraft == false`),
+`assets/update-branch.sh` fires `track-work/assets/lifecycle-labels.sh unpromote --repo "$repo" --issue <n> --pr <pr> --branch <branch>`
+so `merge-ready` is withdrawn up front while the request, CI, and carry/review run.
+Re-applying `merge-ready` to an already-promoted queue head after a catch-up is
+the existing `lifecycle-labels.sh promote` event run only after a fresh passing
+live check, **not** a second promotion (the ready-for-review conversion and
+`assets/promote.sh` must not run again). Because `readiness-gate.sh check` returns `pr-not-draft` on
+a non-draft PR by design, run `readiness-gate.sh promoted ...` on the caught-up
+head, then re-read `headRefOid`, `compare/<base>...<head>` `behind_by == 0`,
+and `readiness-gate.sh fingerprint --repo "$repo" --pr <n>` against that
+passing verdict before calling:
+
+```sh
+"$skill_dir/../track-work/assets/lifecycle-labels.sh" promote \
+  --repo "$repo" --issue <n> --pr <pr> --branch <branch> \
+  --check-result <promoted-pass.json> --head <head>
+```
+
+`lifecycle-labels.sh promote` refuses while any `claim:*` or `agent:*`
+label remains on the issue or any delivery PR.
+
 For App authentication of the gate’s Checks and Statuses reads, see
 [GitHub App checks](references/github-app-checks.md).
 
@@ -2752,32 +2918,9 @@ that loops indefinitely:
      against live GitHub state before trusting it, since a cached clean
      result can go stale between the dispatched pass and this gate.
 
-   **Review-marker invariant (before check).** Before `assets/promote.sh` and
-   the gate check it runs (or any diagnostic `readiness-gate.sh check`), complete
-   these preconditions in order: review-marker cleanup, then the implementer-record
-   re-check below. When the agent owes no review triggers, responses, fixes or
-   adjudications, clear `needs-review` on the delivery PR: `needs-review`
-   never coexists with `merge-ready`/`parked` on the same object, and the issue
-   marker may be retained while another discoverable delivery still owes review.
-   No post-promotion label procedure can substitute for this pre-check invariant.
-
-   A label-less claim is `n/a`: report `needs-review not removed: label-less
-   claim` and CONTINUE. A missing or unverifiable label, or a missing track-work
-   sibling skill, is reported as `needs-review not removed: <reason>` and the
-   stage CONTINUES to the check, without claiming verified paired cleanup.
-   These optional-provisioning skips do not gate integration. For a provisioned
-   label and available helper, run paired cleanup with the known delivery PR:
-
-   ```sh
-   "$skill_dir/../track-work/assets/clear-needs-review.sh" --repo "$repo" --issue <n> --pr <pr>
-   ```
-
-   If the helper prints `NEEDS-REVIEW-RETAINED`, report "issue marker retained (another discoverable delivery still owes review)"; never report "cleared on issue and PR" for that outcome.
-
-   A failed write on a provisioned label is retried, reconciled and reported.
-   A failed or unverified clear leaves the PR DRAFT with a blocker report;
-   do not run the readiness check or promotion on that failed cleanup. Report
-   only verified outcomes, never paired success for a partial write or skip.
+   **Stage invariant.** `stage:integration` remains through review and remediation.
+   Handoff clears stage labels before readiness labels are applied. Verify the
+   implementer record as described below before promotion.
 
    ```sh
    "${CLAUDE_SKILL_DIR}"/assets/readiness-gate.sh check \
@@ -2945,11 +3088,20 @@ that loops indefinitely:
    invoke it through the normal permission mechanism. The gate stays read-only.
 
    Before the ready mutation the command rehearses the full promotion-candidate
-   validation through read-only `run-record.mjs promote --check`, using the
-   captured slate, session, owner token, run, head, gate fingerprint, full pass document (`--gate FILE`), and
-   `promoted_at`. This durable-write-free precheck exercises the same writer
-   validation that the real promotion repeats after remote confirmation; exit
-   16 is its refusal boundary, before notifying anyone. Every GitHub call is bounded by
+   validation through read-only `run-record.mjs promote --check` and
+   `track-work/assets/lifecycle-labels.sh promote --check` (which refuses with
+   exit 16 before the ready-for-review conversion while any `claim:*` or `agent:*` label
+   remains on the issue or any delivery PR, or when `merge-ready` is
+   unprovisioned), using the captured slate, session, owner token, run, head,
+   gate fingerprint, full pass document (`--gate FILE`), and `promoted_at`.
+   If `readiness-gate.sh check` fails on a red required check, late review, or
+   `merge-ready-behind`, `promote.sh` invokes `lifecycle-labels.sh unpromote` to
+   clear any stale `merge-ready`. After confirming and recording promotion,
+   `promote.sh` invokes `lifecycle-labels.sh promote` to apply `merge-ready` to
+   the issue and PR, passing `--skip-cross-repository` on its precheck,
+   `unpromote`, and `promote` calls (so cross-repository fork PRs emit a `NOTE:`
+   without failing, while any post-record label or promoted-check failure
+   withdraws `merge-ready` via `unpromote` and exits 11). Every GitHub call is bounded by
    `timeout -k 1 60` (or `gtimeout`); the fingerprint uses the gate's five
    individually bounded network reads. There are no read retries: after mutation
    there are at most ten network calls (ready, scalar read, five fingerprint
@@ -3120,27 +3272,52 @@ that loops indefinitely:
    non-authoritative delivery view; integration never reads or writes it.
    Coordinate label changes through the [label transition table](https://github.com/evanharmon1/harmon-devkit/blob/main/docs/dev-loop/label-lifecycle.md),
    including its executable write inventory and adoption limits.
-   **Release the chain-owned `claim:*` labels at handoff-check pass**, whether
-   the PR is parked or merge-ready. Remove them only when currently on the
-   issue **and** the claim comment's record says this claim added them (read
-   the record, not session memory; the grammar is in
-   `track-work/references/claim-lifecycle.md`). Remove **each exact chain-owned
-   label the record names**: its base ownership label (`claim:claude` or a
-   legacy `agent:claude-code`) and, when present, its distinct model refinement
-   (`claim:claude:opus`). Substitute those recorded values below; do not infer
-   either one or combine these removals with a review-marker write:
+   When `readiness-gate.sh promoted` (or the live handoff check) fails on a red
+   required check, a late review, or `merge-ready-behind` / `behind-base`, remove
+   `merge-ready` from the issue and delivery PR through:
 
    ```sh
-   gh issue edit <n> --repo "$repo" --remove-label <the label the claim record names>
-   gh issue edit <n> --repo "$repo" --remove-label <the model label the claim record names, when present>
+   "$skill_dir/../track-work/assets/lifecycle-labels.sh" unpromote \
+     --repo "$repo" --issue <n> --pr <pr> --branch <branch>
    ```
 
-   If the record is missing or unreadable, leave the claim labels and report
-   unverified claim-label cleanup instead of guessing. Skip recorded labels
-   already absent. Claim-label release must succeed independently of whether
-   the repository provisions `needs-review`. Re-read the issue to verify
-   successful claim-label writes. Do **not** post a release comment — keep
-   the assignee and durable claim record until ordinary terminal release.
+   To re-apply `merge-ready` on an already-promoted queue head after a catch-up
+   (not a second promotion), pass `readiness-gate.sh promoted`, re-read
+   `headRefOid`, `compare/<base>...<head>` `behind_by == 0`, and
+   `readiness-gate.sh fingerprint --repo "$repo" --pr <n>` against that passing
+   verdict, and then run `lifecycle-labels.sh promote --check-result <promoted-pass.json> --head <head>`.
+   For a passed non-head draft PR waiting in the merge queue, apply `parked` and
+   release the branch's claim through `lifecycle-labels.sh park --repo "$repo" --issue <n> --pr <pr> --branch <branch>`.
+
+   **Release the chain-owned `claim:*` labels at handoff-check pass**, before
+   any promotion, whether the PR is parked or merge-ready,
+   releasing the delivery PR mirrors on the claim branch together with the issue claim and re-reading both
+   before `promote.sh` runs (`lifecycle-labels.sh promote` does **not** release
+   claims — it refuses while any `claim:*` or `agent:*` label remains on
+   the issue or any delivery PR). Follow this explicit ordering (**release,
+   then promote**):
+   - **Orchestrated runs:** `plan-revise handoff` releases the chain-owned
+     claim first (removing both the issue claim and the delivery PR mirrors on
+     the claim branch and re-reading both); for a queue-head PR, `assets/promote.sh`
+     then promotes and its `lifecycle-labels.sh promote` event adds `merge-ready`.
+   - **Standalone or solo runs:** run `track-work/assets/lifecycle-labels.sh park`
+     first to release the branch claim and park the draft; for the queue head,
+     then run `assets/promote.sh`, whose `lifecycle-labels.sh promote` event
+     removes `parked` and applies `merge-ready`:
+
+   ```sh
+   # Release the claim first (standalone/solo or non-head parked draft):
+   "$skill_dir/../track-work/assets/lifecycle-labels.sh" park \
+     --repo "$repo" --issue <n> --pr <pr> --branch <branch>
+   ```
+
+   Follow [docs/dev-loop/label-lifecycle.md](../../../docs/dev-loop/label-lifecycle.md)
+   for the single-writer, idempotent `{repo, issue, branch}` release semantics
+   (#1975, #1988). If the claim record is missing or unreadable, leave the claim
+   labels and report unverified claim-label cleanup instead of guessing.
+   Claim-label release must verify both the issue and the delivery
+   PR(s) by re-reading. Keep the durable release semantics single-writer and
+   idempotent under `{repo, issue, branch}` (#1975).
    Review-marker coordination follows the table on both issue and delivery PR;
    verify both objects after each transition and report incomplete writes.
    Do not add a human-review marker at handoff.
@@ -3148,15 +3325,10 @@ that loops indefinitely:
    that capability gap to the orchestrator; do not invent a helper flag or
    substitute full claim release for label-only release. A fresh run that
    resumes actual draft work requests a claim through the same machinery;
-   queue upkeep alone does not reclaim the issue. Follow the table’s paired-helper
-   pull-back procedure before resuming fix rounds: restore and verify the exact
-   chain-owned claim labels before removing `needs-review` from issue or PR.
-   Use the existing claim machinery and paired cleanup helper, not a new label
-   writer. If claim restoration or review-marker cleanup fails or cannot be
-   verified (including `NEEDS-REVIEW-RETAINED`), leave the PR draft, stop fixes,
-   and persist a blocker report naming the verified claim labels and
-   `needs-review` state on the issue and delivery PR. Mark any unreadable state
-   unknown; never infer success from an attempted write. Then stop.
+   queue upkeep alone does not reclaim the issue. Restore and verify the exact
+   chain-owned claim labels before resuming fix rounds. The integration stage
+   remains present during pull-back. If claim restoration fails or cannot be
+   verified, leave the PR draft, stop fixes, and report the blocker.
 
 2. **Cap reached** — checks still fail or findings remain unresolved after
    the resolved **remediation** cap's rounds, or the dispatched integrator
@@ -3236,9 +3408,11 @@ restored safely after independent planning edits.
 
 ## Retain each cycle before moving its head
 
-An owner `reserve` naming `--run-id` or `--record "<record dir>"` requires an
-explicit `--timeout-min` (10–15 minutes). A missing window is refused before
-state or counters change. Capture reserve authority immediately, then capture
+An owner attempt-1 `reserve` naming `--run-id` or `--record "<record dir>"`
+requires an explicit `--timeout-min` of at least 10 minutes, with no upper
+bound. A retry inherits attempt 1's persisted timeout. A missing first-attempt
+window is refused before state or counters change. Capture reserve authority
+immediately, then capture
 attach authority once the checker reports a terminal observation. Dispatch
 and receipt the actual integrator pass **before** catch-up or remediation.
 `update-branch --record` enforces this for catch-up; `run-record.mjs
@@ -3308,8 +3482,10 @@ run's admitted findings and adjudications.
 
 For `update-branch.sh`, pass `--record "<record dir>"` along with every
 `--state`: it refuses run-owned checker state at the head when `--record` is
-omitted. It also refuses a terminal unreceipted cycle with
-`integration-receipt-required` before any GitHub write.
+omitted. Before any GitHub write it also refuses a terminal unreceipted cycle
+with `integration-receipt-required`. A findings-only receipt for a cycle
+attesting the captured head gets `integration-clean-receipt-required` (also
+exit 17). Admit a clean replay receipt while that head is still current.
 
 An uncaptured earlier cycle cannot be reconstructed from counters or a later
 carry. If its original reservation and attachment authority remain available
@@ -3360,3 +3536,14 @@ cycle's spend. The state and run-spend sidecar both retain the restored
 counters. Carry captures re-prove the change identity but preserve the
 checker's original carry object, including `carried_at`, so receipt and
 readiness consume one canonical object.
+
+### Recorded integration stage visibility
+
+Record integration and remediation transitions through `run-record.mjs`; its
+post-commit stage projection mirrors `stage:integration` and current activity
+onto the issue and open same-repository delivery PRs. A remediation implement
+transition adds `fixing`; verify replaces it with `verifying`; re-entering
+integration clears activity. A
+passed recorded handoff clears stage/activity; lifecycle park/promote/close
+clears them before readiness labels. Repair projection warnings with
+`node <support-dir>/stage-labels.mjs reconcile --record <record-directory>`.

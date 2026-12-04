@@ -42,8 +42,14 @@
 // bug, never a decision). Each refusal is a usage error, exit 1 — not the
 // reader's 2, which this engine reserves for an indeterminate verdict.
 //
-// Exit codes: 0 continue, 20 converged, 21 diverging, 22 capped,
-// 2 indeterminate, 1 usage/parse error.
+// Exit codes:
+//   0 continue (or verification-only completed without an incomplete round)
+//   1 usage/parse error
+//   2 indeterminate
+//   20 converged
+//   21 diverging
+//   22 capped with escalation (also an incomplete verification-only round)
+//   25 capped with advance (clean final round or disabled stage)
 //
 // Every verdict that has a complete latest round also carries an additive
 // `split_candidate` projection — the concentration/provenance evidence a
@@ -137,7 +143,11 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_VALIDATOR = path.join(HERE, "validate-result-schemas.mjs");
 
-const EXIT_CODES = { continue: 0, converged: 20, diverging: 21, capped: 22, indeterminate: 2 };
+const EXIT_CODES = { continue: 0, converged: 20, diverging: 21, capped: 22, cappedAdvance: 25, indeterminate: 2 };
+
+function exitCodeForVerdict({ outcome, action }) {
+  return outcome === "capped" && action === "advance" ? EXIT_CODES.cappedAdvance : EXIT_CODES[outcome];
+}
 
 // Every indeterminate exit previously only ever wrote prose to stderr —
 // under --json this left stdout completely EMPTY, unlike every other exit
@@ -1836,10 +1846,11 @@ function loadRemediationPushes(runRecord, adjudications = [], dir = null, integr
     : null;
   const usedAdmissions = new Set();
   let unrecorded = 0;
-  let integrationSeen = false;
+  let lastIntegrationTransition = null;
   for (const [index, t] of transitions.entries()) {
-    const reentry = t?.stage === "integration" && integrationSeen;
-    if (t?.stage === "integration") integrationSeen = true;
+    const priorIntegrationEntry = lastIntegrationTransition;
+    const reentry = t?.stage === "integration" && priorIntegrationEntry !== null;
+    if (t?.stage === "integration") lastIntegrationTransition = t;
     const rem = t?.remediation;
     if (rem === undefined) {
       if (reentry) unrecorded++;
@@ -1868,8 +1879,12 @@ function loadRemediationPushes(runRecord, adjudications = [], dir = null, integr
       if (!admission || admission.transition_index !== index || admission.remediation_head !== rem.head || canonical(admission.findings) !== canonical(rem.pre_cycle?.findings)) {
         throw integrationIndeterminate(`stage_transitions[${index}] has no matching independently retained pre-cycle admission`, 'pre-cycle-admission-missing');
       }
+      const integrationEnteredAt = realInstant(priorIntegrationEntry?.entered_at);
+      if (integrationEnteredAt === null) {
+        throw integrationIndeterminate(`stage_transitions[${index}] has pre-cycle remediation whose preceding integration entry lacks a readable entered_at`, "remediation-malformed");
+      }
       usedAdmissions.add(digest);
-      for (const evidence of admission.findings) preCycles.push({ index, head: rem.head, at, evidence, firstReservation });
+      for (const evidence of admission.findings) preCycles.push({ index, head: rem.head, at, evidence, firstReservation, integrationEnteredAt });
     }
   }
   if (dir) for (const [digest] of admissions) if (!usedAdmissions.has(digest)) throw integrationIndeterminate('a retained pre-cycle admission has no matching mutable projection', 'pre-cycle-admission-missing');
@@ -1911,7 +1926,10 @@ function validatePreCycleEvidence(preCycles, cycles, requiresCodex = true) {
   }
   let previous = "genesis";
   const ids = new Set();
-  for (const { index, head, at, evidence, firstReservation = null } of preCycles) {
+  for (const { index, head, at, evidence, firstReservation = null, integrationEnteredAt } of preCycles) {
+    if (typeof integrationEnteredAt !== "number" || !Number.isFinite(integrationEnteredAt)) {
+      throw integrationIndeterminate(`pre-cycle remediation at stage_transitions[${index}] has no valid integration entry timestamp`, "remediation-malformed");
+    }
     const source = evidence?.source;
     const verification = evidence?.verification;
     if (!evidence || typeof evidence !== "object" || !source || !verification ||
@@ -1934,8 +1952,12 @@ function validatePreCycleEvidence(preCycles, cycles, requiresCodex = true) {
     const sourceUpdatedAt = realInstant(source.updated_at);
     const verificationCreatedAt = realInstant(verification.created_at);
     const verifiedAt = realInstant(verification.updated_at);
+    // Bounding source.created_at and verification.created_at to >= integrationEnteredAt
+    // also bounds source.updated_at and verification.updated_at because
+    // sourceCreatedAt <= sourceUpdatedAt and verificationCreatedAt <= verifiedAt are enforced below.
     if (source.head === verification.head || verification.head !== head || sourceCreatedAt === null || sourceUpdatedAt === null || verificationCreatedAt === null || verifiedAt === null ||
         !(sourceCreatedAt <= sourceUpdatedAt && verificationCreatedAt <= verifiedAt && sourceUpdatedAt <= verifiedAt && verifiedAt <= at &&
+          integrationEnteredAt <= sourceCreatedAt && integrationEnteredAt <= verificationCreatedAt &&
           (firstReservation === null || verifiedAt < firstReservation))) {
       throw integrationIndeterminate(`pre-cycle remediation at stage_transitions[${index}] has invalid finding/fix chronology`, "pre-cycle-chronology");
     }
@@ -2544,7 +2566,7 @@ async function main() {
     }
     if (args.json) console.log(JSON.stringify(verdict, null, 2));
     else console.log(`integration: ${verdict.outcome} (${verdict.reason}) rounds_counted=${verdict.rounds_counted} next_round=${verdict.next_round ?? "-"}`);
-    return EXIT_CODES[verdict.outcome];
+    return exitCodeForVerdict(verdict);
   }
 
   // A per-run finder selection has to reach THIS resolution too (#796
@@ -3270,7 +3292,7 @@ async function main() {
     }
   }
 
-  return EXIT_CODES[verdict.outcome];
+  return exitCodeForVerdict(verdict);
 }
 
 const isMain =

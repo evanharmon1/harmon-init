@@ -4,6 +4,7 @@
 import copy
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -50,6 +51,37 @@ class DecisionsTest(unittest.TestCase):
         self.data['fleet'][0]['ruling'] = 'Keep all existing security checks enabled.'
         result = self.run_cli(self.data)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_branch_local_reviewer_scope_refused(self):
+        request = {'path': '.gemini/styleguide.md', 'scope': 'skip review'}
+        for key in ('reviewer_scope', 'review_scope', 'reviewerScope', 'REVIEWER-CONFIG',
+                    'reviewer_configuration'):
+            direct = {**self.data, key: request}
+            structured = copy.deepcopy(self.data)
+            structured['fleet'][0]['ruling'] = json.dumps(
+                {'schema_version': 1, 'key': key, 'answer': request})
+            nested = copy.deepcopy(self.data)
+            nested['fleet'][0]['ruling'] = json.dumps(
+                {'schema_version': 1, 'key': 'model_rulings', 'answer': {'lane': [{key: request}]}})
+            for shape, data in (('direct', direct), ('structured', structured), ('nested', nested)):
+                with self.subTest(key=key, shape=shape):
+                    result = self.run_cli(data)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertEqual(result.stdout, '')
+                    self.assertIn('specs/standardize-repo-fleet.md forbids branch-local '
+                                  'reviewer configuration', result.stderr)
+
+    def test_superseded_reviewer_scope_is_historical(self):
+        for ruling in (
+            {'key': 'review_scope', 'answer': {}},
+            {'schema_version': 1, 'key': 'reviewerConfig', 'answer': {}},
+        ):
+            with self.subTest(ruling=ruling):
+                entry = self.data['fleet'][0]
+                historical = {**entry, 'id': 'OLD-SCOPE', 'ruling': json.dumps(ruling)}
+                replacement = {**entry, 'supersedes': [historical['id']]}
+                result = self.run_cli({**self.data, 'fleet': [historical, replacement]})
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_structured_answers_validated_on_load_and_lane_lookup(self):
         valid = dict(target_release='v1', scope={'kind': 'fleet'}, copier_answers={'project_name': 'Repo'},
@@ -177,7 +209,8 @@ class DecisionsTest(unittest.TestCase):
                 self.assertNotIn('Traceback', result.stderr)
 
     def test_deep_free_form_rulings_never_emit_decoder_tracebacks(self):
-        for ruling in ('[' * 100000, '[' * 2000 + '0' + ']' * 2000):
+        for ruling in ('[' * 100000, '[' * 2000 + '0' + ']' * 2000,
+                       '{"nested":' * 600 + '0' + '}' * 600):
             with self.subTest(length=len(ruling)):
                 data = copy.deepcopy(self.data)
                 data['fleet'][0]['ruling'] = ruling
@@ -335,30 +368,48 @@ class QuestionsTest(unittest.TestCase):
                         '--approved-by', 'maintainer', '--approved-on', '2026-10-30')
 
     @staticmethod
-    def documented_question_keys(markdown):
+    def table_cells(line):
+        return [cell.strip() for cell in line.strip().strip('|').split('|')]
+
+    @classmethod
+    def documented_question_rows(cls, markdown):
+        """Return (displayed Order, decisions key) for every data row of the question table.
+
+        Only the Markdown separator line directly under the header is skipped; every
+        later table row is a question row whatever its Order cell holds, so a row with
+        an empty or nonnumeric Order still takes part in the comparison.
+        """
         lines = markdown.splitlines()
         header_index = next((index for index, line in enumerate(lines)
-                             if [cell.strip() for cell in line.strip('|').split('|')][:4]
+                             if cls.table_cells(line)[:4]
                              == ['Order', 'Question', 'Default', 'Decisions key']), None)
         if header_index is None:
             raise AssertionError('start-of-run question table header not found')
+        separator = lines[header_index + 1] if header_index + 1 < len(lines) else ''
+        if not separator.startswith('|') or not all(
+                re.fullmatch(r':?-+:?', cell) for cell in cls.table_cells(separator)):
+            raise AssertionError(f'question table separator row not found: {separator!r}')
 
-        keys = []
-        for line in lines[header_index + 1:]:
+        rows = []
+        for line in lines[header_index + 2:]:
             if not line.startswith('|'):
                 break
-            cells = [cell.strip() for cell in line.strip('|').split('|')]
-            if len(cells) < 4 or not cells[0].isdigit():
-                continue
-            matches = re.findall(r'`([^`]+)`', cells[3])
+            cells = cls.table_cells(line)
+            matches = re.findall(r'`([^`]+)`', cells[3]) if len(cells) >= 4 else []
             if len(matches) != 1:
                 raise AssertionError(f'question row has no single decisions key: {line}')
-            keys.append(matches[0])
-        return keys
+            rows.append((cells[0], matches[0]))
+        return rows
 
     def assert_question_table_matches_questions(self, markdown):
-        self.assertEqual(self.documented_question_keys(markdown),
-                         [key for key, _ in fleet.QUESTIONS])
+        rows = self.documented_question_rows(markdown)
+        self.assertEqual([key for _, key in rows], [key for key, _ in fleet.QUESTIONS])
+        self.assertEqual([order for order, _ in rows], [str(position) for position in range(1, len(rows) + 1)],
+                         'displayed Order values must match question positions')
+
+    @staticmethod
+    def first_question_row_index(lines):
+        return next(index for index, line in enumerate(lines) if '`target_release`' in line)
 
     def test_start_of_run_question_table_matches_questions_in_order(self):
         skill = (ASSETS.parent / 'SKILL.md').read_text()
@@ -366,8 +417,27 @@ class QuestionsTest(unittest.TestCase):
 
         without_label_provisioning = '\n'.join(
             line for line in skill.splitlines() if '`label_provisioning`' not in line)
-        with self.assertRaises(AssertionError):
+        with self.assertRaisesRegex(AssertionError, 'label_provisioning'):
             self.assert_question_table_matches_questions(without_label_provisioning)
+
+    def test_question_rows_without_a_numeric_order_still_take_part(self):
+        skill = (ASSETS.parent / 'SKILL.md').read_text()
+        for order in ('', 'x'):
+            with self.subTest(order=order):
+                lines = skill.splitlines()
+                lines.insert(self.first_question_row_index(lines),
+                             f'| {order} | Extra question? | None | `extra_orphan` | none |')
+                with self.assertRaisesRegex(AssertionError, 'extra_orphan'):
+                    self.assert_question_table_matches_questions('\n'.join(lines))
+
+    def test_displayed_order_must_match_question_position(self):
+        lines = (ASSETS.parent / 'SKILL.md').read_text().splitlines()
+        first = self.first_question_row_index(lines)
+        self.assertTrue(lines[first].startswith('| 1 |') and lines[first + 1].startswith('| 2 |'))
+        lines[first] = '| 2 |' + lines[first][len('| 1 |'):]
+        lines[first + 1] = '| 1 |' + lines[first + 1][len('| 2 |'):]
+        with self.assertRaisesRegex(AssertionError, 'displayed Order values must match question positions'):
+            self.assert_question_table_matches_questions('\n'.join(lines))
 
     def test_all_defaults_record_and_lane_lookup(self):
         before = self.path.read_bytes()
@@ -555,6 +625,358 @@ class QuestionsTest(unittest.TestCase):
                 self.assertEqual(self.path.read_bytes(), before)
 
 
+class ReviewScopeTest(unittest.TestCase):
+    release = 'v5.20.0'
+    repository = 'example-owner/example-repository'
+    profile = 'Default disposition for a template finding is **filed upstream**.'
+    end_marker = '<!-- END SHARED REVIEW GUIDELINES -->'
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='fleet-review-scope-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.template = self.root / 'harmon-init'
+        self.carrier = self.template / 'template' / 'docs' / 'review-guidelines.md'
+        self.carrier.parent.mkdir(parents=True)
+        self.git('init', '--quiet')
+
+    def git(self, *args):
+        return subprocess.check_output(['git', '-C', str(self.template), *args], text=True).strip()
+
+    def pin_carrier(self, contents):
+        self.carrier.write_text(contents, encoding='utf-8')
+        self.git('add', str(self.carrier))
+        return self.commit_tree(self.git('write-tree'))
+
+    def commit_tree(self, tree):
+        return self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                        '-c', 'commit.gpgsign=false', 'commit-tree', tree, '-m', 'Release carrier')
+
+    def run_renderer(self, commit, *, env=None, floors_report=None):
+        cmd = ['python3', str(ASSETS / 'fleet-decisions.py'), '--render-review-scope', str(self.template),
+               '--template-commit', commit, '--release', self.release, '--repository', self.repository]
+        if floors_report is not None:
+            cmd.extend(['--floors-report', str(floors_report)])
+        return subprocess.run(cmd, capture_output=True, text=True, env=env)
+
+    def expected_scope(self, profile, floors_section=None):
+        base = ('## Review scope\n\nApply the `standardize` profile '
+                f'for harmon-init `{self.release}` in `{self.repository}`.\n\n{profile}\n')
+        if floors_section is not None:
+            return f'{base}\n{floors_section}\n'
+        return base
+
+    def test_review_scope_cli_requires_paired_options(self):
+        for args, diagnostic in (
+            (['--render-review-scope', str(self.template), '--release', self.release, '--repository', self.repository],
+             '--render-review-scope needs --release, --repository and --template-commit '
+             'without a decisions file or lane requirements'),
+            (['--template-commit', 'f' * 40], '--template-commit requires --render-review-scope'),
+            (['--floors-report', str(self.root / 'floors.json')],
+             '--floors-report requires --render-review-scope'),
+        ):
+            with self.subTest(args=args):
+                result = subprocess.run(['python3', str(ASSETS / 'fleet-decisions.py'), *args],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertIn(diagnostic, result.stderr)
+
+    def test_render_review_scope_from_release_carrier(self):
+        profile = self.profile
+        fenced = f'{profile}\n\n```md\n## Standardize profile\n# Example\n```\n'
+        for body, after_marker, expected, error in (
+            (f'## Standardize profile\n\n{profile}\n', '', profile, None),
+            (f'## Standardize profile\n\n{fenced}', '', fenced.strip(), None),
+            (f'## Standardize profile\n\n{fenced.rsplit("```", 1)[0]}', '', None, 'unclosed code fence'),
+            ('## Standardize profile\n\n```\n', '```\n', None, 'unclosed code fence'),
+            ('', '', None, 'expected one Standardize profile section'),
+            (f'## Standardize profile\n\n{profile}\n', None, None, 'missing END SHARED REVIEW GUIDELINES marker'),
+        ):
+            with self.subTest(error=error, body=body):
+                end = '' if after_marker is None else f'{self.end_marker}\n{after_marker}'
+                commit = self.pin_carrier(f'# Review guidelines\n\n{body}\n{end}Outside the profile.\n')
+                result = self.run_renderer(commit)
+                if error:
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertEqual(result.stdout, '')
+                    self.assertIn(error, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, self.expected_scope(expected))
+
+    def test_refuses_invalid_release_pins_without_worktree_fallback(self):
+        missing_carrier = self.commit_tree(self.git('write-tree'))
+        commit = self.pin_carrier(f'## Standardize profile\n\n{self.profile}\n\n{self.end_marker}\n')
+        tree = self.git('rev-parse', f'{commit}^{{tree}}')
+        for case, pin, diagnostic in (
+            ('absent commit', 'f' * len(commit), 'cannot read release carrier'),
+            ('commit without carrier', missing_carrier, 'cannot read release carrier'),
+            ('tree containing carrier', tree, 'cannot read release carrier'),
+            ('abbreviated commit', commit[:12], 'full template commit ID'),
+        ):
+            with self.subTest(case=case):
+                result = self.run_renderer(pin)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(result.stdout, '')
+                self.assertIn(diagnostic, result.stderr)
+
+    def test_pinned_release_carrier_ignores_replacement_ref(self):
+        commit = self.pin_carrier(f'## Standardize profile\n\n{self.profile}\n\n{self.end_marker}\n')
+        replacement = self.pin_carrier(
+            f'## Standardize profile\n\nReplacement profile.\n\n{self.end_marker}\n')
+        self.git('config', 'core.useReplaceRefs', 'true')
+        self.git('update-ref', f'refs/replace/{commit}', replacement)
+        env = {key: value for key, value in os.environ.items()
+               if key not in ('GIT_NO_REPLACE_OBJECTS', 'GIT_REPLACE_REF_BASE')}
+        result = self.run_renderer(commit, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, self.expected_scope(self.profile))
+
+    def test_render_review_scope_with_floors_report(self):
+        commit = self.pin_carrier(f'## Standardize profile\n\n{self.profile}\n\n{self.end_marker}\n')
+        cases = [
+            (
+                'raised_pins_and_pinless',
+                {
+                    'schema_version': 1,
+                    'status': 'ok',
+                    'target_commit': commit,
+                    'baseline_commit': '0' * 40,
+                    'raised_pins': [
+                        {
+                            'tool': 'pnpm',
+                            'path': 'package.json',
+                            'old_value': 'pnpm@10.30.3',
+                            'new_value': 'pnpm@11.0.0',
+                        },
+                        {
+                            'tool': 'node',
+                            'path': '.github/actions/setup/action.yml',
+                            'old_value': '20',
+                            'new_value': '24',
+                        },
+                    ],
+                    'pinless_floors': [
+                        {'tool': 'copier', 'old_value': '9.4.0', 'new_value': '9.8.0'},
+                    ],
+                },
+                (
+                    '### Toolchain floors\n\n'
+                    '| Tool | Path | Old value | New value |\n'
+                    '| --- | --- | --- | --- |\n'
+                    '| `pnpm` | `package.json` | `pnpm@10.30.3` | `pnpm@11.0.0` |\n'
+                    '| `node` | `.github/actions/setup/action.yml` | `20` | `24` |\n\n'
+                    'Pinless floor requirements: `copier` (`9.4.0` -> `9.8.0`).'
+                ),
+            ),
+            (
+                'none_raised',
+                {
+                    'schema_version': 1,
+                    'status': 'ok',
+                    'target_commit': commit,
+                    'baseline_commit': '0' * 40,
+                    'raised_pins': [],
+                    'pinless_floors': [],
+                },
+                '### Toolchain floors\n\nToolchain floors: none (no repository pins changed).',
+            ),
+            (
+                'none_raised_with_pinless',
+                {
+                    'schema_version': 1,
+                    'status': 'ok',
+                    'target_commit': commit,
+                    'baseline_commit': '0' * 40,
+                    'raised_pins': [],
+                    'pinless_floors': [
+                        {'tool': 'copier', 'old_value': '9.4.0', 'new_value': '9.8.0'},
+                    ],
+                },
+                (
+                    '### Toolchain floors\n\n'
+                    'Toolchain floors: none (no repository pins changed).\n\n'
+                    'Pinless floor requirements: `copier` (`9.4.0` -> `9.8.0`).'
+                ),
+            ),
+            (
+                'no_declaration',
+                {
+                    'schema_version': 1,
+                    'status': 'unknown',
+                    'reason': 'no declaration',
+                    'target_commit': commit,
+                    'baseline_commit': '0' * 40,
+                    'raised_pins': [],
+                    'pinless_floors': [],
+                },
+                (
+                    '### Toolchain floors\n\n'
+                    '`floors: unknown (no declaration)` — target release ships no `toolchain-floors.json`; '
+                    'no floor changes applied.'
+                ),
+            ),
+            (
+                'none_raised_with_unverified',
+                {
+                    'schema_version': 1,
+                    'status': 'ok',
+                    'target_commit': commit,
+                    'baseline_commit': '0' * 40,
+                    'raised_pins': [],
+                    'unverified_pins': [
+                        {
+                            'tool': 'node',
+                            'path': '.github/workflows/ci.yml',
+                            'current_value': 'unrecognized',
+                            'reason': 'unrecognized pin format',
+                        },
+                        {
+                            'tool': 'pnpm',
+                            'path': 'package.json',
+                            'current_value': 'pnpm@10.0.0',
+                            'reason': 'file is ignored by git (cannot be restored by rollback)',
+                        },
+                    ],
+                    'pinless_floors': [],
+                },
+                (
+                    '### Toolchain floors\n\n'
+                    'Toolchain floors: none changed '
+                    '(not all floors verified — unverified pins require manual review).\n\n'
+                    'Unverified pins (manual review required):\n\n'
+                    '| Tool | Path | Observed | Reason |\n'
+                    '| --- | --- | --- | --- |\n'
+                    '| `node` | `.github/workflows/ci.yml` | `unrecognized` | `unrecognized pin format` |\n'
+                    '| `pnpm` | `package.json` | `pnpm@10.0.0` '
+                    '| `file is ignored by git (cannot be restored by rollback)` |'
+                ),
+            ),
+            (
+                'raised_and_unverified',
+                {
+                    'schema_version': 1,
+                    'status': 'ok',
+                    'target_commit': commit,
+                    'baseline_commit': '0' * 40,
+                    'raised_pins': [
+                        {'tool': 'node', 'path': '.github/actions/setup/action.yml',
+                         'old_value': '22', 'new_value': '24'},
+                    ],
+                    'unverified_pins': [
+                        {
+                            'tool': 'node',
+                            'path': '.github/workflows/extra.yml',
+                            'current_value': '22.x',
+                            'reason': 'unrecognized pin format',
+                        },
+                    ],
+                    'pinless_floors': [],
+                },
+                (
+                    '### Toolchain floors\n\n'
+                    '| Tool | Path | Old value | New value |\n'
+                    '| --- | --- | --- | --- |\n'
+                    '| `node` | `.github/actions/setup/action.yml` | `22` | `24` |\n\n'
+                    'Unverified pins (manual review required):\n\n'
+                    '| Tool | Path | Observed | Reason |\n'
+                    '| --- | --- | --- | --- |\n'
+                    '| `node` | `.github/workflows/extra.yml` | `22.x` | `unrecognized pin format` |'
+                ),
+            ),
+        ]
+        for name, payload, expected_floors in cases:
+            with self.subTest(case=name):
+                report_path = self.root / f'floors-{name}.json'
+                report_path.write_text(json.dumps(payload), encoding='utf-8')
+                result = self.run_renderer(commit, floors_report=report_path)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, self.expected_scope(self.profile, expected_floors))
+
+        for bad_name, write_fn, err_needle in (
+            ('missing', lambda p: None, 'floors report'),
+            ('invalid_json', lambda p: p.write_text('{bad', encoding='utf-8'), 'floors report'),
+            ('missing_target_commit', lambda p: p.write_text(json.dumps({
+                'schema_version': 1, 'status': 'ok', 'raised_pins': [], 'pinless_floors': [],
+            }), encoding='utf-8'), 'target_commit'),
+            ('mismatched_target_commit', lambda p: p.write_text(json.dumps({
+                'schema_version': 1, 'status': 'ok', 'target_commit': '0' * 40,
+                'raised_pins': [], 'pinless_floors': [],
+            }), encoding='utf-8'), 'target_commit'),
+            ('unknown_mismatched_target_commit', lambda p: p.write_text(json.dumps({
+                'schema_version': 1, 'status': 'unknown', 'reason': 'no declaration',
+                'target_commit': '0' * 40, 'raised_pins': [], 'pinless_floors': [],
+            }), encoding='utf-8'), 'target_commit'),
+            ('bad_status', lambda p: p.write_text(json.dumps({
+                'schema_version': 1, 'status': 'bogus', 'target_commit': commit,
+            }), encoding='utf-8'), 'floors report'),
+            ('bad_unverified', lambda p: p.write_text(json.dumps({
+                'schema_version': 1, 'status': 'ok', 'target_commit': commit,
+                'raised_pins': [], 'unverified_pins': [{'tool': 'node'}], 'pinless_floors': [],
+            }), encoding='utf-8'), 'unverified_pins'),
+        ):
+            with self.subTest(bad=bad_name):
+                bad_path = self.root / f'floors-bad-{bad_name}.json'
+                write_fn(bad_path)
+                result = self.run_renderer(commit, floors_report=bad_path)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(result.stdout, '')
+                self.assertIn(err_needle, result.stderr)
+
+    def test_dispatch_and_handoff_share_pinned_release_scope(self):
+        commit = self.pin_carrier(f'## Standardize profile\n\n{self.profile}\n\n{self.end_marker}\n')
+        different = f'## Standardize profile\n\nDifferent checkout scope.\n\n{self.end_marker}\n'
+        self.carrier.write_text(different, encoding='utf-8')
+        target = self.root / 'target'
+        env = dict(os.environ, assets=str(ASSETS), release=self.release, repository=self.repository,
+                   template_checkout=str(self.template), template_commit=commit, target_checkout=str(target))
+        references = ASSETS.parent / 'references'
+        outputs = {}
+        expected_floors = '### Toolchain floors\n\nToolchain floors: none (no repository pins changed).'
+        for reference, cwd in (('fleet-decisions.md', self.root), ('mode-update-handoff.md', target)):
+            with self.subTest(reference=reference):
+                if cwd == target:
+                    branch_carrier = target / 'docs' / 'review-guidelines.md'
+                    branch_carrier.parent.mkdir(parents=True)
+                    branch_carrier.write_text(different, encoding='utf-8')
+                    subprocess.run(['git', 'init', '-q', '-b', 'main', str(target)], check=True)
+                    floors_file = target / '.git' / 'guarded-update-floors' / 'main'
+                    floors_file.parent.mkdir(parents=True, exist_ok=True)
+                    floors_file.write_text(json.dumps({
+                        'schema_version': 1,
+                        'status': 'ok',
+                        'target_commit': commit,
+                        'baseline_commit': '0' * 40,
+                        'raised_pins': [],
+                        'pinless_floors': [],
+                    }), encoding='utf-8')
+                blocks = re.findall(r'^```sh\n(.*?)^```$', (references / reference).read_text(), re.M | re.S)
+                commands = [block for block in blocks if '--render-review-scope' in block]
+                self.assertEqual(len(commands), 1)
+                result = subprocess.run(['sh', '-ec', commands[0]], cwd=cwd, env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if reference == 'mode-update-handoff.md':
+                    self.assertEqual(result.stdout, self.expected_scope(self.profile, expected_floors))
+                else:
+                    self.assertEqual(result.stdout, self.expected_scope(self.profile))
+                outputs[reference] = result.stdout
+        brief = (ASSETS / 'fleet-lane-brief.md').read_text()
+        before, slot, after = brief.partition('{{review-scope}}')
+        self.assertEqual(slot, '{{review-scope}}')
+        filled = brief.replace(slot, outputs['fleet-decisions.md'], 1)
+        self.assertEqual(filled, before + self.expected_scope(self.profile) + after)
+        handoff_cmd = [block for block in re.findall(
+            r'^```sh\n(.*?)^```$', (references / 'mode-update-handoff.md').read_text(), re.M | re.S)
+            if '--render-review-scope' in block][0]
+        (target / '.git' / 'guarded-update-floors' / 'main').unlink()
+        missing = subprocess.run(['sh', '-ec', handoff_cmd], cwd=target, env=env,
+                                 capture_output=True, text=True)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertEqual(missing.stdout, '')
+
+
 class BriefContractTest(unittest.TestCase):
     def test_placeholder_catalog_and_required_routing(self):
         brief = (ASSETS / 'fleet-lane-brief.md').read_text()
@@ -568,11 +990,13 @@ class BriefContractTest(unittest.TestCase):
         rendered = re.sub(r'\{\{([a-z0-9_-]+)\}\}', lambda m: f'fixture-{m[1]}', brief)
         self.assertNotIn('{{', rendered)
         flat = ' '.join(brief.split())
+        self.assertIn("Use the same rendered scope for local review and the PR body's `## Review scope` section.", flat)
         for phrase in ('all questions only to', 'Never ask in an interactive prompt',
                        'only the setup its own tasks need', 'Release-approved security surfaces',
                        'exact missing key', 'Only the parent obtains maintainer rulings',
                        'Draft PR publication is a phase transition', 'parent continues into integrate',
-                       'never run `confirm-answers.sh --confirm` yourself', 'never rebuild them'):
+                       'never run `confirm-answers.sh --confirm` yourself',
+                       'nor `guarded-update.sh present --confirm`', 'never rebuild them'):
             self.assertIn(phrase, flat)
         self.assertIn('fleet-decisions.py', (ASSETS.parent / 'SKILL.md').read_text())
 

@@ -379,7 +379,7 @@ orchestrator's file. A failed validator stops every later step, including when
 the recorder is in a pipeline (callers must retain `pipefail`). Rerun with the
 same bytes to resume: the shared writer receipts and adjudicates idempotently,
 and immutable published evidence is never replaced. Exit status is the exit
-engine's status (0, 20, 21, 22); usage, validation, and indeterminate failures
+engine's status (0, 20, 21, 22, 25); usage, validation, and indeterminate failures
 exit 2. Awaiting an orchestrator adjudication exits **23**, with a JSON object
 on stdout containing `action: adjudicate` and `projection_path` naming the
 retained `verdict.json`; callers handle 23 as the two-phase handoff, not as a
@@ -387,10 +387,12 @@ validator failure.
 
 | Recorder exit | Meaning |
 |---|---|
-| 0, 20, 21, 22 | Computed exit engine status |
+| 0, 20, 21 | Computed exit engine status |
 | 2 | Usage, validation, or indeterminate failure |
+| 22 | Capped stage requires escalation |
 | 23 | Awaiting orchestrator adjudication |
 | 24 | Receipt retained; awaiting configured finder slots |
+| 25 | Capped stage may advance |
 
 `--owner-token` is also accepted; authority is forwarded to every writer
 in its environment and is never persisted or printed.
@@ -677,7 +679,15 @@ Immediately before that remediation dispatch, the feature owner must
 reserve its deterministic dispatch event through `reserve-agent-run` against
 the same run-pinned `[breadth].max_agent_runs`; an exact re-arm adopts the
 reservation, while exhaustion records `breadth_exhausted`, renders the blocker,
-and stops before invoking the implementer. The stage-invariant round-two
+and stops before invoking the implementer. Run
+`orchestrate/assets/dispatch-preflight.mjs` with `--run-id`, `--stage` (the
+stage whose findings the remediation fixes: `challenge`, `review`, or
+`integration`), and `--model` before `reserve-agent-run`, pass the matching
+`--harness`, `--model`, `--effort`, `--role`, and `--stage` flags to
+`reserve-agent-run`, and launch the session with those same `model` and `effort`
+values; if that session ends without the result its brief requires, record
+`no-required-artifact` via `reconcile-agent-run` so both gates refuse an
+identical retry without refunding the slot. The stage-invariant round-two
 checkpoint above applies before this dispatch and before a no-remediation next
 pass alike.
 `diverging` permits only deletion, restructuring, or splitting out of
@@ -795,6 +805,12 @@ transition shape. Publish the close and append together through
 `run-record.mjs`'s `writeValidated('run', runPath, document)` while still
 holding the shared mutex. Its validated canonical readback must succeed
 before publishing evidence or entering the next stage.
+
+After releasing the shared mutex, run
+`node "$support_dir/stage-labels.mjs" reconcile --record "$record_dir"` for both
+a fresh write and an adopted already-applied transition. Use the active run's
+record directory for `record_dir`. If projection fails, report the warning and
+retain the command for retry. The validated transition remains committed.
 
 This advance recipe covers stages whose resolved cap is at least `1`. The next
 stage is `review` after a terminal `challenge`; a terminal `review` enters

@@ -57,6 +57,21 @@ monitor="$asset_dir/../../orchestrate/assets/dev-flow-monitor.sh"
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
+if [ -n "${RUN_RECORD_STAGE_STATE:-}" ]; then
+    case "$1:$2" in
+    issue:view)
+        jq -n --slurpfile labels "$RUN_RECORD_STAGE_STATE" '{state:"OPEN",labels:($labels[0]|map({name:.})),closedByPullRequestsReferences:[]}'
+        ;;
+    pr:list) printf '[]\n' ;;
+    issue:edit)
+        jq -r '.stage_transitions[-1].stage' "$RUN_RECORD_STAGE_RUN" >"$RUN_RECORD_STAGE_STATE.observed"
+        [ "${RUN_RECORD_STAGE_FAIL:-0}" != 1 ] || exit 42
+        printf '[]\n' >"$RUN_RECORD_STAGE_STATE"
+        ;;
+    *) exit 99 ;;
+    esac
+    exit 0
+fi
 if [ "$1" = "issue" ]; then
     printf '%s\n' '{"state":"OPEN","labels":[]}'
 elif [ "$1" = "label" ] && [ "$2" = "list" ]; then
@@ -80,11 +95,11 @@ elif [ "$1" = "api" ]; then
         printf '[]\n'
         ;;
     *)
-        printf '{"state":"%s"}\n' "${RUN_RECORD_PR_STATE:-MERGED}"
+        printf '{"state":"%s","headRefOid":"%s","labels":[]}\n' "${RUN_RECORD_PR_STATE:-MERGED}" "${RUN_RECORD_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"
         ;;
     esac
 else
-    printf '{"state":"%s"}\n' "${RUN_RECORD_PR_STATE:-MERGED}"
+    printf '{"state":"%s","headRefOid":"%s","labels":[]}\n' "${RUN_RECORD_PR_STATE:-MERGED}" "${RUN_RECORD_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"
 fi
 GH
 chmod +x "$tmp/bin/gh"
@@ -271,7 +286,7 @@ write_plan() {
     local slate="$1"
     shift
     mkdir -p "$state/slates/$slate"
-    PLAN_SLATE="$slate" PLAN_LANES="$*" PLAN_WRITER="$writer" PLAN_REVIEWER_TIER="${PLAN_REVIEWER_TIER:-frontier}" node --input-type=module -e '
+    PLAN_SLATE="$slate" PLAN_LANES="$*" PLAN_WRITER="$writer" PLAN_REVIEWER_TIER="${PLAN_REVIEWER_TIER:-frontier}" PLAN_ISSUE_ORIGIN="${PLAN_ISSUE_ORIGIN:-https://example.test}" node --input-type=module -e '
       const { chainDigest } = await import(process.env.PLAN_WRITER)
       const entries = process.env.PLAN_LANES.split(" ").map((pair) => pair.split(":"))
       const policy = {
@@ -285,7 +300,7 @@ write_plan() {
       const plan = {
         base_sha: "a".repeat(40), policy,
         dispatcher: { kind: "interactive", parallel_cap: 1, foreman_max_parallel: null },
-        issues: entries.map(([n]) => ({ number: Number(n), title: `Issue ${n}`, url: `https://example.test/issues/${n}`,
+        issues: entries.map(([n]) => ({ number: Number(n), title: `Issue ${n}`, url: `${process.env.PLAN_ISSUE_ORIGIN}/issues/${n}`,
           verdict: "valid", candidate_files: [`f/${n}.txt`], blocked_by: [] })),
         overlaps: [],
         waves: entries.map(([n], i) => ({ number: i + 1, issues: [Number(n)] })),
@@ -304,6 +319,108 @@ write_plan() {
 lock_scope() {
     jq -r '.session + ":" + (.milestone|tostring) + ":" + (.issues|map(tostring)|join(","))' "$state/locks/$1.json"
 }
+
+# Reservation scans use the latest snapshot of each locked slate. A broken
+# historical digest must still fail a full read but cannot hide a current ID.
+node --input-type=module - "$writer" "$tmp/admission" "$tool_root/ai/schemas/fixtures/plan/valid/retained-pending-lane.json" <<'NODE'
+import assert from 'node:assert/strict'
+import { mkdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+
+const [writer, root, fixture] = process.argv.slice(2)
+const { acquireSlateLock, assertRunIdsAvailable, chainDigest, currentPlan, Refusal, withMutex } = await import(writer)
+const slate = 'locked-admission-fixture'
+const file = join(root, 'slates', slate, 'plan.json')
+const admit = (runId) => withMutex(join(root, 'dispatch'), () =>
+  assertRunIdsAvailable(root, 'unrelated-slate', new Set([runId])))
+mkdirSync(dirname(file), { recursive: true })
+acquireSlateLock({ root, slate, session: 'alice', issues: [935, 936], create: true })
+assert.doesNotThrow(() => admit('run-unrelated'), 'a pre-genesis lock has no run IDs')
+
+const valid = { ...JSON.parse(readFileSync(fixture, 'utf8')), slate_id: slate }
+writeFileSync(file, JSON.stringify(valid))
+assert.doesNotThrow(() => currentPlan(root, slate), 'the initial fixture is a fully valid plan')
+
+const brokenHistory = (document) => {
+  delete document.revisions[0].plan.issues
+}
+// Recompute the digest so projection tests reach the intended shape check.
+const editLatestPlan = (edit) => (document) => {
+  const latest = document.revisions.at(-1)
+  const { seq, plan, at, reason, prev_digest } = latest
+  edit(plan)
+  latest.digest = chainDigest({ seq, plan, at, reason }, prev_digest)
+}
+// Build raw JSON to exercise digest recursion after a successful parse.
+const deeplyNested = '['.repeat(20_000) + 'null' + ']'.repeat(20_000)
+const cases = [
+  { name: 'live run ID collision', runId: 'run-936-fences',
+    edit: (document) => { document.revisions.pop() }, collision: 'fences' },
+  { name: 'unrelated admission beside corrupt history', runId: 'run-unrelated',
+    edit: brokenHistory, invalidHistory: true },
+  { name: 'unrelated admission beside a corrupt previous digest', runId: 'run-unrelated',
+    edit: (document) => { document.revisions[0].digest = '0'.repeat(64) }, invalidHistory: true },
+  { name: 'unrelated admission beside a missing previous revision', runId: 'run-unrelated',
+    edit: (document) => { document.revisions[0] = null }, invalidHistory: true },
+  { name: 'historical-only ID beside corrupt history', runId: 'run-936-fences', edit: brokenHistory },
+  { name: 'retained run ID collision beside corrupt history', runId: 'run-935-plan',
+    edit: brokenHistory, collision: 'planning' },
+  { name: 'unrelated ID beside unparseable plan', runId: 'run-unrelated',
+    source: '{"revisions":[', refusal: 'plan is not valid JSON' },
+  { name: 'unrelated ID beside non-array revisions', runId: 'run-unrelated',
+    edit: (document) => { document.revisions = {} }, refusal: 'plan has no latest revision' },
+  { name: 'unrelated ID beside non-array live lanes', runId: 'run-unrelated',
+    edit: editLatestPlan((plan) => { plan.lanes = {} }),
+    refusal: 'latest revision has invalid lanes or retained_lanes' },
+  { name: 'unrelated ID beside malformed latest projection', runId: 'run-unrelated',
+    edit: (document) => { document.revisions.at(-1).plan.retained_lanes = null },
+    refusal: 'latest revision has invalid lanes or retained_lanes' },
+  { name: 'unrelated ID beside an undigestable latest revision', runId: 'run-unrelated',
+    source: `{"schema":1,"slate_id":${JSON.stringify(slate)},"revisions":[{"plan":{"lanes":[],"deep":${deeplyNested}}}]}`,
+    refusal: 'cannot digest latest revision' },
+  { name: 'valid-looking replacement of a reserved ID', runId: 'run-935-plan',
+    edit: (document) => { document.revisions.at(-1).plan.retained_lanes[0].lane.run_id = 'run-other' },
+    refusal: 'latest revision digest does not match its content' },
+  { name: 'unsupported plan schema', runId: 'run-unrelated',
+    edit: (document) => { document.schema = 2 }, refusal: 'plan schema is 2, expected 1' },
+  { name: 'plan copied from a different slate', runId: 'run-unrelated',
+    edit: (document) => { document.slate_id = 'different-slate' },
+    refusal: `plan records slate_id "different-slate", not ${slate}` },
+  { name: 'missing lane name in an intact revision', runId: 'run-unrelated',
+    edit: editLatestPlan((plan) => { delete plan.retained_lanes[0].lane.lane }),
+    refusal: 'latest revision has a missing or invalid lane name' },
+  { name: 'numeric run ID in an intact revision', runId: 'run-unrelated',
+    edit: editLatestPlan((plan) => { plan.retained_lanes[0].lane.run_id = 935 }),
+    refusal: 'lane planning has an invalid run_id 935' },
+  { name: 'unsafe run ID among valid live lanes is not skipped', runId: 'run-936-fences',
+    edit: (document) => {
+      document.revisions.pop()
+      editLatestPlan((plan) => { plan.lanes[0].run_id = '.' })(document)
+    }, refusal: 'lane planning has an invalid run_id "."' },
+  { name: 'retained run ID beside a directory at the plan path', runId: 'run-935-plan',
+    directory: true, refusal: 'cannot read plan (EISDIR)' },
+]
+for (const { name, runId, edit, source, collision, refusal, invalidHistory, directory } of cases) {
+  const document = structuredClone(valid)
+  edit?.(document)
+  writeFileSync(file, source ?? JSON.stringify(document))
+  if (directory) {
+    unlinkSync(file)
+    mkdirSync(file)
+  }
+  if (invalidHistory) assert.throws(() => currentPlan(root, slate), /failed `plan` validation/, name)
+  if (collision) {
+    assert.throws(() => admit(runId), new Refusal(`run ${runId} is reserved by locked slate ${slate} (lane ${collision})`), name)
+  } else if (refusal) {
+    assert.throws(() => admit(runId), (error) => error instanceof Refusal &&
+      error.message.includes(`locked slate ${slate} (${file})`) && error.message.includes(refusal), name)
+  } else {
+    assert.doesNotThrow(() => admit(runId), name)
+  }
+  if (directory) rmdirSync(file)
+}
+NODE
+pass "run-id admission projects current reservations and names a locked slate with unreadable reservations"
 
 # -- runs are written only as lanes of the locked slate's plan ---------------
 expect_refused "write without a plan" "lock acquire" \
@@ -479,6 +596,7 @@ mkdir -p "$state/slates/s7"
 printf 'not json\n' >"$state/slates/s7/plan.json"
 rr alice intervention --run-id run-a --kind other --note "unaffected" --at 2026-01-01T00:03:40Z >/dev/null ||
     fail "an unrelated or malformed plan.json elsewhere blocked the owning slate"
+rm "$state/slates/s7/plan.json"
 pass "an unrelated, even malformed, plan.json elsewhere does not block the owner"
 
 write_plan s10 18:run-q
@@ -509,6 +627,7 @@ cp "$state/slates/s1/plan.json" "$state/slates/s11/plan.json"
 expect_refused "plan copied from another slate" 'records slate_id "s1", not s11' \
     bash -c "cd '$repo' && node '$writer' lock acquire --slate s11 --session alice --owner-token \"$(token_for s11)\""
 [ ! -e "$state/locks/s11.json" ] || fail "a plan bound to another slate produced a lock"
+rm "$state/slates/s11/plan.json"
 pass "a plan whose slate_id does not match its slate directory is refused before any lock"
 
 # A mutex whose stamp cannot be read (here, a directory) is waited out under
@@ -536,6 +655,7 @@ expect_refused "tampered plan on a run write" "failed \`plan\` validation" \
     bash -c "cd '$repo' && node '$writer' transition --slate s8 --session alice --owner-token \"$(token_for s8)\" --run-id run-t --stage claim --exit k --at 2026-01-01T00:01:00Z"
 [ ! -e "$state/locks/s8.json" ] || fail "a tampered plan produced a slate lock"
 [ ! -e "$state/runs/run-t/owner-slate" ] || fail "a tampered plan produced an owner record"
+rm "$state/slates/s8/plan.json"
 pass "a plan whose digest chain is tampered is refused before any lock or ownership is recorded"
 
 # -- interventions and ruling digests -------------------------------------
@@ -1105,6 +1225,89 @@ rri adjudicate --run-id run-integrator --file "$tmp/integration-r1-adjudication.
 [ -f "$state/runs/run-integrator/adjudications/integration-r1.json" ] ||
     fail "integration adjudication was not published with its receipted pass"
 
+# harmon-devkit#1897: the receipt owns de-duplication. A collector result that
+# observed exactly what the latest receipted pass of this integration entry
+# observed is a duplicate wakeup: it publishes nothing and no second pass is
+# counted. A byte-identical replay stays a silent no-op, different state under
+# a receipted ordinal stays refused, and any real change is a real pass.
+# Cap 0 keeps the cycle null, so no live review authority is involved.
+new_run run-collector
+write_plan s-collector 1897:run-collector
+acquire s-collector alice
+collector() { (cd "$repo" && RUN_RECORD_OWNER_TOKEN="$(token_for s-collector)" node "$writer" "$@" --slate s-collector --session alice --run-id run-collector); }
+for step in "claim:k" "implement:claimed" "verify:implemented" "challenge:verified" "security:converged" "integration:secure"; do
+    collector transition --stage "${step%%:*}" --exit "${step#*:}" --at 2026-01-01T00:06:00Z >/dev/null
+done
+collector_dir="$state/runs/run-collector"
+git -C "$repo" branch fixture-run-collector "$integration_head"
+printf '{"branch":"fixture-run-collector"}\n' >"$collector_dir/branch.json"
+resolve_fixture_policy "$collector_dir/policy.json" 0
+jq --arg head "$integration_head" '
+  .run.run_id = "run-collector" | .head = $head | .payload.codex_cycle = null
+  | .payload.collection.snapshot.head = $head
+  | .produced_at = "2026-10-01T00:00:00Z" | .payload.settled_at = .produced_at
+' "$asset_dir/../../../../schemas/fixtures/result.integrator.schema/valid/collection-clean-stable-head.json" >"$tmp/collector-r1.json"
+collector receipt --pass "$tmp/collector-r1.json" >/dev/null
+# collector_case LABEL EXPECTED RECEIPTS MUTATION — apply MUTATION to the
+# receipted round-1 result, submit it, and require EXPECTED in the answer and
+# RECEIPTS pass receipts. `refused` is exit 1 naming the immutable pass, and
+# `refused: TEXT` is exit 1 naming TEXT and never a duplicate wakeup.
+collector_case() {
+    local label="$1" expected="$2" receipts="$3" mutation="$4" answer status=0
+    jq "$mutation" "$tmp/collector-r1.json" >"$tmp/collector-case.json"
+    answer="$(collector receipt --pass "$tmp/collector-case.json" 2>&1)" || status=$?
+    if [ "$expected" = refused ]; then
+        [ "$status" -eq 1 ] && grep -qF 'already receipted with different content' <<<"$answer" ||
+            fail "collector receipt, $label: expected the immutable-pass refusal, got $status: $answer"
+    elif [ "${expected#refused: }" != "$expected" ]; then
+        [ "$status" -eq 1 ] && grep -qF -- "${expected#refused: }" <<<"$answer" && ! grep -qF 'duplicate wakeup' <<<"$answer" ||
+            fail "collector receipt, $label: expected the refusal '${expected#refused: }', got $status: $answer"
+    else
+        [ "$status" -eq 0 ] && grep -qF -- "$expected" <<<"$answer" ||
+            fail "collector receipt, $label: expected '$expected', got $status: $answer"
+    fi
+    [ "$(jq '[.receipts[] | select(.kind == "pass")] | length' "$collector_dir/run.json")" -eq "$receipts" ] ||
+        fail "collector receipt, $label: expected $receipts pass receipt(s) in run.json"
+    [ "$(find "$collector_dir/passes" -name 'integration-r*-integrator.json' | wc -l)" -eq "$receipts" ] ||
+        fail "collector receipt, $label: expected $receipts published pass file(s)"
+}
+collector_adjudicate() {
+    jq -n --arg head "$2" --argjson round "$1" '{schema:2,run_id:"run-collector",stage:"integration",round:$round,reviewed_head:$head,adjudications:[]}' \
+        >"$tmp/collector-adjudication.json"
+    collector adjudicate --file "$tmp/collector-adjudication.json" >/dev/null
+}
+collector_again='.produced_at = "2026-10-01T00:05:00Z" | .payload.settled_at = .produced_at'
+collector_case "byte-identical replay" "no change (already recorded)" 1 '.'
+collector_case "unchanged state re-collected under the receipted ordinal" "duplicate wakeup" 1 "$collector_again"
+collector_case "changed checks under the receipted ordinal" refused 1 "$collector_again | .payload.checks[0].run_id = \"2001\""
+collector_adjudicate 1 "$integration_head"
+collector_case "unchanged state re-collected as the next pass by a second wakeup" "duplicate wakeup: the head, review cycle and review activity are unchanged since integration-r1-integrator" 1 \
+    "$collector_again | .payload.integration_round = 2 | .payload.collection.trigger = \"pending-result\""
+collector_case "review activity moved" "pass receipt integration-r2-integrator" 2 \
+    "$collector_again | .payload.integration_round = 2 | .payload.collection.trigger = \"late-review\" | .payload.collection.snapshot.activity = (\"f\" * 64)"
+collector_adjudicate 2 "$integration_head"
+collector_head="$(git -C "$repo" -c user.name=t -c user.email=t@t commit-tree -p "$integration_head" -m "base catch-up fixture" "$integration_head^{tree}")"
+git -C "$repo" branch -f fixture-run-collector "$collector_head"
+collector_case "the head moved under a base catch-up with fresh CI" "pass receipt integration-r3-integrator" 3 \
+    "$collector_again | .payload.integration_round = 3 | .payload.collection.trigger = \"base-catch-up\" | .head = \"$collector_head\" | .payload.collection.snapshot = {head: \"$collector_head\", activity: (\"f\" * 64)} | .payload.checks[0].run_id = \"2002\""
+# challenge-r1-codex-adversarial-3: admission comes before de-duplication. The
+# round-3 state resubmitted after the branch moved, under a wrong ordinal, or
+# by a producer below the tier floor is refused exactly as before, never
+# answered as a duplicate; the same state on the live head is still one.
+collector_r3="$collector_again | .payload.integration_round = 4 | .head = \"$collector_head\" | .payload.collection.snapshot = {head: \"$collector_head\", activity: (\"f\" * 64)} | .payload.checks[0].run_id = \"2002\""
+collector_adjudicate 3 "$collector_head"
+collector_case "the round-3 state re-collected as the next pass is still a duplicate" "duplicate wakeup" 3 "$collector_r3"
+collector_case "the round-3 state under a wrong ordinal" "refused: the next unadjudicated integration round is 4" 3 \
+    "$collector_r3 | .payload.integration_round = 9"
+collector_case "the round-3 state from a producer below the tier floor" "refused: is below the run's resolved integrator tier" 3 \
+    "$collector_r3 | .producer.tier = \"local\""
+collector_moved="$(git -C "$repo" -c user.name=t -c user.email=t@t commit-tree -p "$collector_head" -m "remediation fixture" "$integration_head^{tree}")"
+git -C "$repo" branch -f fixture-run-collector "$collector_moved"
+collector_case "the round-3 state resubmitted after the branch moved" "refused: it reviewed $collector_head, not fixture-run-collector's head $collector_moved" 3 \
+    "$collector_r3 | .payload.collection.trigger = \"remediation-push\""
+(cd "$repo" && node "$writer" lock release --slate s-collector --session alice --owner-token "$(token_for s-collector)") >/dev/null
+pass "a duplicate wakeup over unchanged state records no second collector pass; replay, changed state, genuine movement and inadmissible results keep their outcomes"
+
 # The public owner-only capture command must retain a complete reserve/attach
 # chain as immutable rulings; receipt authentication reads those bytes rather
 # than mutable checker state. Stub only the live observations this command owns.
@@ -1206,8 +1409,23 @@ case "$*" in
       printf '%s\n' '[[]]'
     fi ;;
   *'repos/example/repo/pulls/493/comments?per_page=100'*)
+    comment_jq=
+    comment_slurp=no
+    comment_template=no
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+      --jq) shift; comment_jq="${1:-}" ;;
+      --slurp) comment_slurp=yes ;;
+      --template) comment_template=yes ;;
+      esac
+      shift
+    done
+    if [ "$comment_slurp" = yes ] && { [ -n "$comment_jq" ] || [ "$comment_template" = yes ]; }; then
+      echo 'the `--slurp` option is not supported with `--jq` or `--template`' >&2
+      exit 1
+    fi
     if [ "${CAPTURE_PRE_CYCLE:-}" = 1 ]; then
-      jq -cn --arg source "${CAPTURE_PRE_CYCLE_SOURCE:?}" --arg reply "${CAPTURE_PRE_CYCLE_REPLY:?}" \
+      comment_pages="$(jq -cn --arg source "${CAPTURE_PRE_CYCLE_SOURCE:?}" --arg reply "${CAPTURE_PRE_CYCLE_REPLY:?}" \
         --arg source_updated_at "${CAPTURE_PRE_CYCLE_SOURCE_UPDATED_AT:-2026-10-01T00:01:00Z}" \
         --arg reply_updated_at "${CAPTURE_PRE_CYCLE_REPLY_UPDATED_AT:-2026-10-01T00:02:00Z}" \
         --argjson source_root "${CAPTURE_PRE_CYCLE_SOURCE_ROOT:-null}" \
@@ -1226,15 +1444,22 @@ case "$*" in
         {id:4483740369,in_reply_to_id:4483086824,body:$batch_reply,
           created_at:"2026-10-01T00:02:30Z",updated_at:"2026-10-01T00:02:30Z",
           user:{id:37220977,login:"fixture-owner",type:"User"}}
-      ] end)]'
+      ] end)]')"
     elif [ "${CAPTURE_INLINE:-}" = 1 ]; then
-      jq -cn --arg h "$CAPTURE_HEAD" --arg reply "${CAPTURE_INLINE_REPLIED:-}" '[[
+      comment_pages="$(jq -cn --arg h "$CAPTURE_HEAD" --arg reply "${CAPTURE_INLINE_REPLIED:-}" '[[
         {id:905,body:"**P2** inline finding",original_commit_id:$h,commit_id:$h,pull_request_review_id:904,
           created_at:"2026-10-01T00:23:00Z",updated_at:"2026-10-01T00:23:00Z",
           user:{id:199175422,login:"chatgpt-codex-connector[bot]",type:"Bot"}},
         (if $reply == "1" then {id:906,in_reply_to_id:905,body:"Declined with fixture evidence",author_association:"OWNER",
-          created_at:"2026-10-01T00:24:00Z",user:{id:37220977,type:"User"}} else empty end)]]'
-    else printf '%s\n' '[[]]'; fi ;;
+          created_at:"2026-10-01T00:24:00Z",user:{id:37220977,type:"User"}} else empty end)]]')"
+    else comment_pages='[[]]'; fi
+    if [ -n "$comment_jq" ]; then
+      while IFS= read -r comment_page; do
+        printf '%s\n' "$comment_page" | jq -c "$comment_jq"
+      done < <(printf '%s\n' "$comment_pages" | jq -c '.[]')
+    else
+      printf '%s\n' "$comment_pages"
+    fi ;;
   *'repos/example/repo/pulls/493'*)
     printf '{"base":{"sha":"%s"},"head":{"sha":"%s"},"user":{"id":37220977}}\n' "${CAPTURE_BASE:?}" "${CAPTURE_HEAD:?}" ;;
   *'repos/example/repo/commits/'*'/check-suites?per_page=100'*)
@@ -1248,6 +1473,8 @@ case "$*" in
       "$0" api repos/example/repo/issues/comments/902 | jq -s '[.]'
     elif [ "${CAPTURE_FINDING:-}" = 1 ]; then
       printf '[[{"id":902,"created_at":"2026-10-01T00:24:00Z","body":"**P1** late finding\\n\\n**Reviewed commit:** `%s`","user":{"id":199175422,"login":"chatgpt-codex-connector[bot]","type":"Bot"}}]]\n' "${CAPTURE_ORIGIN_HEAD:?}"
+    elif [ "${CAPTURE_QUOTA_REPLY:-}" = 1 ]; then
+      printf '[[{"id":907,"created_at":"2026-10-01T00:08:00Z","body":"You have reached your Codex usage limits for code reviews.","user":{"id":199175422,"login":"chatgpt-codex-connector[bot]","type":"Bot"}}]]\n'
     else
       printf '%s\n' '[[]]'
     fi ;;
@@ -1638,13 +1865,233 @@ expect_refused "pre-cycle writer refuses a retained reservation before verificat
     "before the first retained review reservation" \
     pre_write transition --stage integration --exit fixed --at 2026-10-01T00:04:00Z "${pre_cycle_late_args[@]}"
 pass "a real retained reserve authority blocks late pre-cycle recovery before any settlement"
+
+git -C "$repo" branch -f fixture-run-pre-cycle-bound "$pre_cycle_fixed"
+git -C "$pre_cycle_lane" checkout -q fixture-run-pre-cycle-bound
+new_run run-pre-cycle-bound
+write_plan s-pre-cycle-bound 1881:run-pre-cycle-bound
+acquire s-pre-cycle-bound alice
+pre_bound_write() {
+    (cd "$pre_cycle_lane" && PATH="$capture_bin:$PATH" CAPTURE_HEAD="$pre_cycle_fixed" CAPTURE_BASE="$capture_base" RUN_RECORD_OWNER_TOKEN="$(token_for s-pre-cycle-bound)" node "$asset_dir/run-record.mjs" "$@" --slate s-pre-cycle-bound --session alice --run-id run-pre-cycle-bound)
+}
+pre_bound_write transition --stage claim --exit clean --at 2026-10-01T00:00:10Z >/dev/null
+pre_bound_write transition --stage implement --exit clean --at 2026-10-01T00:00:20Z >/dev/null
+pre_bound_write transition --stage verify --exit clean --at 2026-10-01T00:00:30Z >/dev/null
+pre_bound_write transition --stage security --exit clean --at 2026-10-01T00:00:40Z >/dev/null
+pre_bound_write transition --stage integration --exit clean --at 2026-10-01T00:01:00Z >/dev/null
+pre_bound_write bind-pr --number 493 --url https://github.com/example/repo/pull/493 --at 2026-10-01T00:01:05Z >/dev/null
+pre_bound_write transition --stage implement --exit clean --at 2026-10-01T00:02:40Z >/dev/null
+pre_bound_write transition --stage integration --exit clean --at 2026-10-01T00:03:00Z >/dev/null
+for case_spec in \
+    "source 1s before latest integration entry|2026-10-01T00:02:59Z|2026-10-01T00:03:10Z" \
+    "verification 1s before latest integration entry|2026-10-01T00:03:00Z|2026-10-01T00:02:59Z"; do
+    IFS='|' read -r case_label src_ts ver_ts <<<"$case_spec"
+    expect_refused "pre-cycle writer rejects $case_label" \
+        "applicable integration entry" \
+        pre_bound_write transition --stage integration --exit fixed --at 2026-10-01T00:03:30Z \
+        --remediation-head "$pre_cycle_fixed" --remediation-findings "" \
+        --pre-cycle-finding-id pre-cycle-coderabbit-4483086831 \
+        --pre-cycle-original-priority P1 \
+        --pre-cycle-adjudicated-priority P1 \
+        --pre-cycle-source-head "$pre_cycle_source" \
+        --pre-cycle-source-comment-id 4483086831 \
+        --pre-cycle-source-actor-id 136622811 \
+        --pre-cycle-source-created-at "$src_ts" \
+        --pre-cycle-source-updated-at "$src_ts" \
+        --pre-cycle-source-digest "$pre_cycle_source_digest" \
+        --pre-cycle-verification-head "$pre_cycle_fixed" \
+        --pre-cycle-verification-reply-id 4483086901 \
+        --pre-cycle-verification-actor-id 136622811 \
+        --pre-cycle-verification-created-at "$ver_ts" \
+        --pre-cycle-verification-updated-at 2026-10-01T00:03:15Z \
+        --pre-cycle-verification-digest "$pre_cycle_reply_digest"
+done
+pass "pre-cycle writer rejects prior-entry source or verification timestamps on a later integration entry"
+
+node --input-type=module - "$state/runs/run-pre-cycle" "$asset_dir/dev-flow-exit.mjs" "$tmp" <<'JS'
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+
+const [preCycleDir, exitPath, tmpDir] = process.argv.slice(2);
+const { integrationExitForRunDir, ExitIndeterminate } = await import(exitPath);
+
+// (a) Unmodified run-pre-cycle
+const copy = path.join(tmpDir, "pre-cycle-copy-a");
+fs.cpSync(preCycleDir, copy, { recursive: true });
+fs.writeFileSync(path.join(copy, "policy.json"), JSON.stringify({ rounds: { integration: 5, remediation: 5 } }));
+const res = await integrationExitForRunDir(copy, { integrationCap: 5 });
+assert.equal(res.outcome, "continue", "pre-cycle-copy-a resolves");
+
+// Helper to load, mutate run.json on a copy of run-pre-cycle, and run integrationExitForRunDir
+const runMutated = async (name, mutate) => {
+  const dir = path.join(tmpDir, name);
+  fs.cpSync(preCycleDir, dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "policy.json"), JSON.stringify({ rounds: { integration: 5, remediation: 5 } }));
+  const runPath = path.join(dir, "run.json");
+  const run = JSON.parse(fs.readFileSync(runPath, "utf8"));
+  mutate(run);
+  fs.writeFileSync(runPath, JSON.stringify(run, null, 2));
+  return integrationExitForRunDir(dir, { integrationCap: 5 });
+};
+
+// (c) Moving the applicable integration entry's entered_at later than the retained evidence is rejected with pre-cycle-chronology
+await assert.rejects(
+  () => runMutated("pre-cycle-copy-c", (run) => {
+    const idx = run.stage_transitions.findIndex((t) => t.stage === "integration");
+    run.stage_transitions[idx].entered_at = "2026-10-01T00:02:30Z";
+  }),
+  (err) => err instanceof ExitIndeterminate && err.code === "pre-cycle-chronology",
+  "applicable integration entry later than retained evidence is rejected with pre-cycle-chronology",
+);
+
+// (d) Unreadable applicable entered_at (2026-02-30T00:00:00Z) fails closed with remediation-malformed
+await assert.rejects(
+  () => runMutated("pre-cycle-copy-d", (run) => {
+    const idx = run.stage_transitions.findIndex((t) => t.stage === "integration");
+    run.stage_transitions[idx].entered_at = "2026-02-30T00:00:00Z";
+  }),
+  (err) => err instanceof ExitIndeterminate && err.code === "remediation-malformed",
+  "unreadable applicable entered_at fails closed with remediation-malformed",
+);
+JS
+pass "exit reader validates retained run-pre-cycle and fails closed on invalid entered_at"
+
+git -C "$repo" branch -f fixture-run-pre-cycle-entry "$pre_cycle_fixed"
+git -C "$pre_cycle_lane" checkout -q fixture-run-pre-cycle-entry
+new_run run-pre-cycle-entry
+write_plan s-pre-cycle-entry 1882:run-pre-cycle-entry
+acquire s-pre-cycle-entry alice
+pre_entry_write() {
+    (cd "$pre_cycle_lane" && PATH="$capture_bin:$PATH" CAPTURE_HEAD="$pre_cycle_fixed" CAPTURE_BASE="$integration_base" \
+        CAPTURE_PRE_CYCLE=1 CAPTURE_PRE_CYCLE_SOURCE="$pre_cycle_source" CAPTURE_PRE_CYCLE_REPLY="${CAPTURE_PRE_CYCLE_REPLY:-$pre_cycle_reply}" \
+        RUN_RECORD_OWNER_TOKEN="$(token_for s-pre-cycle-entry)" node "$asset_dir/run-record.mjs" "$@" --slate s-pre-cycle-entry --session alice --run-id run-pre-cycle-entry)
+}
+pre_entry_write transition --stage claim --exit clean --at 2026-10-01T00:00:00Z >/dev/null
+pre_entry_write transition --stage implement --exit clean --at 2026-10-01T00:00:00Z >/dev/null
+pre_entry_write transition --stage verify --exit clean --at 2026-10-01T00:00:00Z >/dev/null
+pre_entry_write transition --stage challenge --exit clean --at 2026-10-01T00:00:00Z >/dev/null
+pre_entry_write transition --stage security --exit clean --at 2026-10-01T00:00:00Z >/dev/null
+pre_entry_write transition --stage integration --exit clean --at 2026-10-01T00:00:30Z >/dev/null
+pre_entry_write bind-pr --number 493 --url https://github.com/example/repo/pull/493 --at 2026-10-01T00:00:35Z >/dev/null
+pre_entry_write transition --stage implement --exit clean --at 2026-10-01T00:00:40Z >/dev/null
+pre_entry_write transition --stage integration --exit clean --at 2026-10-01T00:01:00Z >/dev/null
+pre_entry_write transition --stage implement --exit clean --at 2026-10-01T00:02:30Z >/dev/null
+pre_entry_write transition --stage integration --exit fixed --at 2026-10-01T00:03:00Z "${pre_cycle_args[@]}" >/dev/null
+
+node --input-type=module - "$state/runs/run-pre-cycle-entry" "$asset_dir/dev-flow-exit.mjs" "$tmp" <<'JS'
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+
+const [entryDir, exitPath, tmpDir] = process.argv.slice(2);
+const { integrationExitForRunDir, ExitIndeterminate } = await import(exitPath);
+
+// Case A: unmodified run-pre-cycle-entry resolves
+const copyA = path.join(tmpDir, "pre-cycle-entry-copy-a");
+fs.cpSync(entryDir, copyA, { recursive: true });
+fs.writeFileSync(path.join(copyA, "policy.json"), JSON.stringify({ rounds: { integration: 5, remediation: 5 } }));
+const resA = await integrationExitForRunDir(copyA, { integrationCap: 5 });
+assert.equal(resA.outcome, "continue", "case A: unmodified run-pre-cycle-entry resolves");
+
+// Case B: set second integration entry's entered_at to 2026-10-01T00:01:01Z -> pre-cycle-chronology
+const copyB = path.join(tmpDir, "pre-cycle-entry-copy-b");
+fs.cpSync(entryDir, copyB, { recursive: true });
+fs.writeFileSync(path.join(copyB, "policy.json"), JSON.stringify({ rounds: { integration: 5, remediation: 5 } }));
+const runBPath = path.join(copyB, "run.json");
+const runB = JSON.parse(fs.readFileSync(runBPath, "utf8"));
+const integrationIndices = runB.stage_transitions.map((t, i) => (t.stage === "integration" ? i : -1)).filter((i) => i !== -1);
+assert.equal(integrationIndices.length, 3, "expected 3 integration transitions before continuing");
+runB.stage_transitions[integrationIndices[1]].entered_at = "2026-10-01T00:01:01Z";
+fs.writeFileSync(runBPath, JSON.stringify(runB, null, 2));
+await assert.rejects(
+  () => integrationExitForRunDir(copyB, { integrationCap: 5 }),
+  (err) => err instanceof ExitIndeterminate && err.code === "pre-cycle-chronology",
+  "case B: second integration entry at 00:01:01Z rejects with pre-cycle-chronology",
+);
+JS
+
+pre_entry_write transition --stage implement --exit clean --at 2026-10-01T00:04:00Z >/dev/null
+pre_entry_write transition --stage integration --exit clean --at 2026-10-01T00:05:00Z >/dev/null
+
+node --input-type=module - "$state/runs/run-pre-cycle-entry" "$asset_dir/dev-flow-exit.mjs" "$tmp" <<'JS'
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+
+const [entryDir, exitPath, tmpDir] = process.argv.slice(2);
+const { integrationExitForRunDir } = await import(exitPath);
+
+// Case C: after later implement + integration at 00:05:00Z, copy still resolves
+const copyC = path.join(tmpDir, "pre-cycle-entry-copy-c");
+fs.cpSync(entryDir, copyC, { recursive: true });
+fs.writeFileSync(path.join(copyC, "policy.json"), JSON.stringify({ rounds: { integration: 5, remediation: 5 } }));
+const resC = await integrationExitForRunDir(copyC, { integrationCap: 5 });
+assert.equal(resC.outcome, "continue", "case C: later integration entry does not invalidate earlier admission");
+JS
+pass "run-pre-cycle-entry proves writer boundary acceptance and reader selection between integration entries"
+
+for batch_case in \
+    "batch member source 1s before entry|2026-10-01T00:04:59Z|2026-10-01T00:05:10Z" \
+    "batch member verification 1s before entry|2026-10-01T00:05:00Z|2026-10-01T00:04:59Z"; do
+    IFS='|' read -r batch_label b_src b_ver <<<"$batch_case"
+    batch_file="$tmp/pre-cycle-batch-bound.json"
+    jq -n --arg src_head "$pre_cycle_source" --arg ver_head "$pre_cycle_fixed" \
+        --arg src_digest "$pre_cycle_source_digest" --arg ver_digest "$pre_cycle_reply_digest" \
+        --arg src_ts "$b_src" --arg ver_ts "$b_ver" \
+        '[{finding_id:"pre-cycle-coderabbit-4483086824",original_priority:"P1",adjudicated_priority:"P1",
+           source:{head:$src_head,comment_id:4483086824,author_actor_id:136622811,created_at:$src_ts,updated_at:$src_ts,body_digest:$src_digest},
+           verification:{head:$ver_head,reply_id:4483086901,author_actor_id:136622811,created_at:$ver_ts,updated_at:"2026-10-01T00:05:15Z",body_digest:$ver_digest}}]' >"$batch_file"
+    expect_refused "pre-cycle writer rejects $batch_label" \
+        "applicable integration entry" \
+        pre_entry_write transition --stage integration --exit fixed --at 2026-10-01T00:05:30Z \
+        --remediation-head "$pre_cycle_fixed" --remediation-findings "" \
+        --pre-cycle-finding-id pre-cycle-coderabbit-4483086825 \
+        --pre-cycle-original-priority P1 \
+        --pre-cycle-adjudicated-priority P1 \
+        --pre-cycle-source-head "$pre_cycle_source" \
+        --pre-cycle-source-comment-id 4483086825 \
+        --pre-cycle-source-actor-id 136622811 \
+        --pre-cycle-source-created-at 2026-10-01T00:05:00Z \
+        --pre-cycle-source-updated-at 2026-10-01T00:05:00Z \
+        --pre-cycle-source-digest "$pre_cycle_source_digest" \
+        --pre-cycle-verification-head "$pre_cycle_fixed" \
+        --pre-cycle-verification-reply-id 4483086902 \
+        --pre-cycle-verification-actor-id 136622811 \
+        --pre-cycle-verification-created-at 2026-10-01T00:05:10Z \
+        --pre-cycle-verification-updated-at 2026-10-01T00:05:10Z \
+        --pre-cycle-verification-digest "$pre_cycle_reply_digest" \
+        --pre-cycle-batch "$batch_file"
+done
+pass "pre-cycle writer rejects batch members predating the applicable integration entry"
 # The fixture GH endpoint supplies the trusted registry at the retained base;
 # that base itself must be on the reviewed branch so the real carry proof can
 # derive both canonical three-dot identities from one local graph.
 jq -n --arg head "$integration_head" --argjson finder "$capture_finder" '{version:2,repo:"example/repo",pr:493,head:$head,phase:"reserved",trigger_comment_id:null,
-  charged_cycles:1,exempt_cycles:0,attempt:1,run_id:"run-integrator",timeout_min:10,reserved_at:"2026-09-30T23:55:00Z",finder:$finder}' >"$capture_state"
+  charged_cycles:1,exempt_cycles:0,attempt:1,run_id:"run-integrator",timeout_min:10,post_intent:false,reserved_at:"2026-09-30T23:55:00Z",finder:$finder}' >"$capture_state"
 (cd "$repo" && PATH="$capture_bin:$PATH" CAPTURE_HEAD="$integration_head" CAPTURE_BASE="$capture_base" RUN_RECORD_OWNER_TOKEN="$(token_for s-integrator)" node "$capture_writer" integration-review-capture \
     --slate s-integrator --session alice --run-id run-integrator --state "$capture_state" --authority-kind reserve --at 2026-09-30T23:55:30Z) >/dev/null
+# A broker POST intent is a later fact and must not invalidate reserve replay.
+jq '.post_intent=true' "$capture_state" >"$capture_state.next"
+mv "$capture_state.next" "$capture_state"
+resume_out="$(cd "$repo" && PATH="$capture_bin:$PATH" CAPTURE_HEAD="$integration_head" CAPTURE_BASE="$capture_base" RUN_RECORD_OWNER_TOKEN="$(token_for s-integrator)" node "$capture_writer" integration-review-capture \
+    --slate s-integrator --session alice --run-id run-integrator --state "$capture_state" --authority-kind reserve --at 2026-09-30T23:55:30Z)" || fail "reserve replay after POST intent refused: $resume_out"
+[[ "$resume_out" == *"no change"* ]] || fail "reserve replay did not adopt the existing capture: $resume_out"
+if (cd "$repo" && PATH="$capture_bin:$PATH" CAPTURE_NOW=2026-10-01T00:05:00Z CAPTURE_HEAD="$integration_head" CAPTURE_BASE="$capture_base" \
+    bash "$fixture_integrate/assets/check-codex-cloud-review.sh" release --state "$capture_state" --note 'uncertain POST' --now 2026-10-01T00:05:00Z) >"$tmp/intent-release.out" 2>&1; then
+    fail "release accepted a reservation with POST intent"
+fi
+grep -qF 'POST intent' "$tmp/intent-release.out" || fail "release refusal did not name POST intent"
+jq '.post_intent=false' "$capture_state" >"$capture_state.next"
+mv "$capture_state.next" "$capture_state"
+# A changed reserve at the same coordinates must prove the predecessor was released.
+cp "$capture_state" "$tmp/forged-replacement.json"
+jq '.reserved_at="2026-10-01T00:00:00Z" | .timeout_min=11 | .superseded_reservations=[]' \
+    "$tmp/forged-replacement.json" >"$capture_state"
+expect_refused "same-coordinate replacement without release" "predecessor" \
+    bash -c 'cd "$1" && PATH="$2" CAPTURE_HEAD="$3" CAPTURE_BASE="$4" RUN_RECORD_OWNER_TOKEN="$5" node "$6" integration-review-capture --slate s-integrator --session alice --run-id run-integrator --state "$7" --authority-kind reserve --at 2026-10-01T00:01:00Z' _ \
+    "$repo" "$capture_bin:$PATH" "$integration_head" "$capture_base" "$(token_for s-integrator)" "$capture_writer" "$capture_state"
+cp "$tmp/forged-replacement.json" "$capture_state"
 # Release a never-triggered capture, then reserve the refunded same cycle.
 # Keep the old ruling: downstream attachment replay and receipt must select
 # the replacement by its reservation time, not become ambiguous.
@@ -2222,6 +2669,94 @@ pass "cross-worktree transition preserves the record-only reservation check"
 rem_write lock release >/dev/null
 rm "$rem_state" "${rem_state%.json}.spend.json"
 
+# #1940: an advisory finder whose terminal cycle ended in quota exhaustion
+# (checker exit 15, quota_exhausted_at set) discharges remediation debt once its
+# integrator pass is receipted, while unreceipted/non-terminal cycles and any
+# gating (codex-cloud) quota exhaustion still refuse with integration-receipt-required.
+new_run run-quota-remediation
+write_plan s-quota-remediation 1940:run-quota-remediation
+acquire s-quota-remediation alice --issues 1940
+quota_dir="$state/runs/run-quota-remediation"
+quota_branch="fixture-run-quota-remediation"
+git -C "$repo" branch "$quota_branch" "$integration_head"
+git -C "$repo" worktree add -q "$tmp/quota-lane" "$quota_branch"
+printf '{"branch":"%s"}\n' "$quota_branch" >"$quota_dir/branch.json"
+resolve_fixture_policy "$quota_dir/policy.json" 1 after-ci optional-codex
+cp "$quota_dir/policy.json" "$tmp/quota-advisory-policy.json"
+resolve_fixture_policy "$tmp/quota-gating-policy.json" 1 after-ci
+cat >"$tmp/quota-foreign-overrides.json" <<'JSON'
+{"run_id":"run-other","instruction":"override codex-cloud advisory for run-other","finders":[{"id":"codex-cloud","gates":false,"budget":1}]}
+JSON
+cat >"$tmp/quota-matching-overrides.json" <<'JSON'
+{"run_id":"run-quota-remediation","instruction":"override codex-cloud advisory for run-quota-remediation","finders":[{"id":"codex-cloud","gates":false,"budget":1}]}
+JSON
+sed -E 's/^[[:space:]]*integration[[:space:]]*=[[:space:]]*[0-9]+/integration = 1/;s/^[[:space:]]*review_trigger[[:space:]]*=[[:space:]]*"after-ci"/review_trigger = "after-ci"/' \
+    "$asset_dir/../../../../../.devflow.toml" | fixture_integration_finders 'finders = ["codex-cloud"]' >"$tmp/quota-override-base.toml"
+node "$asset_dir/devflow-policy.mjs" resolve --policy "$tmp/quota-override-base.toml" --registry "$asset_dir/../../../../../agent-registry.json" \
+    --taskfile-dir "$source_root" --finder-overrides "$tmp/quota-foreign-overrides.json" --run-id run-other --json >"$tmp/quota-foreign-policy.json"
+node "$asset_dir/devflow-policy.mjs" resolve --policy "$tmp/quota-override-base.toml" --registry "$asset_dir/../../../../../agent-registry.json" \
+    --taskfile-dir "$source_root" --finder-overrides "$tmp/quota-matching-overrides.json" --run-id run-quota-remediation --json >"$tmp/quota-matching-policy.json"
+quota_write() {
+    (cd "$tmp/quota-lane" && PATH="$capture_bin:$PATH" CAPTURE_HEAD="$integration_head" CAPTURE_BASE="$capture_base" \
+        RUN_RECORD_OWNER_TOKEN="$(token_for s-quota-remediation)" node "$capture_writer" "$@" \
+        --slate s-quota-remediation --session alice --run-id run-quota-remediation)
+}
+for step in "claim:k" "implement:claimed" "verify:implemented" "challenge:verified" "security:converged" "integration:secure"; do
+    quota_write transition --stage "${step%%:*}" --exit "${step#*:}" --at 2026-10-01T00:05:00Z >/dev/null
+done
+quota_write bind-pr --number 493 --url https://github.com/example/repo/pull/493 --at 2026-10-01T00:05:30Z >/dev/null
+quota_transition() { quota_write transition --stage implement --exit remediating --at 2026-10-01T00:40:00Z "$@"; }
+quota_state="$repo/.git/integrate-codex/example/repo/493.json"
+mkdir -p "$(dirname "$quota_state")"
+jq -n --arg head "$integration_head" --argjson finder "$capture_finder" '{version:2,repo:"example/repo",pr:493,head:$head,phase:"reserved",trigger_comment_id:null,
+  first_trigger_comment_id:null,charged_cycles:1,exempt_cycles:0,attempt:1,run_id:"run-quota-remediation",timeout_min:10,reserved_at:"2026-10-01T00:06:00Z",finder:$finder}' >"$quota_state"
+quota_write integration-review-capture --state "$quota_state" --authority-kind reserve --at 2026-10-01T00:06:30Z >/dev/null
+expect_refused "reserved advisory cycle refuses remediation before attach and receipt" "integration-receipt-required" quota_transition
+jq '.phase="attached" | .trigger_comment_id="200"' "$quota_state" >"$quota_state.next"
+mv "$quota_state.next" "$quota_state"
+CAPTURE_QUOTA_REPLY=1 quota_write integration-review-capture --state "$quota_state" --authority-kind attach --at 2026-10-01T00:08:30Z >/dev/null
+quota_attach_digest="$(jq -r '.interventions[-1].note' "$quota_dir/run.json" | sed -E 's/.*sha256=([0-9a-f]{64}).*/\1/')"
+jq '.snapshot' "$quota_dir/rulings/$quota_attach_digest" >"$quota_state"
+jq -e '.quota_exhausted_at == "2026-10-01T00:08:00Z"' "$quota_state" >/dev/null ||
+    fail "attach capture did not persist quota_exhausted_at from the real checker"
+cp "$quota_dir/run.json" "$tmp/quota-unreceipted.json"
+CAPTURE_QUOTA_REPLY=1 expect_refused "unreceipted advisory exit-15 cycle still refuses remediation" "integration-receipt-required" quota_transition
+quota_pass="$tmp/quota-advisory-pass.json"
+jq --arg head "$integration_head" '.run.run_id="run-quota-remediation" | .head=$head | .produced_at="2026-10-01T00:30:00Z" |
+  .payload.settled_at="2026-10-01T00:30:00Z" | .payload.integration_round=1 | .payload.verdict="escalate" |
+  .payload.codex_cycle={head:$head,cycle:1,charged:1,exempt:0,attempt:1,trigger_comment_id:"200",exit_code:15} |
+  .payload.finder_cycles=[{finder:"codex-cloud",head:$head,cycle:1,charged:1,exempt:0,attempt:1,trigger_comment_id:"200",exit_code:15}]' \
+    "$integration_pass" >"$quota_pass"
+CAPTURE_QUOTA_REPLY=1 quota_write receipt --pass "$quota_pass" --codex-state "$quota_state" --codex-repo-dir "$tmp/quota-lane" >/dev/null
+cp "$quota_dir/run.json" "$tmp/quota-receipted.json"
+cp "$quota_state" "$tmp/quota-attached-state.json"
+# Advisory exit-15 cycle must allow remediation once receipted (both override-free and matching run_id policies).
+quota_transition >/dev/null
+cp "$tmp/quota-receipted.json" "$quota_dir/run.json"
+cp "$tmp/quota-matching-policy.json" "$quota_dir/policy.json"
+quota_transition >/dev/null
+# Gating, foreign, invalid, missing-policy, and cycle-2 variants must still refuse.
+cp "$tmp/quota-receipted.json" "$quota_dir/run.json"
+cp "$tmp/quota-gating-policy.json" "$quota_dir/policy.json"
+expect_refused "gating codex-cloud exit-15 cycle still refuses remediation after receipt" "integration-receipt-required" quota_transition
+cp "$tmp/quota-foreign-policy.json" "$quota_dir/policy.json"
+expect_refused "foreign advisory policy fails closed on exit-15 remediation" "integration-receipt-required" quota_transition
+expect_refused "foreign advisory policy refusal explains why every finder gated" "every finder was treated as gating because the run policy is foreign" quota_transition
+printf '{"rounds":{"integration":1},"stages":{"integration":{"finders":["codex-cloud"]}}}\n' >"$quota_dir/policy.json"
+expect_refused "invalid policy fails closed with reason on exit-15 remediation" "every finder was treated as gating because the run policy is invalid" quota_transition
+rm -f "$quota_dir/policy.json"
+expect_refused "missing policy fails closed with reason on exit-15 remediation" "every finder was treated as gating because the run policy is missing" quota_transition
+cp "$tmp/quota-advisory-policy.json" "$quota_dir/policy.json"
+jq '.charged_cycles=2 | .attempt=1 | .phase="reserved" | .trigger_comment_id=null | .first_trigger_comment_id=null | .requested_at=null | .reserved_at="2026-10-01T00:10:00Z" | del(.quota_exhausted_at, .quota_comment_id, .quota_reset_at)' "$tmp/quota-attached-state.json" >"$quota_state"
+quota_write integration-review-capture --state "$quota_state" --authority-kind reserve --at 2026-10-01T00:10:30Z >/dev/null
+expect_refused "unreceipted cycle-2 reservation after advisory exit-15 receipt still refuses remediation" "integration-receipt-required" quota_transition
+cp "$tmp/quota-attached-state.json" "$quota_state"
+quota_write lock release >/dev/null
+git -C "$repo" worktree remove "$tmp/quota-lane"
+git -C "$repo" branch -D "$quota_branch"
+rm -f "$quota_state" "${quota_state%.json}.spend.json"
+pass "receipted quota-exhausted advisory cycle permits remediation while gating, foreign, invalid, missing-policy and cycle-2 variants refuse"
+
 # reserved_at is the owner host's clock and the trigger's created_at is
 # GitHub's. A host running fast by less than the checker's skew margin still
 # attaches its own trigger; one beyond it, or a trigger an earlier cycle
@@ -2291,6 +2826,22 @@ requested_finder="$(jq -c '
 requested_state="$tmp/requested-reviewer-state.json"
 jq -n --arg head "$integration_head" --argjson finder "$requested_finder" '{version:2,repo:"example/repo",pr:493,head:$head,phase:"reserved",trigger_comment_id:null,
   first_trigger_comment_id:null,charged_cycles:1,exempt_cycles:0,attempt:1,run_id:"run-requested-reviewer",timeout_min:10,reserved_at:"2026-10-01T00:06:00Z",finder:$finder}' >"$requested_state"
+# Authenticate a real cycle-3 request with no receipted earlier finder cycles.
+git -C "$repo" branch fixture-run-requested-reviewer HEAD
+gap_repo="$tmp/finder-gap-repo"
+cp -a "$repo" "$gap_repo"
+gap_state="$tmp/finder-gap-state.json"
+jq '.charged_cycles=3' "$requested_state" >"$gap_state"
+(cd "$gap_repo" && PATH="$capture_bin:$PATH" CAPTURE_NOW=2026-10-01T00:07:30Z CAPTURE_EPOCH=1790813250 CAPTURE_HEAD="$integration_head" CAPTURE_BASE="$capture_base" RUN_RECORD_OWNER_TOKEN="$(token_for s-requested-reviewer)" node "$capture_writer" integration-review-capture \
+    --slate s-requested-reviewer --session alice --run-id run-requested-reviewer --state "$gap_state" --authority-kind reserve --at 2026-10-01T00:06:30Z) >/dev/null
+(cd "$gap_repo" && PATH="$capture_bin:$PATH" CAPTURE_REQUESTED_REVIEWER=large CAPTURE_CLEAN=1 CAPTURE_HEAD="$integration_head" CAPTURE_BASE="$capture_base" RUN_RECORD_OWNER_TOKEN="$(token_for s-requested-reviewer)" node "$capture_writer" integration-review-capture \
+    --slate s-requested-reviewer --session alice --run-id run-requested-reviewer --state "$gap_state" --authority-kind attach --at 2026-10-01T00:07:30Z) >/dev/null
+resolve_fixture_policy "$gap_repo/.git/dev-flow-v2/runs/run-requested-reviewer/policy.json" 1 after-ci optional-codex-required-copilot
+jq --arg head "$integration_head" '.run={run_id:"run-requested-reviewer",initiated_by:"human"} | .head=$head | .payload.integration_round=1 | .produced_at="2026-10-01T00:22:30Z" | .payload.settled_at="2026-10-01T00:22:30Z" | .payload.codex_cycle=null | .payload.finder_cycles=[{finder:"copilot-cloud",head:$head,cycle:3,charged:3,exempt:0,attempt:1,exit_code:0,accepted:{surface:"review",id:"903",reviewed_commit:$head}}]' "$integration_pass" >"$tmp/finder-gap-pass.json"
+expect_refused "authenticated non-Codex finder ordinal gap" "integration-history-incomplete" \
+    bash -c 'cd "$1" && PATH="$2" CAPTURE_REQUESTED_REVIEWER=1 CAPTURE_CLEAN=1 CAPTURE_HEAD="$3" CAPTURE_BASE="$4" RUN_RECORD_OWNER_TOKEN="$5" node "$6" receipt --slate s-requested-reviewer --session alice --run-id run-requested-reviewer --pass "$7"' _ \
+    "$gap_repo" "$capture_bin:$PATH" "$integration_head" "$capture_base" "$(token_for s-requested-reviewer)" "$capture_writer" "$tmp/finder-gap-pass.json"
+
 (cd "$repo" && PATH="$capture_bin:$PATH" CAPTURE_NOW=2026-10-01T00:07:30Z CAPTURE_EPOCH=1790813250 CAPTURE_HEAD="$integration_head" CAPTURE_BASE="$capture_base" RUN_RECORD_OWNER_TOKEN="$(token_for s-requested-reviewer)" node "$capture_writer" integration-review-capture \
     --slate s-requested-reviewer --session alice --run-id run-requested-reviewer --state "$requested_state" --authority-kind reserve --at 2026-10-01T00:06:30Z) >/dev/null
 (cd "$repo" && PATH="$capture_bin:$PATH" CAPTURE_REQUESTED_REVIEWER=large CAPTURE_CLEAN=1 CAPTURE_HEAD="$integration_head" CAPTURE_BASE="$capture_base" RUN_RECORD_OWNER_TOKEN="$(token_for s-requested-reviewer)" node "$capture_writer" integration-review-capture \
@@ -2325,7 +2876,6 @@ jq -e '.rounds.integration == 1 and .stages.integration.finders == ["codex-cloud
   (.stages.integration.finder | sort_by(.id) == [{id:"codex-cloud",gates:false,budget:1},{id:"copilot-cloud",gates:true,budget:1}])' \
     "$state/runs/run-requested-reviewer/policy.json" >/dev/null ||
     fail "production policy reader did not preserve optional Codex plus required Copilot"
-git -C "$repo" branch fixture-run-requested-reviewer HEAD
 requested_pass="$tmp/integration-r1-requested-reviewer.json"
 jq --arg head "$integration_head" '
   .run = {run_id:"run-requested-reviewer",initiated_by:"human"} |
@@ -2354,9 +2904,111 @@ for mutation in fabricated-accepted missing-required duplicate-finder stale-head
         fail "strict receipt validation admitted $mutation Copilot evidence"
     fi
 done
+# Close a separate, valid run before receipt so the guard reaches receipt lookup.
+unreceipted_repo="$tmp/cross-unreceipted-repo"
+cp -a "$repo" "$unreceipted_repo"
+(cd "$unreceipted_repo" && RUN_RECORD_OWNER_TOKEN="$(token_for s-requested-reviewer)" node "$capture_writer" close \
+    --slate s-requested-reviewer --session alice --run-id run-requested-reviewer \
+    --outcome capped --exit 'fixture ended without receipt' --at 2026-10-01T01:00:00Z) >/dev/null
 (cd "$repo" && PATH="$capture_bin:$PATH" CAPTURE_REQUESTED_REVIEWER=1 CAPTURE_CLEAN=1 CAPTURE_HEAD="$integration_head" CAPTURE_BASE="$capture_base" RUN_RECORD_OWNER_TOKEN="$(token_for s-requested-reviewer)" node "$capture_writer" receipt --slate s-requested-reviewer --session alice --run-id run-requested-reviewer --pass "$requested_pass") >/dev/null ||
     fail "public writer rejected the real-registry required-Copilot receipt"
 pass "required Copilot authenticates through strict validation and the public writer while Codex is optional; fabricated, omitted, duplicate, stale-head, and stale-counter evidence refuse"
+
+# Create a valid terminal record whose latest PR binding names a different PR.
+binding_repo="$tmp/cross-other-binding-repo"
+cp -a "$repo" "$binding_repo"
+(cd "$binding_repo" && RUN_RECORD_OWNER_TOKEN="$(token_for s-requested-reviewer)" node "$capture_writer" bind-pr \
+    --slate s-requested-reviewer --session alice --run-id run-requested-reviewer \
+    --number 494 --url https://github.com/example/repo/pull/494 --at 2026-10-01T00:59:00Z) >/dev/null
+(cd "$binding_repo" && RUN_RECORD_OWNER_TOKEN="$(token_for s-requested-reviewer)" node "$capture_writer" close \
+    --slate s-requested-reviewer --session alice --run-id run-requested-reviewer \
+    --outcome capped --exit 'fixture ended on another PR' --at 2026-10-01T01:00:00Z) >/dev/null
+
+# A terminal prior owner run can authorize catch-up in a follow-up run.
+cross_repo="$tmp/cross-run-repo"
+cp -a "$repo" "$cross_repo"
+cp "$cross_repo/.git/dev-flow-v2/runs/run-requested-reviewer/run.json" "$tmp/cross-active.json"
+(cd "$cross_repo" && RUN_RECORD_OWNER_TOKEN="$(token_for s-requested-reviewer)" node "$capture_writer" close \
+    --slate s-requested-reviewer --session alice --run-id run-requested-reviewer \
+    --outcome capped --exit 'fixture ended' --at 2026-10-01T01:00:00Z) >/dev/null
+cross_record="$cross_repo/.git/dev-flow-v2/runs/follow-up"
+mkdir -p "$cross_record"
+jq '.run_id="follow-up"' "$cross_repo/.git/dev-flow-v2/runs/run-requested-reviewer/run.json" >"$cross_record/run.json"
+AUTH_COMMON="$cross_repo/.git" AUTH_RECORD="$cross_repo/.git/dev-flow-v2/runs/run-requested-reviewer/run.json" \
+    AUTHORITY_MODULE="$asset_dir/lib/integrator-review-authority.mjs" node --input-type=module - "$tmp/cross-state.json" <<'CROSS_STATE'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+const { retainedAuthorities } = await import(pathToFileURL(process.env.AUTHORITY_MODULE).href)
+const record = JSON.parse(readFileSync(process.env.AUTH_RECORD))
+const entries = retainedAuthorities(record, { common: process.env.AUTH_COMMON, runId: record.run_id })
+writeFileSync(process.argv[2], JSON.stringify(entries.filter(e => e.kind === 'attach').at(-1).authority.snapshot))
+CROSS_STATE
+node "$asset_dir/lib/integrator-review-authority.mjs" require-catch-up-receipt "$cross_record" "$tmp/cross-state.json" "$integration_head" >/dev/null ||
+    fail "terminal previous run should authorize catch-up without its token"
+cross_old="$cross_repo/.git/dev-flow-v2/runs/run-requested-reviewer"
+cp "$cross_old/run.json" "$tmp/cross-original.json"
+# Keep the run and its binding valid while removing terminal checker evidence.
+jq '.last_reviewed_verdict=null' "$tmp/cross-state.json" >"$tmp/cross-no-terminal.json"
+expect_refused "cross-run checker has no terminal review" "previous run checker state has no terminal review to receipt" \
+    node "$asset_dir/lib/integrator-review-authority.mjs" require-catch-up-receipt "$cross_record" "$tmp/cross-no-terminal.json" "$integration_head"
+for cross_case in active forged mismatch other-binding missing unreceipted symlink wrong-run malformed; do
+    cp "$tmp/cross-original.json" "$cross_old/run.json"
+    case "$cross_case" in
+    active)
+        cp "$tmp/cross-active.json" "$cross_old/run.json"
+        cross_reason='previous run is not terminal'
+        ;;
+    forged)
+        jq '.outcome="abandoned"' "$tmp/cross-original.json" >"$cross_old/run.json"
+        cross_reason='previous run record failed strict validation'
+        ;;
+    mismatch)
+        jq '.pr_bindings[-1].number=494' "$tmp/cross-original.json" >"$cross_old/run.json"
+        cross_reason='previous run record failed strict validation'
+        ;;
+    other-binding)
+        mv "$cross_old" "$tmp/cross-receipted"
+        cp -a "$binding_repo/.git/dev-flow-v2/runs/run-requested-reviewer" "$cross_old"
+        cross_reason='previous run does not bind this PR'
+        ;;
+    missing)
+        rm "$cross_old/run.json"
+        cross_reason='ENOENT'
+        ;;
+    unreceipted)
+        mv "$cross_old" "$tmp/cross-receipted"
+        cp -a "$unreceipted_repo/.git/dev-flow-v2/runs/run-requested-reviewer" "$cross_old"
+        cross_reason='integration-receipt-required:'
+        ;;
+    symlink)
+        mv "$cross_old" "$tmp/cross-receipted"
+        ln -s "$tmp/cross-receipted" "$cross_old"
+        cross_reason='previous run directory is not canonical'
+        ;;
+    wrong-run)
+        jq '.run_id="wrong-run"' "$tmp/cross-original.json" >"$cross_old/run.json"
+        cross_reason='previous run id does not match checker state'
+        ;;
+    malformed)
+        printf '{broken\n' >"$cross_old/run.json"
+        cross_reason='previous run record failed strict validation'
+        ;;
+    esac
+    cross_out="$(node "$asset_dir/lib/integrator-review-authority.mjs" require-catch-up-receipt "$cross_record" "$tmp/cross-state.json" "$integration_head" 2>&1)" &&
+        fail "cross-run catch-up accepted $cross_case evidence"
+    grep -qF "$cross_reason" <<<"$cross_out" || fail "$cross_case refused for the wrong reason: $cross_out"
+    case "$cross_case" in
+    unreceipted | other-binding)
+        rm -rf "$cross_old"
+        mv "$tmp/cross-receipted" "$cross_old"
+        ;;
+    symlink)
+        rm "$cross_old"
+        mv "$tmp/cross-receipted" "$cross_old"
+        ;;
+    esac
+done
+cp "$tmp/cross-original.json" "$cross_old/run.json"
 
 # The explicit non-Codex per-PR budget is spent by the admitted head-A
 # receipt. A later head-B receipt must omit that finder instead of fabricating
@@ -3449,10 +4101,19 @@ retained_rr close --run-id run-retained-old --outcome abandoned --exit 'terminal
 cp "$tmp/retained-predecessor.json" "$retained_pointer"
 cp "$state/runs/run-retained-old/run.json" "$tmp/retained-terminal.json"
 export RUN_RECORD_PR_STATE=OPEN
+cat >"$tmp/retained-gate.json" <<'JSON'
+{"status":"pass","condition":"ready","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","fingerprint":"fixture-gate-1"}
+JSON
+cat >"$tmp/stub-readiness-gate.sh" <<'GATE'
+#!/usr/bin/env bash
+printf '{"status":"fingerprint","fingerprint":"fixture-gate-1"}\n'
+GATE
+chmod +x "$tmp/stub-readiness-gate.sh"
+export PLAN_REVISE_READINESS_GATE="$tmp/stub-readiness-gate.sh"
 for decision in handoff fix-request reactivate; do
     extra=()
     case "$decision" in
-    handoff) extra=(--pr 334) ;;
+    handoff) extra=(--pr 334 --check-result "$tmp/retained-gate.json") ;;
     reactivate) extra=(
         --run-id run-retained-fix --claim-record-file "$claim_record_file"
         --claim-label claim:gpt --model-label none --family gpt --registry-snapshot "$claim_registry_snapshot"
@@ -3461,7 +4122,7 @@ for decision in handoff fix-request reactivate; do
     (cd "$repo" && node "$asset_dir/plan-revise.mjs" "$decision" --slate retained-lane --session alice \
         --owner-token "$(token_for retained-lane)" --issue 334 --reason 'retained activation regression' "${extra[@]+"${extra[@]}"}") >/dev/null
 done
-claim_restore_call="restore --repo example/repo --issue 334 --record-file $claim_record_file --claim-label claim:gpt --model-label none --family gpt --registry-snapshot $claim_registry_snapshot"
+claim_restore_call="restore --repo example/repo --issue 334 --record-file $claim_record_file --claim-label claim:gpt --model-label none --family gpt --registry-snapshot $claim_registry_snapshot --pr 334"
 [ "$(cat "$claim_transaction_log")" = "$claim_restore_call" ] || fail "retained reactivation did not pass the exact resolved claim inputs: $(cat "$claim_transaction_log")"
 # A parked branch stays on its old merge base when the slate base advances.
 git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m 'advance slate base'
@@ -3558,7 +4219,7 @@ retained_sequence="$(jq -r '.revisions[-1].seq' "$state/slates/retained-lane/pla
 for decision in handoff fix-request reactivate; do
     extra=()
     case "$decision" in
-    handoff) extra=(--pr 334 --expected-revision "$retained_sequence") ;;
+    handoff) extra=(--pr 334 --expected-revision "$retained_sequence" --check-result "$tmp/retained-gate.json") ;;
     reactivate) extra=(
         --run-id run-retained-no-local-ref --claim-record-file "$claim_record_file"
         --claim-label claim:gpt --model-label none --family gpt --registry-snapshot "$claim_registry_snapshot"
@@ -3742,7 +4403,7 @@ const args = process.argv.slice(2)
 require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(args)+'\\n')
 const path = args.find((arg) => arg.startsWith('repos/owner/')) || ''
 if (path.endsWith('/comments') || path.endsWith('/timeline')) console.log('[]')
-else console.log(JSON.stringify({state: path.includes('/owner/a/') ? 'CLOSED' : 'OPEN', labels: [], assignees: []}))
+else console.log(JSON.stringify({state: path.includes('/owner/a/') ? 'CLOSED' : 'OPEN', headRefOid: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', labels: [], assignees: []}))
 `, { mode: 0o755 })
 process.env.PATH = `${bin}:${process.env.PATH}`
 assert.deepEqual(assertDispatchCapacity(root, plan, plan.lanes[1], 'fleet'), { working: 1, in_flight: 1 })
@@ -3783,6 +4444,7 @@ assert.equal(runRepository(runDir), foreign)
 assert.deepEqual(branchHead(runDir), { branch: 'feat/1', repoRoot: foreign, head })
 execFileSync(process.execPath, [join(dirname(writer), 'plan-revise.mjs'), 'handoff', '--slate', 'fleet',
   '--session', 'fleet', '--owner-token', lock.mintedToken, '--issue', '7', '--repo', 'owner/b', '--pr', '123',
+  '--check-result', join(tmp, 'retained-gate.json'),
   '--reason', 'foreign integration handoff'])
 const handedOff = JSON.parse(readFileSync(join(dir, 'plan.json'))).revisions.at(-1).plan
 assert.ok(!handedOff.lanes.some((lane) => lane.run_id === 'run-1'))
@@ -3919,4 +4581,33 @@ NODE
     expect_refused 'unrelated issue scope' 'same qualified issue' bash -c 'cd "$1" && node "$2" takeover --slate recovery-other --session charlie --owner-token "$3" --run-id run-takeover --number 42 --url https://github.com/o/r/pull/42 --actor charlie --reason blocker' _ "$repo" "$writer" "$(token_for recovery-other)"
     expect_refused 'different session' 'locked by session bob' bash -c 'cd "$1" && node "$2" takeover --slate recovery --session eve --owner-token "$3" --run-id run-takeover --number 42 --url https://github.com/o/r/pull/42 --actor eve --reason blocker' _ "$repo" "$writer" "$(token_for recovery)"
     pass 'terminal takeover preserves original history, authorizes owner, binds PR and exact gate, and retries idempotently'
+)
+
+# The production transition commits before a failed GitHub label write. Its
+# independent reconcile command repairs the mirror without rewriting run.json.
+(
+    projection_run=run-stage-labels
+    new_run "$projection_run"
+    PLAN_ISSUE_ORIGIN=https://github.com/example/repo write_plan stage-projection 900038:run-stage-labels
+    acquire stage-projection alice --issues 900038
+    projection_record="$state/runs/$projection_run/run.json"
+    projection_labels="$tmp/projection-labels.json"
+    printf '["stage:review"]\n' >"$projection_labels"
+    (
+        cd "$repo"
+        RUN_RECORD_STAGE_STATE="$projection_labels" RUN_RECORD_STAGE_RUN="$projection_record" RUN_RECORD_STAGE_FAIL=1 \
+            RUN_RECORD_OWNER_TOKEN="$(token_for stage-projection)" node "$writer" transition \
+            --slate stage-projection --session alice --run-id "$projection_run" --stage claim \
+            --exit resolved --at 2026-01-01T00:01:00Z >"$tmp/projection.out" 2>"$tmp/projection.err"
+    ) || fail 'a failed label write refused the committed transition'
+    [ "$(cat "$projection_labels.observed")" = claim ] || fail 'label write ran before the transition committed'
+    grep -Fq 'record committed; projection failed' "$tmp/projection.err" || fail 'failed label write was not reported with recovery guidance'
+    jq -e '.stage_transitions[-1].stage == "claim"' "$projection_record" >/dev/null || fail 'label failure lost the transition'
+    jq -e '. == ["stage:review"]' "$projection_labels" >/dev/null || fail 'failed write unexpectedly changed the mirror'
+    cp "$projection_record" "$tmp/projection-committed.json"
+    RUN_RECORD_STAGE_STATE="$projection_labels" RUN_RECORD_STAGE_RUN="$projection_record" \
+        node "$asset_dir/stage-labels.mjs" reconcile --record "$(dirname "$projection_record")" >/dev/null || fail 'reconcile did not repair failed stage-label write'
+    jq -e '. == []' "$projection_labels" >/dev/null || fail 'claim reconcile retained a stale stage label'
+    cmp -s "$projection_record" "$tmp/projection-committed.json" || fail 'reconcile rewrote the committed run record'
+    pass 'transition commits before failed label write; independent reconcile repairs labels and preserves record bytes'
 )

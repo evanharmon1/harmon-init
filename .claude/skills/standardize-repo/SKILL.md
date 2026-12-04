@@ -5,10 +5,11 @@ description: >-
   security, git hooks, Taskfile) to a repo. Use whenever the user wants to "apply
   harmon-init", "scaffold a new repo with my conventions", "set up a new project",
   "adopt the template", "bring this repo up to my standards", "standardize this repo",
-  or "audit this repo against my standards / check what's missing". Covers three
-  modes: scaffolding a brand-new/empty repo, retrofitting an existing repo with git
-  history, and auditing a repo for drift from the standards. Trigger it even if the
-  user doesn't say the word "skill".
+  or "audit this repo against my standards / check what's missing". A bare invocation
+  starts an inventory-driven fleet run with operator-reviewed plan approval.
+  A request that names one repository selects the single-repository form, never
+  the bare fleet run. Covers three modes: new-repo, adopt-existing and update,
+  plus a read-only audit. Trigger it even if the user doesn't say the word "skill".
 allowed-tools: Bash, Read, Write, Edit, Grep, Glob, Task, WebFetch
 ---
 
@@ -99,7 +100,8 @@ the lane question file, never an interactive prompt. The parent records answers,
 confirms Copier answers and runs GitHub-side configuration writes; lanes probe
 and report. Brief release-approved security surfaces up front, and give each CI
 job only the setup its own tasks need. The fictional example is a format aid,
-not approval. This asset contract leaves the four single-repo modes below intact.
+not approval. The fleet-run routing composes this contract; explicit
+single-repository modes below remain available.
 
 ### Fleet container preflight
 
@@ -118,7 +120,8 @@ container; the maintainer runs the queued command after the wave's merges.
 
 Read [the report input and marker contract](references/fleet-report.md). The parent
 projects the run record and probe results into `run-report.json`, with optional
-reconcile and devcontainer arrays; absent probes render `not run`. Use
+reconcile (including `assets/renovate-health.sh` alongside
+`assets/reconcile-probe.sh`) and devcontainer arrays; absent probes render `not run`. Use
 `assets/devcontainer-probe.sh --repo OWNER/NAME --checkout PATH --head FULL_SHA
 --base DEFAULT_BRANCH` to obtain the per-repository rows; add `--merged-head
 FULL_SHA` after merge. The image row reports the devcontainer-build workflow-run
@@ -141,16 +144,49 @@ run; lanes return evidence rather than editing the shared epic. Preview with
 `python3 assets/fleet-report.py render --input /path/to/run-report.json`. Render
 reads live issue bodies from GitHub and writes nothing; it needs GitHub read access.
 An unchanged report makes no edit; missing markers or a failed write stop the
-affected publication. Human gaps append once to the epic's collector, grouped by
-owner, with source lines on tracking issues; the reporter never ticks them.
+affected publication. Human follow-ups have source lines on tracking issues, and
+the epic's collector keeps one reporter-managed line per repository for
+follow-ups not covered by existing per-task rows (which stay in place), grouped
+by owner and rewritten in place with the uncovered count and tracking-issue link
+(a tick survives only when the rendered line is otherwise identical); the
+reporter never ticks items.
 
 ## Mode routing
 
-Detect the situation, then follow the matching reference. For **update** mode,
+Bare `/standardize-repo` starts a fleet run through
+[the fleet-run procedure](references/fleet-run.md): read the configured fleet
+home's inventory, collect the existing questions once, and present the plan.
+The approval digest must come from the user's reply after they have seen that
+plan; the agent never supplies it from its own plan output. Use that reply's
+`--approve-plan` digest to publish the epic and tracking sub-issues. The tool
+prints per-target supervised classification commands and an informational
+explicit issue list with `dispatch_ready: false`; classification is completed
+and verified by the operator's supervised steps, not by the builder. The parent
+uses those approved tracking issues with `/orchestrate` under its
+`standardize-repo` profile after those steps. Resolve the fleet home from
+operator configuration; if absent, ask for its checkout and repository.
+No operational inventory is bundled with this skill.
+
+A request that names one repository (including a trigger phrase such as
+“standardize this repo” with a target) routes to the single-repository form,
+never to the bare fleet run.
+
+Explicit `/standardize-repo <repo-or-path> <new-repo|adopt-existing|update>`
+selects one repository and the named mode below.
+`/standardize-repo <repo-or-path> audit` (or `audit <repo-or-path>`) requests
+only that repository's audit. Ambiguous explicit arguments ask for clarification;
+they never imply permission for fleet writes.
+
+For explicit single-repository invocations, follow the matching reference below.
+For **update** mode,
 read the short [update runbook](references/mode-update.md) first. Read each
 linked step reference only when reaching that step or its recovery case; keep
 the same shell and guarded state across steps. The runbook orders the gates;
-the linked procedures preserve their full rules and commands. Other modes
+the linked procedures preserve their full rules and commands. Update mode's
+guarded procedure runs as `assets/guarded-update.sh` (`prepare`, `discover`,
+`rehearse`, `present`, `apply --pretend`, `apply`, `reconcile` and `promote`,
+with `rollback` for recovery only);
+sourcing its `load` restores the frozen values the later steps use. Other modes
 follow their matching reference file end to end.
 
 | Situation | Mode | Reference |
@@ -168,6 +204,10 @@ differently.
 
 These are load-bearing. Full rationale and edge cases in `references/copier-gotchas.md`.
 
+- **Report skills pin lag at single-repo update handoff** using the shared
+  `task skills:status` source, with one informational line and a separate
+  follow-up offer when behind; see `references/mode-update-handoff.md` §5.
+  Unknown reads stay unknown, and the update does not silently advance the pin.
 - **Run the skills-sync preflight in each fleet lane** using `assets/skills-sync-preflight.sh`; report its JSON and pin-lag row for the tracking issue and follow the run-wide ruling in `assets/fleet-lane-brief.md`.
 - **Check the target release minimum skills pin before Copier** in update and
   adopt-existing modes; follow their preflight for below-minimum and unknown results.
@@ -226,17 +266,23 @@ These are load-bearing. Full rationale and edge cases in `references/copier-gotc
   the output leads with whether the active questions, their choices, and the
   data file are unchanged, naming the earlier template commit; the full table
   still follows. The asset never runs copier. In the interactive new-repo
-  form copier's own prompts are that checkpoint. Claude Code auto-mode's
-  classifier may deny `copier … --trust` outright (it also denies the
-  `--skip-tasks` discovery renders): this checkpoint is where the user settles
-  that — preferably by approving the single run at the prompt, or by adding a
-  `Bash(copier update:*)` / `Bash(copier copy:*)` permission rule, knowing it
-  is a standing, prefix-wide grant that also authorizes every later trusted
-  copier run. **Agents never self-grant permissions**, and a parallel worker
-  prints the set, stops, and returns it to the parent/human instead of
-  confirming. Questions whose default is a Jinja expression (`code_owner`,
-  `claude_authorized_members`) show as `UNRESOLVED` — the gate never renders —
-  and a sensitive one must be stated explicitly before `--confirm` accepts.
+  form copier's own prompts are that checkpoint. The trusted run the human
+  approves at the prompt depends on the mode. In update mode it is
+  `guarded-update.sh apply` (after `apply --pretend`): the asset starts Copier
+  itself and runs the template's `_tasks`, `guarded-update.sh present` prints
+  the table, `present --confirm` records the approval, and `apply` runs
+  `--check` immediately before each Copier run. In adopt-existing and new-repo
+  it is `copier copy --trust`. Claude Code auto-mode's classifier may deny that
+  run outright (it also denies the `--skip-tasks` discovery renders): this
+  checkpoint is where the user settles that, preferably by approving the
+  single run at the prompt. An allowlist such as `Bash(copier copy:*)`, or one
+  covering `guarded-update.sh apply`, is a standing grant that authorizes
+  every later trusted run. **Agents never self-grant permissions**, and a
+  parallel worker prints the set, stops, and returns it to the parent/human
+  instead of confirming. Questions whose default is a Jinja expression
+  (`code_owner`, `claude_authorized_members`) show as `UNRESOLVED` — the gate
+  never renders — and a sensitive one must be stated explicitly before
+  `--confirm` accepts.
 
 - **Validate after every apply.** Re-running `copier` or changing answers can churn
   files — confirm the result with the verification step below before committing.
@@ -269,28 +315,34 @@ After **every** template apply or update — in new-repo, adopt-existing, update
 audit remediation — complete this step before the repository gate. Follow the
 **"Vendor shared agent skills"** item in harmon-init's `docs/CHECKLIST.md` for the
 setup context; do not replace it with hand-copied skills, agents, or consumer-side
-helpers. For vendoring and its checks, use only `task sync:skills`,
-`task verify:skills`, `task verify:skills:offline`, and (in the in-sync case)
-`git ls-remote --tags SOURCE_REPO`.
+helpers. For state classification use the existing `task skills:status` command;
+for vendoring and its checks use `task sync:skills`, `task verify:skills`, and
+`task verify:skills:offline`. Do not add a second classifier. For the informational
+lag report, use the bundled `assets/skills-sync-preflight.sh --lag-only` adapter,
+which reads `task skills:status` without propagating its state exit codes.
 
-Read `.skills-sync.yaml` and its destination provenance. **If the manifest is
-absent** — the repo opted out of skills sync (e.g. `use_skills_sync=false`, as
-general and IaC scaffolds and skills-source repos may) — there is nothing to
-vendor: record `Vendored skills: not configured` in the summary and skip the rest
-of this step. Otherwise report one of these states and take only its matching
-action:
+**If `.skills-sync.yaml` is absent** — the repo opted out of skills sync (e.g.
+`use_skills_sync=false`, as general and IaC scaffolds and skills-source repos
+may) — there is nothing to vendor: record `Vendored skills: not configured` in
+the summary and skip the rest of this step.
 
-1. **Never vendored.** The manifest exists but the skills destination has no
-   `# managed:` provenance line — or, when the manifest has an `agents:` block,
-   its agents destination has none. **Ask for an explicit yes before doing
-   anything.** Explain that vendoring makes the skills drift check live and
-   enforcing: locally via `task ci`, and in CI in the job selected by the
+Otherwise read `.skills-sync.yaml` and run `task skills:status`. Select the action
+below from its `state`, `pinned`, `vendored`, and `latest` fields. The underlying
+status command returns nonzero for `never-vendored`, `pin-moved`, and
+`upstream-newer`; these are state results. An error without a state result is
+indeterminate: report it and stop this step.
+
+1. **Never vendored.** `task skills:status` reports `never-vendored`. **Ask for an
+   explicit yes before doing anything.** Explain that vendoring makes the skills
+   drift check live and enforcing: locally via `task ci`, and in CI in the job selected by the
    [template CI gate placement
    rule](references/standards-catalog.md#template-ci-gate-placement), which the
    consent message must name. If that job does not already run `verify:skills`,
-   say that you will graft `task verify:skills` into it. Also state that the
-   vendored `gauntlet` and `shepherd` become the Dev Loop procedure under
-   `AGENTS.md`. Only after an explicit yes, run:
+   say that you will graft `task verify:skills` into it. Derive the rest of the
+   consent message from the manifest's requested `categories`: only when
+   `universal` is requested, explain that the vendored stage skills become the Dev Loop procedure under `AGENTS.md`. For other
+   categories, name only the requested skills and do not claim that Dev Loop
+   stage skills will be installed. Only after an explicit yes, run:
 
    ```bash
    task sync:skills
@@ -304,8 +356,8 @@ action:
    Commit the materialized result in the same standardize PR as
    `chore(skills): vendor harmon-devkit REF (CATEGORIES)`.
 
-2. **Pin moved.** Provenance is present, but `task verify:skills:offline` fails
-   because the manifest pin and vendored ref differ (normally a Renovate pin bump).
+2. **Pin moved.** `task skills:status` reports `pin-moved` (normally a Renovate
+   pin bump).
    Do not change the pin again; materialize the existing requested pin and run:
 
    ```bash
@@ -317,15 +369,39 @@ action:
    Commit that refresh in the same standardize PR as
    `chore(skills): refresh harmon-devkit OLD to NEW`.
 
-3. **In sync.** Provenance is present and the offline verification passes. Run:
+3. **In sync.** `task skills:status` reports `in-sync` or `upstream-newer`.
+   Matching refs alone do not prove that the managed files match the pin. Run:
 
    ```bash
-   git ls-remote --tags SOURCE_REPO
+   task verify:skills
+   task verify:skills:offline
    ```
 
-   If it shows a release newer than the pin, report it and offer to bump the pin,
-   sync, and commit the refresh. Default to **no**: Renovate owns the bump, and a
-   version pin must never move silently.
+   Only report in sync after both checks succeed. If either fails, report the
+   failure and remediate the drift before repeating both checks; a network
+   failure is indeterminate, never evidence of in-sync bytes.
+
+   Read the source repository explicitly with
+   `yq -r '.source.repo' .skills-sync.yaml` and include it in the report. Use the
+   `latest` field from `task skills:status` for release availability; if it is
+   `unknown`, report that the latest release could not be assessed. From the
+   target repository, run the guarded adapter (resolve `assets/` from this
+   skill's installed directory), also used by the update handoff in §5:
+
+   ```bash
+   assets/skills-sync-preflight.sh --lag-only
+   ```
+
+   Use its `pin`, `latest`, and `pin_lag` fields to report a newer release when
+   `pin_lag` is `behind <tag>`; an unknown or failed read never establishes that
+   the pin is current. For a single-repo **update**, follow
+   `references/mode-update-handoff.md` §5: report one pin-lag line and offer a
+   separate bump/sync follow-up or the next scheduled sync PR. Keep the pin
+   unchanged in the update PR except for its required below-minimum bump. For
+   other modes, when the state is `upstream-newer`, report the newer release and
+   offer to bump the pin, sync, and commit the refresh with explicit consent.
+   Default to **no**: Renovate owns the bump, and a version pin must never move
+   silently.
 
 Vendored skills and agents produced by this step **ride in the standardize PR**.
 They are part of its deliverable, not scratch output to discard or split into a

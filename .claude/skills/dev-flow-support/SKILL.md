@@ -35,7 +35,8 @@ Take the one-time initial reservation once before the slate's first write by run
 `node "$support_dir/run-record.mjs" lock acquire --slate <slate> --session <session> --issues <n,n,…>`
 without capturing its output. Read the single printed token line from that
 output. Pass it literally as `--owner-token <token>` on every later
-run-record.mjs or plan-revise.mjs write, including normal release.
+run-record.mjs or plan-revise.mjs write, including normal release, except
+`plan-revise.mjs membership --close --abandoned`, which takes no owner token.
 Every later `lock acquire` (scope widening or re-acquisition) passes
 `--owner-token <token>`; a tokenless re-acquire of a tokenized lock is refused.
 
@@ -50,7 +51,8 @@ within one process or script only; an export does not survive separate tool
 calls. Re-acquisition requires the token and prints nothing.
 Only the token's SHA-256 digest is
 stored in the lock, status and recovery audit. An unlocked slate refuses
-run-record.mjs and plan-revise.mjs writes with `lock acquire` guidance;
+run-record.mjs and plan-revise.mjs writes with `lock acquire` guidance, except
+that `plan-revise.mjs membership --close --abandoned` runs on an unlocked slate;
 a token-less legacy lock continues to authorize by session with a
 release/re-acquire warning.
 
@@ -67,10 +69,12 @@ per-file mutex and takes no slate lock.
 | `assets/tier-inputs.mjs` | orchestrate, implement | The consumer half of tier resolution: translate an issue's labels (and, on an organization repository, its Risk/Complexity fields in place of rating labels) into `devflow-policy.mjs resolve` flags, reconciling label conflicts and refusing an ambiguous pin; `disclose` renders the PR-body tier disclosure from the reader's output. |
 | `assets/.devflow-conformance-v2.json` | `scripts/test-devflow-conformance.sh` (source tree only) | harmon-init's portable v2 policy corpus, byte-identical and blob-pinned, so the vendored reader is held to harmon-init's answers. |
 | `assets/lane-status.mjs` | lane workers | Atomic `set --file PATH --state STATE --stage STAGE --round N --head SHA --summary TEXT [--request-id ID] [--seq N]` writer. Derive PATH as `<record_directory>/lane-status-<attempt_nonce>.json` from the validated brief envelope. Starts seq at 1; advances exactly one, validates before rename, refuses concurrent writers. An existing invalid file fails closed. A crash may leave `PATH.lock`; the operator reconciles it before retrying. |
-| `assets/validate-result-schemas.mjs` | review, integrate, orchestrate | Schema-check one brief, lane-status, result, adjudication, run, or plan document, plus the receipt checks a raw schema cannot express. A strict integrator receipt supplies the retained run record; non-null Codex cycles also require checker state and checkout for live authentication, while a null cycle is checked against the retained policy without placeholder checker inputs. A required-Codex terminal CI failure remains a blocked diagnostic, not a completed immutable receipt. |
+| `assets/lib/stage-outcome.mjs` | stage primitives | Maps documented primitive exit codes to immutable `stage-outcome.v1` results and projects outcomes to lane-status states. |
+| `assets/validate-result-schemas.mjs` | review, integrate, orchestrate | Schema-check one brief, lane-status, result, adjudication, run, plan, or stage-outcome document, plus the receipt checks a raw schema cannot express. A strict integrator receipt supplies the retained run record; non-null Codex cycles also require checker state and checkout for live authentication, while a null cycle is checked against the retained policy without placeholder checker inputs. A required-Codex terminal CI failure remains a blocked diagnostic, not a completed immutable receipt. |
 | `assets/run-record.mjs` | orchestrate | The run-record writer: stage transitions, interventions (including `--kind prompt --decision approved\|denied --command TEXT [--answered-by orchestrator\|human]`, and a stable ruling snapshot and SHA-256), PR bindings, immutable role-pass receipts (including authenticated integrator evidence), the promotion record (written by whichever session owns integration and decides promotion), and `close` (outcome plus archiving the run's orchestrator files), each through candidate → `validate-result-schemas.mjs run` → rename → readback; `promote` and `close` retire the matching active pointer after validated readback, and `prune` inspects or removes valid terminal pointers; `dev-flow-monitor.sh cancel` records an operator-confirmed absent action on an ended run; also the slate lock both writers take, with audited operator recovery through `lock release --force --reason`. |
 | `../review/assets/record-pass.sh` | review (owning orchestrator) | Chain role-envelope validation, pass receipt, stage ledger, verification-only exit, orchestrator-supplied adjudication and computed exit; forward the owner token to each shared-writer call without persisting it. |
-| `assets/plan-revise.mjs` | orchestrate | Write held-lock `genesis`, `add-issue` with lock-scope widening and resolved lane profile, dated `expand`, and `release`/`done` retirement decisions through candidate → validate → rename → canonical readback; compute intersections and refuse unresolved glob-aware collisions while preserving original fences. `base-move` retains its mechanical-only contract. Exports shared fence coverage helpers for lane provisioning. `handoff` (`--issue N --pr N`) records `handed-off`, releases the Working slot and retains the lane/profile for fix rounds while keeping its wave for prerequisite ordering and records its issue `pr` binding, keeping overlaps and merge dependencies. The session stays idle until lane teardown after merge; `fix-request` holds a pending fix and `reactivate` admits it against Working capacity. Predecessors combine `merge_dependency` and `blocked_by` edges. It appends to the tail of optional `merge_queue` once its predecessors are done or queued, or waits unqueued while a predecessor is live and unqueued. `handoff`, `done` and `release` also append waiting handed-off successors in dependency order, preserving the existing queue order. `queue-order --input FILE` takes `{ "issues": [N, ...] }`, a complete permutation of queued issues with PR bindings preserved; candidate validation refuses dependency inversions. `done` removes a handed-off issue from the queue and drops its overlaps. `base-move` ignores handed-off candidate paths; `--done N` removes merged queue entries and queues newly eligible handoffs. Otherwise it preserves the queue. |
+| `assets/advance-to-integration.sh` → `assets/advance-to-integration.mjs` | orchestrate, review (stage owner) | Chain a converged confidence stage into integration entry in one resumable command: re-run the exit engine on the captured head and require `action: advance` for it, transition to security, run the run policy's `pre_pr` gate (only exit 0 passes), adopt or publish the draft PR and verify `headRefOid` and `isDraft`, transition to integration, then `bind-pr`. It requests no review: its `stage-outcome.v1` result names `drive-codex-cycle.sh` in the `review_trigger` order, or no cycle when `codexRequired` is false. Its header documents usage, exits and resume rules. Every asset it loads resolves beside the copy that runs, so the copy that runs must itself be trusted — the owner's default-branch checkout, or a materialized merge-base copy — with `--repo-root` at the lane worktree, per `AGENTS.md` § Rigor and Strategy. |
+| `assets/plan-revise.mjs` | orchestrate | Write held-lock `genesis`, `add-issue` with lock-scope widening and resolved lane profile, dated `expand`, and `release`/`done` retirement decisions through candidate → validate → rename → canonical readback; compute intersections and refuse unresolved glob-aware collisions while preserving original fences. `base-move` retains its mechanical-only contract. Exports shared fence coverage helpers for lane provisioning. `bind-pr` (`--issue N --pr N`) records the delivery `issue.pr` binding on a live pre-handoff lane without changing `issue.verdict`, releasing the Working slot, or releasing the active claim. `handoff` (`--issue N --pr N --check-result FILE`) validates current passing handoff-check gate evidence (`status: "pass"`, `condition: "ready"\|"promoted"`, 40-hex `head`, `fingerprint`) against the live `OPEN` PR `headRefOid`, releases the branch's claim via `release-claim.sh` under the canonical `{repo, issue, branch}` key shared with `lifecycle-labels.sh` (`park`, `promote`, `close`), verifies both the issue and delivery PR have no surviving `claim:*`/`agent:*` markers, records `handed-off`, releases the Working slot, and retains the lane/profile for fix rounds while keeping its wave for prerequisite ordering, keeping overlaps and merge dependencies. The session stays idle until lane teardown after merge; `fix-request` and `reactivate` accept both retained handed-off lanes (admitting against Working capacity and restoring the claim) and live lanes with bound draft PRs (keeping the active claim and Working slot). Predecessors combine `merge_dependency` and `blocked_by` edges. Handed-off issues (never unhanded bound drafts) append to the tail of optional `merge_queue` once predecessors are done or queued, or wait unqueued while a predecessor is live and unqueued; `wave-release` likewise requires `done` or `handed-off` (bound PR). `handoff`, `done` and `release` also append waiting handed-off successors in dependency order, preserving the existing queue order. `queue-order --input FILE` takes `{ "issues": [N, ...] }`, a complete permutation of queued issues with PR bindings preserved; candidate validation refuses dependency inversions. `done` removes a handed-off issue from the queue and drops its overlaps. `base-move` ignores handed-off candidate paths; `--done N` removes merged queue entries and queues newly eligible handoffs. Otherwise it preserves the queue. |
 | `assets/render-dev-flow.sh` → `assets/render-dev-flow.mjs` | review, integrate, retro | Render a run record into its PR-body and comment projections. |
 | `assets/dev-flow-exit.sh` → `assets/dev-flow-exit.mjs` | review, retro | Compute a confidence stage's exit verdict from the run record. |
 | `assets/lib/toml-lite.mjs` | the readers above | Restricted TOML parser. |
@@ -498,6 +502,106 @@ A consumer that *also* wants the schemas at a stable top-level path may add the
 optional `schemas:` block to its `.skills-sync.yaml`; it is not required, and
 this package does not depend on it.
 
+### Stage outcome contract
+
+`stage-outcome.schema.json` and the byte-identical authoring copy
+`ai/schemas/stage-outcome.schema.json` define the immutable result returned by
+a stage primitive. The `stage-outcome` validator kind checks its structure.
+`assets/lib/stage-outcome.mjs` maps each documented review and integration
+primitive exit code to one of the seven outcomes and its typed `next_action`.
+One table owns every mapping: an unknown primitive or exit is always a
+`terminal-blocker`, and every fixed `progress` row declares its own
+continuation stage. The run-dependent rows, `record-pass.sh` exits 0, 20, and
+25 and `push-fix-round.sh` exit 0, take a validated contextual stage instead.
+The mapper reports retryability only while its caller-supplied,
+validated attempt remains below the row's maximum; a spent bound becomes a
+terminal blocker and an over-budget retry is rejected by the validator.
+`push-fix-round.sh` exit 4 cannot tell a landed, an absent and an indeterminate
+push apart, so before retrying the owner reconciles the attempt and uses a new
+event id for the replacement push.
+
+The drive-cycle rows derive from the cloud-review checker rows, so shared
+exits cannot diverge. The driver consumes only carry's exit 17; pending and
+transient-read outcomes can propagate after a successful carry, and reserve
+exit 18 remains retryable. In
+particular, `record-pass.sh` exit 21 requests judgment, exit 22 blocks a capped
+stage that requires escalation, exits 23 and 24 remain non-terminal, and exit
+25 advances a clean or disabled capped stage. `promote.sh` exit 12 continues
+integration for a fresh readiness audit rather than claiming a completed handoff. Promotion
+exits 10, 15, and 16 are terminal blockers, not approval requests. Completeness
+tests read each primitive's documented exit list and reject both missing and
+extra table rows; the mapper never changes primitive exit codes or performs a
+stage transition.
+
+`advance-to-integration.sh` is itself mapped there: exits 0, 10 and 11 continue
+integration with a detail naming the next step (`drive-codex-cycle.sh` after CI,
+`drive-codex-cycle.sh` now under a with-push trigger order, or no cycle when
+`lib/integration-finder-requirements.mjs` `codexRequired` is false); exit 4 requests judgment
+because a confidence stage is still owed, no advance verdict binds the captured
+head, or the head moved since the gates ran; and exits 2, 3 and 5 are terminal
+blockers for an indeterminate step, a blocked security step (a dirty or moved
+checkout, no `pre_pr` gate, or a gate that did not pass), and a draft that
+could not be published or verified.
+
+`integrate/assets/drive-handoff.sh` is mapped there too. It drives the owner
+half of an integrator pass: validate the bounded result, retain it, record a
+supplied adjudication, publish the round's evidence and render the PR body;
+with `--promote`, it also evaluates `readiness-gate.sh`, catches a behind draft
+up through `update-branch.sh` (with fresh CI via `settle-wait.sh checks` and
+eligible Codex verdict carry via `check-codex-cloud-review.sh carry`), and
+promotes only through `promote.sh`.
+Exit 0 continues integration once those writes are current (or, under
+`--promote`, when a catch-up needs a new review cycle or integrator pass, or
+`promote.sh` exit 12 asks for a fresh `promoted` audit). Exit 20 reports
+`handoff-complete` only when `promote.sh` exits 0. Exit 10 requests judgment
+because the retained result's findings have no recorded adjudication; the
+outcome's evidence names each finding.
+Exits 11 and 12 carry the integrator result's own `wait` and `retry` actions
+unchanged (or `wait` with event `CI checks on <head>` under `--promote` when CI
+checks are still pending on catch-up or at `readiness-gate.sh`; pass
+`--retry-catchup` under `--promote` only after inspecting GitHub when an
+unresolved catch-up left the PR head unmoved). A command timeout also exits 12, with the driver's own
+retry key (`drive-handoff.sh:12`) and the timed-out command in the detail (except
+a `promote.sh` timeout or signal, which reports exit 14 — remote state unknown,
+terminal blocker). If a helper leaves a stale lock, the detail names it and
+explains how to recover. A timeout stops the command's process group. Before the
+run and head bind, a command timeout writes the diagnostic to stderr with no stdout.
+
+The driver forwards SIGINT, SIGTERM and SIGHUP to the command's process group,
+then exits by the received signal with no outcome on stdout. A detached
+watchdog owns the command group and sends SIGKILL immediately when the driver's
+lifeline closes, with up to one second to drain the command's pipes. The watchdog
+reports each launched PGID to the driver, which SIGKILLs the group on an
+unexpected watchdog exit and exits 2 with
+`command watchdog exited unexpectedly`.
+When a command returns, the watchdog makes a best-effort attempt to kill any
+background jobs still in that command's process group. A descendant that
+leaves the group and a write already in flight are outside that guarantee
+([harmon-devkit#2159](https://github.com/evanharmon1/harmon-devkit/issues/2159)).
+A watchdog killed during a command's launch, or killed together with the
+driver, can leave that command's group running.
+
+Exits 2, 13 and 14 are terminal blockers for a failed or
+indeterminate step, a result that is not a handoff (blocked, a stop, no
+collection record, or a duplicate wakeup) and a head or review activity that
+moved since the result's final snapshot. A judgment is requested only for a
+result the driver has retained and whose adjudication is not yet recorded:
+for a findings result the receipt cannot admit, and once an incomplete
+result's adjudication is recorded, exits 11, 12 and 13 name what its
+collection still owes instead. The table
+fixes each exit's outcome class; the driver supplies the specific
+`next_action`: the result's own, what the collection still owes, or the stop
+reason.
+
+The outcome-to-lane projection is: `progress`, `waiting`, and `retryable` →
+`working`; `judgment-needed` → `decision-request`; `approval-blocked` and
+`terminal-blocker` → `blocked`; `handoff-complete` → `handoff`. The outcome
+schema carries a run ID and generation, current head, and evidence references;
+the lane status remains a separate mutable signal. For a `judgment-needed`
+result, copy `next_action.question` to lane-status `request_id` only when it
+contains no carriage return or line feed and at least one non-whitespace
+character; otherwise the consumer projects `blocked`.
+
 ## Per-reviewer integration settings
 
 Keep `finders = ["codex-cloud"]` for ID-only configuration. To declare reviewer
@@ -547,3 +651,21 @@ text and PR text are never override sources. The merge-base policy/reader rule
 still applies; an older governing reader that lacks the new flag must refuse.
 Template-owned schema and registry definitions arrive through harmon-init;
 this package's independent finder fixtures do not replace those definitions.
+
+## Recorded stage labels
+
+`assets/stage-labels.mjs` projects the committed run and owning slate state onto
+the issue and all open same-repository delivery PRs. `run-record.mjs` calls it
+after a transition, PR binding or terminal write; `plan-revise.mjs handoff`
+calls it after committing handoff. The record write succeeds independently of
+GitHub. Retry a warning with `node <support-dir>/stage-labels.mjs reconcile
+--record <record-directory>`; read back its exit status before reporting repair.
+
+The furthest recorded stage determines one of `stage:implement`,
+`stage:challenge`, `stage:review`, `stage:security`, `stage:integration`.
+Kickoff and claim have none. Implement/verify fix transitions retain the furthest
+stage; `fixing` marks implement after a confidence stage, and `verifying` marks
+any verify transition. The next transition replaces activity. Passed handoff
+and terminal outcome clear both families. Lifecycle park/promote/close clears
+them too. `stage:integration` stays through remediation and pull-back. See the
+canonical label lifecycle table for coexistence.

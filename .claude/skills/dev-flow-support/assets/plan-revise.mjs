@@ -13,12 +13,16 @@
 //   plan-revise.mjs done --slate ID --session ID --issue N --reason TEXT [--input DECISIONS] [--policy RESOLVED_JSON_FILE]
 //   plan-revise.mjs fix-request --slate ID --session ID --issue N --reason TEXT
 //   plan-revise.mjs reactivate --slate ID --session ID --issue N [--run-id FRESH] --reason TEXT
-//   plan-revise.mjs handoff --slate ID --session ID --issue N --pr N --reason TEXT [--expected-revision N]
+//   plan-revise.mjs bind-pr --slate ID --session ID --issue N --pr N --reason TEXT
+//   plan-revise.mjs handoff --slate ID --session ID --issue N --pr N --check-result FILE --reason TEXT [--expected-revision N] [--head SHA]
 //   plan-revise.mjs wave-release --slate ID --session ID --wave N --reason TEXT
 //   plan-revise.mjs queue-order --slate ID --session ID --input ORDER --reason TEXT
+//   plan-revise.mjs membership --slate ID --session ID [--owner-token TOKEN] [--close [--abandoned]] [--dry-run]
+// --abandoned asserts that no session will acquire this unlocked slate during close.
 // Selectors accept --repo owner/repo; omitted means the conductor repository.
 // Queue-order input: {issues: [N, "owner/repo#N", ...]}, a permutation of the current queue.
 // All commands accept --at TS; writes after genesis require the held owner token.
+// The exception is membership --close --abandoned on an unlocked slate.
 // Genesis input is planContent, including optional input provenance from slate-input.mjs.
 // Its input field is retained in every complete revision snapshot.
 // Overlaps supply resolution/dependency decisions;
@@ -26,7 +30,9 @@
 // Addition input: {issue, lane, repository_base?: {repo, base_sha}, overlaps?: [...], waves?: [...]}.
 // With --policy, derive the profile from resolved-policy JSON; otherwise the
 // addition must include the legacy profile: {lane, policy}.
-// Replacement atomically updates the run/profile before the old run directory exists.
+// Replacement atomically updates the run/profile if the old run directory is
+// absent or has a readable regular owner-slate file naming a different slate.
+// An existing directory with the same slate, a missing owner, or an invalid owner is refused.
 // Done/release input: {releases?: [{lane, paths}], addition?: ADDITION, waves?: [...]}.
 // A newly introduced receiver uses addition; existing receivers gain dated expansions.
 // Optional waves are the operator's complete placement decision; no wave is guessed.
@@ -73,6 +79,7 @@
 //
 // Exit codes: 0 written, 1 refused, 2 usage.
 
+import { projectRecordBestEffort } from './stage-labels.mjs'
 import { execFileSync } from 'node:child_process'
 import { validateResolvedPolicy } from './devflow-policy.mjs'
 import { pathMatches } from './lib/fence-match.mjs'
@@ -88,6 +95,8 @@ import {
   planGraph, planWire, issueKey, itemKey, itemRepository, originRepository, repository,
   UsageError,
   acquireSlateLock,
+  assertRunIdsAvailable,
+  assertRunOwner,
   chainDigest,
   isBefore,
   parseFlags,
@@ -111,7 +120,7 @@ function readPlanPolicy(policyFile, operatorPins = []) {
   return planPolicy(policy, { operatorPins })
 }
 
-// The caller owns the slate lock. GitHub writes are deliberately reconciled
+// The caller owns the slate lock or is retiring an unlocked slate. GitHub writes are reconciled
 // after the validated plan is durable; `membership` retries an interrupted
 // publication from the complete revision history.
 function membershipIssues(plan) {
@@ -119,6 +128,21 @@ function membershipIssues(plan) {
 }
 
 function membershipKey(issue) { return issue.url.toLowerCase() }
+
+// Each kept body is capped far above any body membershipBody produces; a
+// longer prefix-shaped body is dropped like an unrelated one. The cap is per
+// body, so the projected total still grows with the number of comments and a
+// thread large enough to exceed the buffer fails closed.
+const MEMBERSHIP_BODY_MAX = 1024
+// Trailing whitespace is stripped before the cap with the same character set
+// as JS \s, which activeMemberships' trailing \s* accepts, so every body it
+// accepts is kept; the stripped body still matches the same regex.
+const JS_WHITESPACE = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code)).filter((char) => /\s/.test(char)).join('')
+const MEMBERSHIP_COMMENT_FILTER = '.[] | with_entries(' +
+  `if .key == "body" and (.value | type) == "string" and (.value | startswith("Slate membership:\\n")) then .value |= sub(${JSON.stringify(`[${JS_WHITESPACE}]+\\z`)}; "") else . end | ` +
+  'select(.key == "user" or .key == "author_association" or ' +
+  `(.key == "body" and (.value | type) == "string" and (.value | startswith("Slate membership:\\n")) and (.value | length) <= ${MEMBERSHIP_BODY_MAX}))) | ` +
+  'if (.user | type) == "object" then .user |= {id, login} else . end'
 
 function membershipBody(session, slate, action) {
   return `Slate membership:\n- session: ${session}\n- slate: ${slate}\n- action: ${action}`
@@ -132,6 +156,14 @@ function claimHelperPath(kind) {
   return join(supportDir, relative)
 }
 
+function readinessGateHelperPath() {
+  if (process.env.PLAN_REVISE_READINESS_GATE) {
+    return process.env.PLAN_REVISE_READINESS_GATE
+  }
+  const supportDir = dirname(fileURLToPath(import.meta.url))
+  return join(supportDir, '../../integrate/assets/readiness-gate.sh')
+}
+
 function issueCoordinates(issue) {
   const match = /^https:\/\/github\.com\/([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)\/issues\/([1-9][0-9]*)\/?$/.exec(issue.url)
   const plannedNumber = Number(String(issue.number).split('#').at(-1))
@@ -142,13 +174,13 @@ function issueCoordinates(issue) {
 function releaseClaimForHandoff(issue, lane, pr, reason) {
   const { repo, number } = issueCoordinates(issue)
   const idempotencyKey = createHash('sha256')
-    .update(JSON.stringify({ repo: repo.toLowerCase(), issue: number, branch: lane.branch, pr }))
+    .update(JSON.stringify({ repo: repo.toLowerCase(), issue: Number(number), branch: lane.branch }))
     .digest('hex')
   const releaseReason = `plan-revise handoff PR #${pr} branch ${lane.branch} key=${idempotencyKey}; ${reason}`
   try {
     execFileSync(claimHelperPath('release'), [
       '--repo', repo, '--issue', String(number), '--reason', releaseReason,
-      '--branch', lane.branch, '--idempotency-key', idempotencyKey,
+      '--branch', lane.branch, '--pr', String(pr), '--idempotency-key', idempotencyKey,
     ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   } catch (error) {
     const detail = error.stderr?.toString().trim() || error.message
@@ -160,8 +192,9 @@ function releaseClaimForHandoff(issue, lane, pr, reason) {
     }
   }
   // The helper may preserve claim labels it does not own. Handoff only frees
-  // Working capacity once the live issue has no claim marker, regardless of
-  // whether the helper released a claim or reported a legitimate no-op.
+  // Working capacity once the live issue and its delivery PR have no claim
+  // marker, regardless of whether the helper released a claim or reported a
+  // legitimate no-op.
   let response
   try {
     response = JSON.parse(execFileSync('gh', ['api', `repos/${repo}/issues/${number}`], {
@@ -173,8 +206,101 @@ function releaseClaimForHandoff(issue, lane, pr, reason) {
   if (!response || !Array.isArray(response.labels) || response.labels.some((label) => !label || typeof label.name !== 'string')) {
     throw new Refusal(`handoff claim verification failed for ${repo}#${number}: malformed issue labels response`)
   }
-  const remaining = response.labels.find((label) => label.name.startsWith('claim:'))
+  const remaining = response.labels.find((label) => label.name.startsWith('claim:') || label.name.startsWith('agent:'))
   if (remaining) throw new Refusal(`handoff claim verification failed for ${repo}#${number}: ${remaining.name} remains`)
+
+  const prUrl = issue.url.replace(/\/issues\/[^/]+$/, `/pull/${pr}`)
+  let prResponse
+  try {
+    prResponse = JSON.parse(execFileSync('gh', ['pr', 'view', prUrl, '--json', 'labels'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }))
+  } catch (error) {
+    throw new Refusal(`handoff claim verification failed for ${repo}#${number} PR #${pr}: ${error.stderr?.toString().trim() || error.message}`)
+  }
+  if (!prResponse || !Array.isArray(prResponse.labels) || prResponse.labels.some((label) => !label || typeof label.name !== 'string')) {
+    throw new Refusal(`handoff claim verification failed for ${repo}#${number} PR #${pr}: malformed PR labels response`)
+  }
+  const remainingPr = prResponse.labels.find((label) => label.name.startsWith('claim:') || label.name.startsWith('agent:'))
+  if (remainingPr) throw new Refusal(`handoff claim verification failed for ${repo}#${number} PR #${pr}: ${remainingPr.name} remains`)
+}
+
+function verifyHandoffGateEvidence(issue, pr, args) {
+  const gatePath = args['check-result'] ?? args.gate
+  if (!gatePath) {
+    throw new Refusal('handoff requires current handoff-check gate evidence via --check-result or --gate')
+  }
+  let gate
+  try {
+    gate = JSON.parse(readFileSync(gatePath, 'utf8'))
+  } catch (error) {
+    throw new Refusal(`handoff gate result could not be read: ${error.message}`)
+  }
+  if (!gate || typeof gate !== 'object' || Array.isArray(gate)) {
+    throw new Refusal('handoff gate result must be a JSON object')
+  }
+  if (gate.status !== 'pass') {
+    throw new Refusal(`handoff gate status must be pass (got ${gate.status ?? 'missing'})`)
+  }
+  if (!['ready', 'promoted'].includes(gate.condition)) {
+    throw new Refusal(`handoff gate condition must be ready or promoted (got ${gate.condition ?? 'missing'})`)
+  }
+  if (typeof gate.head !== 'string' || !/^[0-9a-f]{40}$/i.test(gate.head)) {
+    throw new Refusal(`handoff gate requires a 40-hex head SHA (got ${gate.head ?? 'missing'})`)
+  }
+  if (typeof gate.fingerprint !== 'string' || gate.fingerprint.trim().length === 0) {
+    throw new Refusal('handoff gate requires a non-empty fingerprint')
+  }
+  if (args.head !== undefined && String(args.head).toLowerCase() !== gate.head.toLowerCase()) {
+    throw new Refusal(`handoff gate head ${gate.head} does not match --head ${args.head}`)
+  }
+  const gatePr = gate.pr ?? gate.number
+  if (gatePr !== undefined && Number(gatePr) !== pr) {
+    throw new Refusal(`handoff gate PR #${gatePr} does not match --pr ${pr}`)
+  }
+  const { repo } = issueCoordinates(issue)
+  if (gate.repository !== undefined && String(gate.repository).toLowerCase() !== repo.toLowerCase()) {
+    throw new Refusal(`handoff gate repository ${gate.repository} does not match ${repo}`)
+  }
+  const prUrl = issue.url.replace(/\/issues\/[^/]+$/, `/pull/${pr}`)
+  let livePr
+  try {
+    livePr = JSON.parse(execFileSync('gh', ['pr', 'view', prUrl, '--json', 'state,headRefOid'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }))
+  } catch (error) {
+    throw new Refusal(`handoff PR state is indeterminate for PR #${pr}: ${error.stderr?.toString().trim() || error.message}`)
+  }
+  if (livePr?.state !== 'OPEN') {
+    throw new Refusal(`handoff requires an open delivery PR for #${pr} (state=${livePr?.state ?? 'unknown'})`)
+  }
+  if (typeof livePr?.headRefOid !== 'string' || livePr.headRefOid.toLowerCase() !== gate.head.toLowerCase()) {
+    throw new Refusal(`handoff gate head ${gate.head} does not match live PR #${pr} head ${livePr?.headRefOid ?? 'missing'}`)
+  }
+  const gateHelper = readinessGateHelperPath()
+  if (!existsSync(gateHelper)) {
+    throw new Refusal(`handoff readiness-gate helper is missing at ${gateHelper} — cannot verify live fingerprint`)
+  }
+  let fpStdout
+  try {
+    fpStdout = execFileSync(gateHelper, ['fingerprint', '--repo', repo, '--pr', String(pr)], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    })
+  } catch (error) {
+    throw new Refusal(`handoff live fingerprint check failed or indeterminate for ${repo}#${pr}: ${error.stderr?.toString().trim() || error.message}`)
+  }
+  let fpPayload
+  try {
+    fpPayload = JSON.parse(fpStdout)
+  } catch (error) {
+    throw new Refusal(`handoff live fingerprint output is malformed JSON for ${repo}#${pr}: ${error.message}`)
+  }
+  if (!fpPayload || fpPayload.status !== 'fingerprint' || typeof fpPayload.fingerprint !== 'string' || fpPayload.fingerprint.trim().length === 0) {
+    throw new Refusal(`handoff live fingerprint is indeterminate for ${repo}#${pr}`)
+  }
+  if (fpPayload.fingerprint.trim().toLowerCase() !== gate.fingerprint.trim().toLowerCase()) {
+    throw new Refusal(`handoff gate fingerprint ${gate.fingerprint} does not match live PR #${pr} fingerprint ${fpPayload.fingerprint}`)
+  }
 }
 
 function restoreClaimForReactivation(issue, lane, args) {
@@ -197,6 +323,7 @@ function restoreClaimForReactivation(issue, lane, args) {
     '--claim-label', args['claim-label'], '--model-label', args['model-label'],
     '--family', args.family, '--registry-snapshot', args['registry-snapshot'],
   ]
+  if (Number.isInteger(issue.pr) && issue.pr > 0) helperArgs.push('--pr', String(issue.pr))
   if (args['runtime-environment'] !== undefined) helperArgs.push('--runtime-environment', args['runtime-environment'])
   if (args['allow-label-less'] === true) helperArgs.push('--allow-label-less')
   if (args['approve-review-pullback'] === true) helperArgs.push('--approve-review-pullback')
@@ -287,13 +414,22 @@ function recoveredSessions(root, slate, session) {
   return predecessors
 }
 
-export function reconcileMembership({ root, slate, session, issue, action, dryRun = false, github = gh }) {
+export function reconcileMembership({ root, slate, session, issue, action, dryRun = false, github = gh,
+  predecessors, onRetired }) {
   const { repo, number } = githubIssue(issue)
   const read = () => {
     const issueState = JSON.parse(github(['issue', 'view', number, '--repo', repo, '--json', 'labels']))
-    const pages = JSON.parse(github(['api', `repos/${repo}/issues/${number}/comments`, '--paginate', '--slurp']))
-    if (!Array.isArray(pages) || pages.some((page) => !Array.isArray(page))) throw new Refusal('membership: invalid paginated comments')
-    return { labels: issueState.labels, comments: pages.flat() }
+    // Project each page in gh so large comment bodies stay out of
+    // execFileSync's 1 MiB default buffer (gh rejects --slurp with --jq).
+    // Every comment is kept, with key presence intact for activeMemberships'
+    // trust rules; only a capped membership-shaped body is kept, since no other
+    // body can match. The total still grows with the comment count and fails
+    // closed if it exceeds the buffer.
+    const output = github(['api', `repos/${repo}/issues/${number}/comments?per_page=100`, '--paginate', '--jq', MEMBERSHIP_COMMENT_FILTER])
+    let comments
+    try { comments = output.split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line)) } catch { comments = null }
+    if (!comments || comments.some((comment) => !comment || typeof comment !== 'object' || Array.isArray(comment))) throw new Refusal('membership: invalid paginated comments')
+    return { labels: issueState.labels, comments }
   }
   const available = JSON.parse(github(['label', 'list', '--repo', repo, '--limit', '1000', '--json', 'name']))
   if (!available.some((label) => label.name === 'slated')) return `membership: ${repo} has no slated label; skipped`
@@ -314,9 +450,10 @@ export function reconcileMembership({ root, slate, session, issue, action, dryRu
     mkdirSync(join(root, 'locks', 'sessions', slate), { recursive: true })
     writeFileSync(join(root, 'locks', 'sessions', slate, session), `${session}\n`)
   }
-  const post = (commentBody) => {
+  const post = (commentBody, retiredSession) => {
     const previousCount = snapshot.comments.length
     github(['issue', 'comment', number, '--repo', repo, '--body', commentBody])
+    if (retiredSession !== undefined) onRetired?.(retiredSession)
     snapshot = read()
     const appended = snapshot.comments.slice(previousCount).find((comment) => comment.body === commentBody)
     if (appended?.user?.login) viewerLogins.set(github, appended.user.login)
@@ -324,18 +461,18 @@ export function reconcileMembership({ root, slate, session, issue, action, dryRu
   const retiredKeys = new Set()
   const retirePredecessors = () => {
     const currentActive = statesFor(snapshot.comments)
-    for (const prior of recoveredSessions(root, slate, session)) {
+    for (const prior of predecessors ?? recoveredSessions(root, slate, session)) {
       const priorKey = `${prior}\0${slate}`
       if (currentActive.get(priorKey) === true && !retiredKeys.has(priorKey)) {
         retiredKeys.add(priorKey)
-        post(membershipBody(prior, slate, 'remove'))
+        post(membershipBody(prior, slate, 'remove'), prior)
       }
     }
   }
   retirePredecessors()
   const active = statesFor(snapshot.comments)
   if ((active.get(key) === true) !== (action === 'add') || !active.has(key)) {
-    post(body)
+    post(body, action === 'remove' && active.get(key) === true ? session : undefined)
     retirePredecessors()
   }
   snapshot = read()
@@ -388,15 +525,50 @@ export function membershipActions(document, root, close) {
 }
 
 function membershipCommand(args) {
+  if (args.abandoned && !args.close) throw new UsageError('--abandoned requires --close')
   const { root } = stateRoot()
   const slate = requireId('slate', args.slate), session = requireId('session', args.session)
   const canonical = join(root, 'slates', slate, 'plan.json')
   validateFile('plan', canonical, 'membership plan')
-  acquireSlateLock({ root, slate, session, ownerToken: args['owner-token'] })
   return withMutex(canonical, () => {
     const document = readJson(canonical, 'membership plan')
-    return membershipActions(document, root, args.close).map(({ issue, action }) =>
-      reconcileMembership({ root, slate, session, issue, action, dryRun: args['dry-run'] })).join('\n')
+    const reconcile = (issue, action, retirement = {}) =>
+      reconcileMembership({ root, slate, session, issue, action, dryRun: args['dry-run'], ...retirement })
+    if (args.abandoned) {
+      const locks = join(root, 'locks')
+      mkdirSync(locks, { recursive: true })
+      const registry = join(locks, 'registry')
+      const lockFile = join(locks, `${slate}.json`)
+      const { issues, predecessors } = withMutex(registry, () => {
+        if (existsSync(lockFile)) throw new Refusal(`membership: slate ${slate} is locked; --abandoned requires an unlocked slate`)
+        if (!existsSync(join(locks, 'sessions', slate, session))) {
+          throw new Refusal(`membership: no published session ${session} recorded for unlocked slate ${slate}`)
+        }
+        return {
+          issues: membershipActions(document, root, true).map(({ issue }) => issue),
+          predecessors: recoveredSessions(root, slate, session),
+        }
+      })
+      const retired = []
+      let output
+      let failure
+      try {
+        output = issues.map((issue) => reconcile(issue, 'remove', {
+          predecessors,
+          onRetired: (prior) => retired.push(`${issue.url} (slate ${slate}, session ${prior})`),
+        })).join('\n')
+      } catch (error) {
+        failure = error
+      }
+      if (withMutex(registry, () => existsSync(lockFile))) {
+        const markers = retired.length ? retired.join('\n- ') : 'none'
+        throw new Refusal(`membership: warning: slate ${slate} was acquired during --abandoned close; the new owner should check and republish retired markers:\n- ${markers}${failure ? `\n${failure.message}` : ''}`)
+      }
+      if (failure) throw failure
+      return output
+    }
+    acquireSlateLock({ root, slate, session, ownerToken: args['owner-token'] })
+    return membershipActions(document, root, args.close).map(({ issue, action }) => reconcile(issue, action)).join('\n')
   })
 }
 
@@ -945,9 +1117,8 @@ function decisionWrite(command, args) {
   if (['genesis', 'add-issue', 'queue-order'].includes(command) && !args.input) throw new UsageError('--input is required')
   if (command === 'genesis' && !args['owner-token']) throw new Refusal('genesis requires --owner-token for an already-held lock')
   mkdirSync(dirname(canonical), { recursive: true })
-  const withAdmissionMutex = (operation) => ['reactivate', 'fix-request', 'handoff', 'add-issue', 'replace-unprovisioned'].includes(command)
-    ? withMutex(join(root, 'dispatch'), operation) : operation()
-  return withMutex(canonical, () => withAdmissionMutex(() => {
+  let projectionDirectory
+  const summary = withMutex(canonical, () => {
     if (command === 'genesis' && existsSync(canonical)) throw new Refusal(`slate ${slate} already has a plan`)
     if (command !== 'genesis' && !existsSync(canonical)) throw new Refusal(`no plan for slate ${slate}`)
     if (command !== 'genesis') validateFile('plan', canonical, 'existing plan')
@@ -1001,8 +1172,19 @@ function decisionWrite(command, args) {
       fields(input, [], 'replace-unprovisioned input')
       const lane = plan.lanes.find((lane) => lane.lane === args.lane)
       if (!lane || (args.repo !== undefined && itemRepository(plan, lane) !== repository(args.repo))) throw new Refusal('unknown live lane in selected repository')
-      if (pathExists(join(root, 'runs', requireId('run-id', lane.run_id)))) throw new Refusal('previous run directory exists; cannot replace provisioned lane')
+      const previousRun = join(root, 'runs', requireId('run-id', lane.run_id))
+      if (pathExists(previousRun)) {
+        let owner
+        try {
+          const ownerFile = join(previousRun, 'owner-slate')
+          if (lstatSync(ownerFile).isFile()) owner = requireId('owner-slate', readFileSync(ownerFile, 'utf8').trim())
+        } catch {
+          // Missing, unreadable or malformed ownership cannot prove a foreign run.
+        }
+        if (owner === undefined || owner === slate) throw new Refusal('previous run directory exists; cannot replace provisioned lane')
+      }
       const next = requireId('run-id', args['run-id'])
+      assertRunOwner(root, slate, next)
       if (next === lane.run_id || document.revisions.some(({ plan }) => [...plan.lanes, ...(plan.retained_lanes ?? []).map((entry) => entry.lane)].some((entry) => entry.run_id === next)) || pathExists(join(root, 'runs', next))) throw new Refusal('replacement requires a fresh unused run_id')
       if (!plan.lane_profiles) throw new Refusal('replacement requires complete lane_profiles')
       if (!args.policy) throw new UsageError('--policy is required (resolved-policy JSON)')
@@ -1038,51 +1220,102 @@ function decisionWrite(command, args) {
       const lane = workingLanes(plan).find((entry) => entry.lane === args.lane)
       if (args.repo !== undefined && (!lane || itemRepository(plan, lane) !== repository(args.repo))) throw new Refusal('expand repository does not match lane')
       expandLane(plan, requireId('lane', args.lane), args.path, at, args.reason)
+    } else if (command === 'bind-pr') {
+      fields(input, [], 'bind-pr input')
+      const number = selection(), pr = Number(args.pr)
+      if (!Number.isInteger(pr) || pr < 1) throw new UsageError('--pr must be a positive PR number')
+      const liveLane = plan.lanes.find((lane) => lane.issue === number)
+      const issue = plan.issues.find((entry) => entry.number === number)
+      if (!liveLane || !issue || issue.verdict === 'done' || issue.verdict === 'handed-off') {
+        throw new Refusal(`issue #${number} has no live pre-handoff lane`)
+      }
+      if (issue.pr !== undefined && issue.pr !== pr) {
+        throw new Refusal(`issue #${number} is already bound to PR #${issue.pr}`)
+      }
+      if ((plan.merge_queue ?? []).some((entry) => itemRepository(plan, entry) === itemRepository(plan, { repo: args.repo }) && entry.pr === pr) ||
+          plan.issues.some((entry) => itemRepository(plan, entry) === itemRepository(plan, { repo: args.repo }) && entry.number !== number && entry.pr === pr)) {
+        throw new Refusal(`duplicate PR ${pr}`)
+      }
+      issue.pr = pr
     } else if (command === 'fix-request' || command === 'reactivate') {
       const number = selection()
       const retained = plan.retained_lanes?.find((entry) => entry.lane.issue === number)
+      const liveLane = plan.lanes.find((entry) => entry.issue === number)
       const issue = plan.issues.find((entry) => entry.number === number)
-      if (!retained || issue?.verdict !== 'handed-off') throw new Refusal('fix round requires a retained handed-off lane')
+      const isRetained = Boolean(retained && issue?.verdict === 'handed-off')
+      const isBoundLive = Boolean(!retained && liveLane && issue && Number.isInteger(issue.pr) && issue.pr > 0 && issue.verdict !== 'done' && issue.verdict !== 'handed-off')
+      if (!isRetained && !isBoundLive) {
+        throw new Refusal('fix round requires a retained handed-off lane or a live lane with a bound draft PR')
+      }
       const url = issue.url.replace(/\/issues\/[^/]+$/, `/pull/${issue.pr}`)
       let pr
-      try { pr = JSON.parse(execFileSync('gh', ['pr', 'view', url, '--json', 'state'], { encoding: 'utf8' })) }
+      try { pr = JSON.parse(execFileSync('gh', ['pr', 'view', url, '--json', 'state,isDraft'], { encoding: 'utf8' })) }
       catch { throw new Refusal('fix round PR state is indeterminate') }
       if (pr.state !== 'OPEN') throw new Refusal('fix round requires an open delivery PR')
+      if (isBoundLive && pr.isDraft === false) throw new Refusal('fix round requires a draft delivery PR')
       if (command === 'fix-request') {
-        if (retained.state === 'working') throw new Refusal('lane already holds a Working slot')
-        retained.state = 'pending'
+        if (isRetained) {
+          if (retained.state === 'working') throw new Refusal('lane already holds a Working slot')
+          retained.state = 'pending'
+        }
       } else {
-        if (retained.state !== 'pending') throw new Refusal('reactivation requires a pending fix request')
-        reactivationClaim = { issue, lane: retained.lane }
-        const candidate = planWire(plan)
-        const lane = candidate.retained_lanes.find((entry) => entry.lane.lane === retained.lane.lane).lane
-        assertDispatchCapacity(root, candidate, lane, slate)
-        const previousFile = join(root, 'runs', retained.lane.run_id, 'run.json')
-        let previous
-        if (existsSync(previousFile) || args['run-id']) {
-          validateFile('run', previousFile, 'previous run')
-          previous = readJson(previousFile, 'previous run')
+        if (isRetained) {
+          if (retained.state !== 'pending') throw new Refusal('reactivation requires a pending fix request')
+          reactivationClaim = { issue, lane: retained.lane, restoreClaim: true }
+          const candidate = planWire(plan)
+          const lane = candidate.retained_lanes.find((entry) => entry.lane.lane === retained.lane.lane).lane
+          assertDispatchCapacity(root, candidate, lane, slate)
+          const previousFile = join(root, 'runs', retained.lane.run_id, 'run.json')
+          let previous
+          if (existsSync(previousFile) || args['run-id']) {
+            validateFile('run', previousFile, 'previous run')
+            previous = readJson(previousFile, 'previous run')
+          }
+          if (!args['run-id'] && previous?.outcome != null) throw new Refusal('terminal previous run requires reactivate --run-id for a fresh fix run')
+          if (args['run-id']) {
+            if (previous.outcome === null) throw new Refusal('a fresh run requires a terminal previous run')
+            const next = requireId('run-id', args['run-id'])
+            assertRunOwner(root, slate, next)
+            if (existsSync(join(root, 'runs', next))) throw new Refusal('fresh run already exists')
+            retained.lane.fence = effectiveFence(retained.lane)
+            retained.lane.expansions = []
+            retained.lane.run_id = next
+          }
+          retained.state = 'working'
+        } else {
+          const claimFlags = ['claim-record-file', 'claim-label', 'model-label', 'family', 'registry-snapshot', 'runtime-environment', 'allow-label-less', 'approve-review-pullback']
+          reactivationClaim = { issue, lane: liveLane, restoreClaim: claimFlags.some((flag) => args[flag] !== undefined) }
+          const candidate = planWire(plan)
+          const lane = candidate.lanes.find((entry) => entry.lane === liveLane.lane)
+          assertDispatchCapacity(root, candidate, lane, slate)
+          const previousFile = join(root, 'runs', liveLane.run_id, 'run.json')
+          let previous
+          if (existsSync(previousFile) || args['run-id']) {
+            validateFile('run', previousFile, 'previous run')
+            previous = readJson(previousFile, 'previous run')
+          }
+          if (!args['run-id'] && previous?.outcome != null) throw new Refusal('terminal previous run requires reactivate --run-id for a fresh fix run')
+          if (args['run-id']) {
+            if (previous.outcome === null) throw new Refusal('a fresh run requires a terminal previous run')
+            const next = requireId('run-id', args['run-id'])
+            assertRunOwner(root, slate, next)
+            if (existsSync(join(root, 'runs', next))) throw new Refusal('fresh run already exists')
+            liveLane.fence = effectiveFence(liveLane)
+            liveLane.expansions = []
+            liveLane.run_id = next
+          }
         }
-        if (!args['run-id'] && previous?.outcome != null) throw new Refusal('terminal previous run requires reactivate --run-id for a fresh fix run')
-        if (args['run-id']) {
-          if (previous.outcome === null) throw new Refusal('a fresh run requires a terminal previous run')
-          const next = requireId('run-id', args['run-id'])
-          if (existsSync(join(root, 'runs', next))) throw new Refusal('fresh run already exists')
-          retained.lane.fence = effectiveFence(retained.lane)
-          retained.lane.expansions = []
-          retained.lane.run_id = next
-        }
-        retained.state = 'working'
       }
     } else if (command === 'handoff') {
       fields(input, [], 'handoff input')
       const number = selection(), pr = Number(args.pr)
       if (!Number.isInteger(pr) || pr < 1) throw new UsageError('--pr must be a positive PR number')
       if (!plan.lanes.some((lane) => lane.issue === number) && !plan.retained_lanes?.some((entry) => entry.lane.issue === number)) throw new Refusal(`issue #${number} has no live source lane`)
-      if (plan.retained_lanes?.some((entry) => entry.lane.issue === number) && plan.issues.find((issue) => issue.number === number)?.pr !== pr) throw new Refusal('re-handoff must retain the delivery PR binding')
-      const repeat = plan.retained_lanes?.some((entry) => entry.lane.issue === number) && plan.issues.find((issue) => issue.number === number)?.pr === pr
+      const targetIssue = plan.issues.find((issue) => issue.number === number)
+      if (targetIssue?.pr !== undefined && targetIssue.pr !== pr) throw new Refusal('handoff must retain the delivery PR binding')
+      const repeat = plan.retained_lanes?.some((entry) => entry.lane.issue === number) && targetIssue?.pr === pr
       if (!repeat && ((plan.merge_queue ?? []).some((entry) => itemRepository(plan, entry) === itemRepository(plan, { repo: args.repo }) && entry.pr === pr) ||
-          plan.issues.some((issue) => itemRepository(plan, issue) === itemRepository(plan, { repo: args.repo }) && issue.verdict === 'handed-off' && issue.pr === pr))) {
+          plan.issues.some((issue) => itemRepository(plan, issue) === itemRepository(plan, { repo: args.repo }) && issue.number !== number && issue.pr === pr))) {
         throw new Refusal(`duplicate PR ${pr}`)
       }
       const retained = plan.retained_lanes?.find((entry) => entry.lane.issue === number)
@@ -1093,9 +1326,10 @@ function decisionWrite(command, args) {
         throw new Refusal('handoff --expected-revision does not match the current plan revision; repeat the live handoff check')
       }
       const lane = plan.lanes.find((entry) => entry.issue === number) ?? retained.lane
-      releaseClaimForHandoff(plan.issues.find((issue) => issue.number === number), lane, pr, args.reason)
+      verifyHandoffGateEvidence(targetIssue, pr, args)
+      releaseClaimForHandoff(targetIssue, lane, pr, args.reason)
       retireIssue(plan, number, 'handed-off')
-      plan.issues.find((issue) => issue.number === number).pr = pr
+      targetIssue.pr = pr
     } else if (command === 'wave-release') {
       fields(input, [], 'wave-release input')
       const number = Number(args.wave)
@@ -1142,6 +1376,11 @@ function decisionWrite(command, args) {
     const prev_digest = last?.digest ?? 'genesis'
     const reason = command === 'wave-release' ? `wave-release: ${args.reason}` : args.reason
     wire = planWire(plan)
+    const previousRuns = new Set([
+      ...(last?.plan.lanes ?? []), ...(last?.plan.retained_lanes ?? []).map((entry) => entry.lane),
+    ].map((lane) => lane.run_id))
+    const newRuns = new Set([...wire.lanes, ...(wire.retained_lanes ?? []).map((entry) => entry.lane)]
+      .map((lane) => lane.run_id).filter((runId) => !previousRuns.has(runId)))
     const entry = { seq, prev_digest, at, reason, plan: wire }
     entry.digest = chainDigest({ seq, plan: wire, at, reason }, prev_digest)
     document.revisions.push(entry)
@@ -1156,32 +1395,45 @@ function decisionWrite(command, args) {
         unlinkSync(candidate)
       }
     }
-    if (command === 'reactivate') {
-      restoreClaimForReactivation(reactivationClaim.issue, reactivationClaim.lane, args)
+    const publish = () => {
+      assertRunIdsAvailable(root, slate, newRuns)
+      // Fresh reactivation restores its claim under dispatch to preserve the checked reservation until publication.
+      if (reactivationClaim?.restoreClaim) {
+        restoreClaimForReactivation(reactivationClaim.issue, reactivationClaim.lane, args)
+      }
+      // Prove the complete candidate valid before reserving additional issues.
+      if (command === 'add-issue' || input.addition) {
+        acquireSlateLock({ root, slate, session, ownerToken: args['owner-token'],
+          issues: [...new Set([...held.issues, ...plan.issues.map((issue) => issue.number)])] })
+      }
+      writeValidated('plan', canonical, document)
     }
-    // Prove the complete candidate valid before reserving any additional
-    // issues. A refused revision must leave the held reservation unchanged.
-    if (command === 'add-issue' || input.addition) {
-      acquireSlateLock({ root, slate, session, ownerToken: args['owner-token'],
-        issues: [...new Set([...held.issues, ...plan.issues.map((issue) => issue.number)])] })
+    // Keep the outer plan lock through membership sync. Dispatch only
+    // serializes publication of revisions that introduce run IDs.
+    if (newRuns.size > 0) withMutex(join(root, 'dispatch'), publish)
+    else publish()
+    if (command === 'handoff') {
+      const lane = plan.retained_lanes?.find((entry) => entry.lane.issue === selection())?.lane
+      if (lane) projectionDirectory = join(root, 'runs', lane.run_id)
     }
-    writeValidated('plan', canonical, document)
     const synced = syncRevision(root, slate, session, last?.plan, wire)
     return `appended revision ${seq}: ${command}${synced ? `\n${synced}` : ''}`
-  }))
+  })
+  if (projectionDirectory) projectRecordBestEffort(projectionDirectory)
+  return summary
 }
 
 function main(argv) {
   const [command, ...rest] = argv
   if (command === 'overlap' && rest.length === 1 && rest[0] === '--help') return 'plan-revise.mjs overlap --slate ID --session ID --owner-token TOKEN --lane-a ID --lane-b ID --path PATH... --resolution serialize|split --before N --after N --reason TEXT [--repo OWNER/REPO]'
-  const usage = 'plan-revise.mjs genesis|overlap|add-issue|expand|release|done|handoff|fix-request|reactivate|wave-release|queue-order|replace-unprovisioned|base-move|membership … (see the header)'
-  if (!['genesis', 'add-issue', 'overlap', 'expand', 'release', 'done', 'handoff', 'fix-request', 'reactivate', 'wave-release', 'queue-order', 'replace-unprovisioned', 'base-move', 'membership'].includes(command)) throw new UsageError(usage)
-  if (command === 'membership') return membershipCommand(parseFlags(rest, new Set(['slate', 'session', 'owner-token']), new Set(['close', 'dry-run'])))
+  const usage = 'plan-revise.mjs genesis|overlap|add-issue|expand|release|done|bind-pr|handoff|fix-request|reactivate|wave-release|queue-order|replace-unprovisioned|base-move|membership … (see the header)'
+  if (!['genesis', 'add-issue', 'overlap', 'expand', 'release', 'done', 'bind-pr', 'handoff', 'fix-request', 'reactivate', 'wave-release', 'queue-order', 'replace-unprovisioned', 'base-move', 'membership'].includes(command)) throw new UsageError(usage)
+  if (command === 'membership') return membershipCommand(parseFlags(rest, new Set(['slate', 'session', 'owner-token']), new Set(['close', 'abandoned', 'dry-run'])))
   const allowed = command === 'base-move'
     ? ['repo', 'repo-root', 'slate', 'session', 'owner-token', 'new-base', 'input', 'reason', 'done', 'reverified', 'at', 'milestone', 'issues']
     : ['slate', 'session', 'owner-token', 'reason', 'at', 'repo',
       ...({ genesis: ['input'], 'add-issue': ['input', 'policy'], 'replace-unprovisioned': ['lane', 'run-id', 'policy'], overlap: ['lane-a', 'lane-b', 'path', 'resolution', 'before', 'after'], expand: ['lane', 'path'],
-        release: ['issue', 'lane', 'path', 'input'], done: ['issue', 'input', 'policy'], handoff: ['issue', 'pr', 'expected-revision'], 'fix-request': ['issue'],
+        release: ['issue', 'lane', 'path', 'input'], done: ['issue', 'input', 'policy'], 'bind-pr': ['issue', 'pr'], handoff: ['issue', 'pr', 'expected-revision', 'check-result', 'gate', 'head'], 'fix-request': ['issue'],
         reactivate: ['issue', 'run-id', 'claim-record-file', 'claim-label', 'model-label', 'family', 'runtime-environment', 'registry-snapshot', 'allow-label-less', 'approve-review-pullback'],
         'wave-release': ['wave'], 'queue-order': ['input'] }[command])]
   const args = parseScopeFlags(parseFlags(rest, new Set(allowed), new Set(['allow-label-less', 'approve-review-pullback']), new Set(['done', 'path', 'reverified'])))

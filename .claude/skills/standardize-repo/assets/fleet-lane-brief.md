@@ -59,13 +59,17 @@ work; silence is never an answer. Only the parent obtains maintainer rulings,
 updates the versioned decisions file, and re-briefs the lane with the new snapshot.
 Do not edit the decisions file or self-confirm an answer.
 
-Probe in the lane; GitHub-side configuration writes run from the parent,
-serialized per owner after the default branch is proven at the selected release.
-Return probe rows (item, evidence, class, proposed action, pending status) to the
-parent. Approval of a surface never delegates the write to a lane. For Copier,
+Run the [reconcile probe](../references/fleet-report.md#reconcile-probe) and
+[Renovate health probe](../references/fleet-report.md#renovate-health-probe) in
+the target checkout using the mode's final reconcile step, and combine their
+JSON arrays as `reconcile` to return to the parent. GitHub-side configuration writes run from the
+parent, serialized per owner after the default branch is proven at the
+selected release. Approval of a surface never delegates the write to a lane.
+For Copier,
 present the complete answers and return the confirmation request to the parent;
-never run `confirm-answers.sh --confirm` yourself or treat a decision citation as
-its confirmation receipt. The existing trusted-render checks still apply.
+never run `confirm-answers.sh --confirm` yourself, nor
+`guarded-update.sh present --confirm`, or treat a decision citation as its
+confirmation receipt. The existing trusted-render checks still apply.
 
 ## Release-approved security surfaces
 
@@ -81,12 +85,16 @@ never blanket permission. Credential-store writes remain human-only.
 
 {{review-scope}}
 
-Use the same rendered scope for local review, the PR body's `## Review scope`,
-and the canonical guidelines carrier; never change branch-local reviewer
-configuration to choose the review. Judge release application, preservation of
-customizations, answers, conflict resolutions, repo-owned wiring and coherent
-pins. Template-content findings are filed upstream by default, but confirmed
-P0/P1 findings affecting this repository still block under the target policy.
+The parent fills this slot with the complete renderer output described in
+[`references/fleet-decisions.md`](../references/fleet-decisions.md#standardize-review-scope).
+Use the same rendered scope for local review and the PR body's `## Review scope`
+section.
+Use the same release commit and renderer at PR handoff. The scope comes from
+the pinned release's canonical guidelines carrier. Keep reviewer configuration
+under the normal template render. Judge release application, preservation of
+customizations, answers, conflict resolutions, repo-owned wiring and coherent pins.
+Template-content findings are filed upstream by default, but confirmed P0/P1
+findings affecting this repository still block under the target policy.
 
 A CI job the lane adds gets **only the setup its own tasks need**. Derive setup
 from the tasks that job actually invokes; do not copy another job's host
