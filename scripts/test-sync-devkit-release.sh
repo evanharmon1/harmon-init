@@ -554,6 +554,11 @@ jq -e '.labels | type == "array"' consumer-reply.json >/dev/null
 CONTRACT
     case "$mode" in
     old-contract) echo needs-review >"$dir/consumer-reply.json" ;;
+    renamed-helper-permission)
+        # A pin after the stage:integration rename may ship only the new helper.
+        mv "$dir/.claude/skills/track-work/assets/clear-needs-review.sh" "$dir/.claude/skills/track-work/assets/clear-stage-integration.sh"
+        printf 'permissions: {pull-requests: read}\njobs: {cleanup: {runs-on: ubuntu-latest}}\n' >"$dir/.github/workflows/claim-release.yml"
+        ;;
     missing-test) rm "$dir/scripts/test-claim-release-merged.sh" ;;
     permission) printf 'permissions: {pull-requests: read}\njobs: {cleanup: {runs-on: ubuntu-latest}}\n' >"$dir/.github/workflows/claim-release.yml" ;;
     job-permission) printf 'permissions: {pull-requests: write}\njobs: {cleanup: {permissions: {contents: read}}}\n' >"$dir/.github/workflows/claim-release.yml" ;;
@@ -1045,7 +1050,7 @@ rc="$(run_helper "$fix" run v0.9.0)"
 ! logged "gh pr" || fail "a failing sync still touched a PR"
 
 start "consumer compatibility blocks new and existing PRs before publication"
-for mode in old-contract missing-test permission job-permission read-all empty invalid job-read-all job-empty job-invalid job-null unowned-write fixed write-all job-write-all; do
+for mode in old-contract missing-test permission renamed-helper-permission job-permission read-all empty invalid job-read-all job-empty job-invalid job-null unowned-write fixed write-all job-write-all; do
     for existing in no yes; do
         fix="$(new_fixture "compatibility_${mode}_${existing}")"
         seed_compatibility_contract "$fix" "$mode"

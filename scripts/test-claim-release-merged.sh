@@ -274,6 +274,9 @@ fi
 workflow=.github/workflows/claim-release.yml
 helper=.claude/skills/track-work/assets/clear-needs-review.sh
 stage_helper=.claude/skills/track-work/assets/clear-stage-integration.sh
+# Every cleanup call site prefers clear-stage-integration.sh and falls back to
+# clear-needs-review.sh, the only helper a pin before the rename vendors.
+helpers='clear-stage-integration.sh clear-needs-review.sh'
 helper_impl="$helper"
 cleanup_label=needs-review
 retained_sentinel=NEEDS-REVIEW-RETAINED
@@ -343,7 +346,7 @@ STUB
         'template/.github/workflows/[% if claim_release_available %]claim-release.yml[% endif %].jinja'; do
         [ -f "$workflow" ] || continue
         for job in on-issue-closed on-pr-closed-unmerged on-pr-merged; do
-            JOB="$job" yq -r '.jobs[strenv(JOB)].steps[] | select(.name // "" | test("^Clear needs-review")) | .run' \
+            JOB="$job" yq -r '.jobs[strenv(JOB)].steps[] | select(.name // "" | test("^Clear stage:integration")) | .run' \
                 "$workflow" >"$fixture/clear.sh"
             [ -s "$fixture/clear.sh" ] || fail "$workflow $job missing cleanup step"
             # Gate regressions are security relevant: check placement, trusted
@@ -357,7 +360,7 @@ STUB
                     fail "$workflow $job lost same-repository filter"
             fi
             if grep -Fq '${{' "$fixture/clear.sh"; then fail "event expression inside run block"; fi
-            cleanup_if="$(JOB="$job" yq -r '.jobs[strenv(JOB)].steps[] | select(.name // "" | test("^Clear needs-review")) | .if' "$workflow")"
+            cleanup_if="$(JOB="$job" yq -r '.jobs[strenv(JOB)].steps[] | select(.name // "" | test("^Clear stage:integration")) | .if' "$workflow")"
             [ "$cleanup_if" = '${{ !cancelled() }}' ] || fail "$workflow $job cleanup must run even if release is skipped or fails"
             bases=main
             if [ "$job" = on-pr-merged ]; then
@@ -389,8 +392,8 @@ STUB
                     export FIX="$fixture" RELEASE_LOG="$fixture/releases" RELEASE_STATE="$fixture/release-state"
                     export PATH="$fixture/bin:$PATH"
                     export CLAIM_RELEASE_EVENT CLAIM_RELEASE_ACTION
-                    CLAIM_RELEASE_EVENT="$(JOB="$job" yq -r '.jobs[strenv(JOB)].steps[] | select(.name // "" | test("^Clear needs-review")) | .env.CLAIM_RELEASE_EVENT // "merged"' "$workflow")"
-                    CLAIM_RELEASE_ACTION="$(JOB="$job" yq -r '.jobs[strenv(JOB)].steps[] | select(.name // "" | test("^Clear needs-review")) | .env.CLAIM_RELEASE_ACTION // "release"' "$workflow")"
+                    CLAIM_RELEASE_EVENT="$(JOB="$job" yq -r '.jobs[strenv(JOB)].steps[] | select(.name // "" | test("^Clear stage:integration")) | .env.CLAIM_RELEASE_EVENT // "merged"' "$workflow")"
+                    CLAIM_RELEASE_ACTION="$(JOB="$job" yq -r '.jobs[strenv(JOB)].steps[] | select(.name // "" | test("^Clear stage:integration")) | .env.CLAIM_RELEASE_ACTION // "release"' "$workflow")"
                     # The Refs case has no API closing links: it MUST use the
                     # shared body parser; include a hostile cross-repo link too.
                     export GH_LINKS='[{"number":99,"url":"https://github.com/other/repo/issues/99"}]'
@@ -450,15 +453,21 @@ STUB
                             fail "$job stale or closed-issue cleanup failed"
                         [ ! -s "$fixture/writes" ] || fail "$job cleared a stale event or closed merged reference"
                     fi
-                    if [ -f "$fixture/.claude/skills/track-work/assets/clear-needs-review.sh" ]; then
-                        mv "$fixture/.claude/skills/track-work/assets/clear-needs-review.sh" "$fixture/helper-backup"
-                    fi
+                    # Neither helper vendored: every cleanup path is a no-op.
+                    mkdir -p "$fixture/helper-backup"
+                    for name in $helpers; do
+                        if [ -f "$fixture/.claude/skills/track-work/assets/$name" ]; then
+                            mv "$fixture/.claude/skills/track-work/assets/$name" "$fixture/helper-backup/$name"
+                        fi
+                    done
                     : >"$fixture/writes"
                     (cd "$fixture" && bash clear.sh) >"$tmp/out" 2>&1 || fail "$job missing helper failed"
                     [ ! -s "$fixture/writes" ] || fail "$job missing helper wrote"
-                    if [ -f "$fixture/helper-backup" ]; then
-                        mv "$fixture/helper-backup" "$fixture/.claude/skills/track-work/assets/clear-needs-review.sh"
-                    fi
+                    for name in $helpers; do
+                        if [ -f "$fixture/helper-backup/$name" ]; then
+                            mv "$fixture/helper-backup/$name" "$fixture/.claude/skills/track-work/assets/$name"
+                        fi
+                    done
                 done
             done
             if [ "$job" != on-issue-closed ] && [ -f "$helper" ]; then
@@ -512,5 +521,77 @@ STUB
     unset CLAIM_RELEASE_ACTION CLAIM_RELEASE_EVENT
     echo 'terminal delivery cleanup: workflow twins and all three guarded paths passed'
 fi
+
+# Helper selection, independent of the pin this repository vendors: every
+# cleanup call site must prefer clear-stage-integration.sh, fall back to
+# clear-needs-review.sh at a pin from before the rename, and no-op when
+# neither is vendored. Each stub helper logs its own name, so "both" proves
+# the new name wins rather than reaching it through the forwarding stub.
+select="$tmp/select"
+mkdir -p "$select/scripts" "$select/bin" "$select/.claude/skills/track-work/assets"
+cp "$script" "$select/scripts/claim-release-merged.sh"
+cat >"$select/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$*" in
+*'--json state --jq .state') echo CLOSED ;;
+*'--json closingIssuesReferences'*) ;;
+'api repos/'*) printf '{"state":"open","body":""}\n' ;;
+*) echo "unexpected gh call: $*" >&2; exit 2 ;;
+esac
+STUB
+chmod +x "$select/bin/gh"
+for name in $helpers; do
+    printf '#!/usr/bin/env bash\nprintf "%%s %%s\\n" %s "$*" >>"$SELECT_LOG"\n' "$name" >"$select/$name.stub"
+    chmod +x "$select/$name.stub"
+done
+for present in new old both neither; do
+    assets="$select/.claude/skills/track-work/assets"
+    rm -f "$assets"/clear-*.sh
+    case "$present" in
+    new) expected='clear-stage-integration.sh' ;;
+    old) expected='clear-needs-review.sh' ;;
+    both) expected='clear-stage-integration.sh' ;;
+    neither) expected='' ;;
+    esac
+    case "$present" in new | both) cp "$select/clear-stage-integration.sh.stub" "$assets/clear-stage-integration.sh" ;; esac
+    case "$present" in old | both) cp "$select/clear-needs-review.sh.stub" "$assets/clear-needs-review.sh" ;; esac
+    expected_line=''
+    [ -z "$expected" ] || expected_line="$expected --repo owner/repo --issue 42"
+    # The action name is the new one; the old name stays an accepted alias.
+    for action in clear-stage-integration clear-needs-review; do
+        : >"$select/log"
+        rc=0
+        (cd "$select" && PATH="$select/bin:$PATH" SELECT_LOG="$select/log" GH_REPO=owner/repo PR_NUMBER=1067 \
+            HEAD_REF=fix/partial MERGED_AT=2026-10-23T11:00:00Z PR_BODY='Refs #42' \
+            CLAIM_RELEASE_ACTION="$action" bash scripts/claim-release-merged.sh) >"$tmp/out" 2>&1 || rc=$?
+        [ "$rc" -eq 0 ] || fail "$present helper(s), action $action: cleanup exited $rc"
+        [ "$(cat "$select/log")" = "$expected_line" ] ||
+            fail "$present helper(s), action $action: expected '$expected_line', got '$(cat "$select/log")'"
+    done
+    for twin in .github/workflows/claim-release.yml \
+        'template/.github/workflows/[% if claim_release_available %]claim-release.yml[% endif %].jinja'; do
+        [ -f "$twin" ] || continue
+        for job in on-issue-closed on-pr-closed-unmerged on-pr-merged; do
+            JOB="$job" yq -r '.jobs[strenv(JOB)].steps[] | select(.name // "" | test("^Clear stage:integration")) | .run' \
+                "$twin" >"$select/clear.sh"
+            [ -s "$select/clear.sh" ] || fail "$twin $job missing cleanup step"
+            step_event="$(JOB="$job" yq -r '.jobs[strenv(JOB)].steps[] | select(.name // "" | test("^Clear stage:integration")) | .env.CLAIM_RELEASE_EVENT // "merged"' "$twin")"
+            step_action="$(JOB="$job" yq -r '.jobs[strenv(JOB)].steps[] | select(.name // "" | test("^Clear stage:integration")) | .env.CLAIM_RELEASE_ACTION // ""' "$twin")"
+            [ "$job" = on-issue-closed ] || [ "$step_action" = clear-stage-integration ] ||
+                fail "$twin $job cleanup action is '$step_action', expected clear-stage-integration"
+            : >"$select/log"
+            rc=0
+            (cd "$select" && PATH="$select/bin:$PATH" SELECT_LOG="$select/log" GH_REPO=owner/repo PR_NUMBER=1067 \
+                ISSUE_NUMBER=42 HEAD_REF=fix/partial MERGED_AT=2026-10-23T11:00:00Z CLOSED_AT=2026-10-23T11:00:00Z \
+                PR_BODY='Refs #42' CLAIM_RELEASE_EVENT="$step_event" CLAIM_RELEASE_ACTION="$step_action" \
+                bash clear.sh) >"$tmp/out" 2>&1 || rc=$?
+            [ "$rc" -eq 0 ] || fail "$twin $job with $present helper(s): cleanup exited $rc"
+            [ "$(cat "$select/log")" = "$expected_line" ] ||
+                fail "$twin $job with $present helper(s): expected '$expected_line', got '$(cat "$select/log")'"
+        done
+    done
+done
+echo 'cleanup helper selection: new, old, both, and neither passed'
 
 echo "claim-release-merged: all cases passed"
