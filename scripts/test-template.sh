@@ -1429,7 +1429,7 @@ fi
 # stays offline. `full` renders the on-request config and `iac` the automatic
 # one, so both trigger choices are validated (#1908).
 # renovate: datasource=pypi depName=check-jsonschema
-CHECK_JSONSCHEMA_VERSION=0.39.0
+CHECK_JSONSCHEMA_VERSION=0.40.0
 CODERABBIT_SCHEMA_URL=https://coderabbit.ai/integrations/schema.v2.json
 if [ "$validation_scope" = "renovate-config" ] && [ -f .coderabbit.yaml ]; then
     if have uvx; then
