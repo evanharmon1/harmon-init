@@ -217,20 +217,23 @@ security:secrets) ;;
     ;;
 esac
 SCRIPT
-    cat >"$BIN_DIR/npx" <<'SCRIPT'
+    cat >"$BIN_DIR/pnpm" <<'SCRIPT'
 #!/usr/bin/env bash
 set -eu
-printf 'npx %s\n' "$*" >>"$TASK_LOG"
-[ "$#" = 11 ] || exit 1
-[ "$1 $2 $3 $4 $5 $6 $7 $8 $9" = '--yes prettier@3 --no-config --single-quote --no-semi --trailing-comma none --print-width 100' ] || exit 1
-shift 9
-[ "$1" = --write ] || exit 1
-# jq's multiline JSON is enough to distinguish formatted output from the
-# one-line vendored source. The test checks the exact Prettier invocation.
-jq . "$2" >"$2.tmp"
-mv "$2.tmp" "$2"
+printf 'pnpm %s\n' "$*" >>"$TASK_LOG"
+[ "$#" = 4 ] && [ "$1 $2" = 'exec prettier' ] || exit 1
+case "$3" in
+--write)
+    jq . "$4" >"$4.tmp"
+    mv "$4.tmp" "$4"
+    ;;
+--check)
+    [ "$4" = ai/schemas ]
+    ;;
+*) exit 1 ;;
+esac
 SCRIPT
-    chmod +x "$BIN_DIR/task" "$BIN_DIR/npx"
+    chmod +x "$BIN_DIR/task" "$BIN_DIR/pnpm"
 }
 
 write_gh_stub() {
@@ -871,8 +874,9 @@ test_schema_formatted() {
     write_gh_stub
     write_task_stub pass
     run_helper_with_tag v0.9.0 || return 1
+    grep -qFx "pnpm exec prettier --check ai/schemas" "$TASK_LOG" || return 1
     for path in ai/schemas/result.integrator.schema.json template/ai/schemas/result.integrator.schema.json; do
-        grep -qF "npx --yes prettier@3 --no-config --single-quote --no-semi --trailing-comma none --print-width 100 --write $path" "$TASK_LOG" || return 1
+        grep -qF "pnpm exec prettier --write $path" "$TASK_LOG" || return 1
         [ "$(wc -l <"$FIXTURE/$path")" -gt 1 ] || return 1
         diff -u <(jq -S . "$FIXTURE/$path") <(jq -S . "$FIXTURE/.claude/skills/dev-flow-support/assets/schemas/result.integrator.schema.json") || return 1
     done

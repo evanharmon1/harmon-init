@@ -289,9 +289,8 @@ mirror_schema_destination() {
         return 0
     fi
     cp "$_msd_source" "$_msd_dest"
-    if [ -f prettier.config.cjs ] && command -v npx >/dev/null 2>&1; then
-        run_untrusted npx --yes prettier@3 --no-config --single-quote --no-semi \
-            --trailing-comma none --print-width 100 --write "$_msd_dest" ||
+    if [ -f prettier.config.cjs ]; then
+        run_untrusted pnpm exec prettier --write "$_msd_dest" ||
             die "could not format schema $_msd_dest — nothing pushed"
     fi
     SCHEMA_DESTINATIONS="${SCHEMA_DESTINATIONS}${LF}${_msd_dest}"
@@ -521,6 +520,10 @@ run_untrusted() {
 # is left to the sync PR's CI, which runs it before branch protection allows
 # a merge.
 run_verification() {
+    if [ -f prettier.config.cjs ] && [ -d ai/schemas ]; then
+        run_untrusted pnpm exec prettier --check ai/schemas ||
+            die "schema formatting check failed — nothing pushed, no PR touched"
+    fi
     for _rv_target in verify:skills:offline test:result-schemas security:secrets; do
         note "verifying: task $_rv_target"
         run_untrusted task "$_rv_target" ||

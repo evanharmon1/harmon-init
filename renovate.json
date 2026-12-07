@@ -181,6 +181,13 @@
       ]
     },
     {
+      "description": "Isolate formatter updates so they can land with the required reformat and upstream skill sync.",
+      "matchPackageNames": ["mvdan/sh"],
+      "groupName": "shfmt",
+      "groupSlug": "shfmt",
+      "prBodyNotes": ["Format shared skills upstream in harmon-devkit, re-vendor the release, and run task format with the proposed shfmt version."]
+    },
+    {
       "description": "Keep shared image/remote ShellCheck and setup action pins in one CI lint tools PR; their version parity is gated by test-setup-action-tool-versions.sh.",
       "matchManagers": ["custom.regex"],
       "matchPackageNames": ["koalaman/shellcheck"],
@@ -228,7 +235,7 @@
       ]
     },
     {
-      "description": "Batch markdownlint-cli2 as \"Formatters\" — the template's twin rule also groups prettier and Black there, but this repo renders use_node/use_python off, so only markdownlint-cli2 applies here. Its script-pinned dependency (scripts/markdownlint.sh, under scripts/**) would otherwise land in the broad Devcontainer batch above; this rule must come after it (and after the fixture-specific groups, which own markdownlint-cli2 within tests/fixtures/** if it's ever added there) to reclaim it. shfmt is already isolated in the CI lint tools group (#1352) and is deliberately not duplicated here.",
+      "description": "Batch markdownlint-cli2 as \"Formatters\" — the template's twin rule also groups prettier and Black there, but this repo renders use_node/use_python off, so only markdownlint-cli2 applies here. Its script-pinned dependency (scripts/markdownlint.sh, under scripts/**) would otherwise land in the broad Devcontainer batch above; this rule must come after it (and after the fixture-specific groups, which own markdownlint-cli2 within tests/fixtures/** if it's ever added there) to reclaim it. shfmt has its own update group.",
       "matchPackageNames": ["markdownlint-cli2"],
       "groupName": "Formatters",
       "prBodyNotes": [
