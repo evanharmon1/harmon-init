@@ -150,6 +150,20 @@
       ]
     },
     {
+      "description": "Keep Node's manually verified release checksums out of the shared devcontainer batch.",
+      "matchFileNames": ["images/devcontainer/versions.env"],
+      "matchPackageNames": ["node"],
+      "groupName": null,
+      "prBodyNotes": ["Read the official Node release SHASUMS256.txt, update the linux-x64 and linux-arm64 .tar.xz hashes, and advance both verified-for markers."]
+    },
+    {
+      "description": "Keep Oh My Pi's manually verified Linux binaries out of the shared devcontainer batch.",
+      "matchFileNames": ["images/devcontainer/Dockerfile"],
+      "matchPackageNames": ["can1357/oh-my-pi"],
+      "groupName": null,
+      "prBodyNotes": ["Verify provenance and hash the official omp-linux-x64 and omp-linux-arm64 release binaries, update both SHA256 pins, and advance the verified-for marker."]
+    },
+    {
       "description": "Template workflow AND composite-action pins belong with the GitHub Actions batch, not the Devcontainer batch — must come after the Devcontainer rule (which claims all of template/**) so this override wins. Composite actions are listed explicitly: template/.github/actions/setup/action.yml.jinja pins setup-node/-python/-uv/-terraform/-task/-tflint, and without this line they would all be filed as Devcontainer updates",
       "matchManagers": ["custom.regex"],
       "matchFileNames": ["template/.github/workflows/**", "template/.github/actions/**"],
