@@ -79,7 +79,7 @@ jobs:
 
           shellcheck_version="$(read_pin SHELLCHECK_VERSION)"
           # renovate: datasource=github-releases depName=mvdan/sh extractVersion=^v?(?<version>.+)$
-          SHFMT_VERSION=3.15.0 # pin-pair: shfmt
+          SHFMT_VERSION=3.14.1 # pin-pair: shfmt
           actionlint_version="$(read_pin ACTIONLINT_VERSION)"
           yamllint_version="$(read_pin YAMLLINT_VERSION)"
           # renovate: datasource=github-releases depName=mikefarah/yq extractVersion=^v?(?<version>.+)$
@@ -98,8 +98,8 @@ jobs:
             X64|x86_64)
               shellcheck_arch=x86_64
               shfmt_arch=amd64
-              # renovate: datasource=github-release-attachments depName=mvdan/sh digestVersion=v3.15.0
-              shfmt_sha256=443074cbeda9421d3733e33f2600f918f92a0e3386dfd012379a7c933f06e89d # pin-pair: shfmt
+              # renovate: datasource=github-release-attachments depName=mvdan/sh digestVersion=v3.14.1
+              shfmt_sha256=d33eee0da0f92835b3562e9767a05cee7e4eaeef47daa03bfd09da17b4b590a6 # pin-pair: shfmt
               actionlint_arch=amd64
               yq_arch=amd64
               # renovate: datasource=github-release-attachments depName=mikefarah/yq digestVersion=v4.54.3
@@ -108,8 +108,8 @@ jobs:
             ARM64|arm64|aarch64)
               shellcheck_arch=aarch64
               shfmt_arch=arm64
-              # renovate: datasource=github-release-attachments depName=mvdan/sh digestVersion=v3.15.0
-              shfmt_sha256=f47c095e05b61181986ae2043ff5025b6b7232ac194a75f519ab3f8e364653a9 # pin-pair: shfmt
+              # renovate: datasource=github-release-attachments depName=mvdan/sh digestVersion=v3.14.1
+              shfmt_sha256=b7c872db63553ccffc7253aba3ed7d4885a27d83f1ba567b1138c6315a5847e5 # pin-pair: shfmt
               actionlint_arch=arm64
               yq_arch=arm64
               # renovate: datasource=github-release-attachments depName=mikefarah/yq digestVersion=v4.54.3
