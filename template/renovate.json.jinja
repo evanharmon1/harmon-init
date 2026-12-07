@@ -264,13 +264,6 @@
       ]
     },
     {
-      "description": "Isolate formatter updates so they can land with the required reformat and upstream skill sync.",
-      "matchPackageNames": ["mvdan/sh"],
-      "groupName": "shfmt",
-      "groupSlug": "shfmt",
-      "prBodyNotes": ["Format shared skills upstream in harmon-devkit, re-vendor the release, and run task format with the proposed shfmt version."]
-    },
-    {
       "description": "Eject anthropics/claude-code-action from the batched GitHub Actions group and skip the 3-day release-age wait. It ships near-daily first-party releases, so grouping + minimumReleaseAge kept the whole Actions batch perpetually pending on the renovate/stability-days gate. Must come after the GitHub Actions group rules so this override wins.",
       "matchPackageNames": ["anthropics/claude-code-action"],
       "groupName": null,
