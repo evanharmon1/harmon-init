@@ -8,6 +8,15 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.22.5](https://github.com/evanharmon1/harmon-init/compare/v5.22.4...v5.22.5) (2026-12-07)
+
+
+### Bug Fixes
+
+* **devcontainer:** update shared image to a3189d25 ([#2177](https://github.com/evanharmon1/harmon-init/issues/2177)) ([060c95a](https://github.com/evanharmon1/harmon-init/commit/060c95a9861e54bf2fb85b471e045271fc78154b))
+* update devcontainer tool pins ([#2164](https://github.com/evanharmon1/harmon-init/issues/2164)) ([c27da0f](https://github.com/evanharmon1/harmon-init/commit/c27da0f2794df42a809b3a34cdef8398a02e6916))
+* update ShellCheck and isolate formatter upgrades ([#2165](https://github.com/evanharmon1/harmon-init/issues/2165)) ([a3189d2](https://github.com/evanharmon1/harmon-init/commit/a3189d25b5ed084853ec227885b91c0a191f68a8))
+
 ## [5.22.4](https://github.com/evanharmon1/harmon-init/compare/v5.22.3...v5.22.4) (2026-12-04)
 
 
