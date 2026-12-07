@@ -431,7 +431,7 @@ if ! command -v uvx >/dev/null 2>&1; then
     exit 1
 fi
 # renovate: datasource=pypi depName=check-jsonschema
-CHECK_JSONSCHEMA_VERSION=0.39.0
+CHECK_JSONSCHEMA_VERSION=0.40.0
 uvx --from "check-jsonschema==${CHECK_JSONSCHEMA_VERSION}" check-jsonschema \
     --schemafile https://coderabbit.ai/integrations/schema.v2.json .coderabbit.yaml
 
