@@ -101,6 +101,7 @@ done < <(find template -name "*${ANSWER}*" -print 2>/dev/null || true)
 #     whose mention-lines are not empty and not in EXPECTED.
 EXPECTED_SEED_FILE='template/[% if use_skills_sync %].skills-sync.yaml[% endif %].jinja'
 EXPECTED_SEED='# harmon-devkit, pinned to a tag. Categories came from the skill_categories
+[% if skill_categories %]
 [% for cat in skill_categories %]'
 
 EXPECTED_CHECKLIST_FILE='template/docs/CHECKLIST.md.jinja'

@@ -10,10 +10,14 @@ source:
   repo: https://github.com/evanharmon1/harmon-devkit.git
   # renovate: datasource=github-releases depName=evanharmon1/harmon-devkit
   ref: v0.77.0 # pinned tag — bump deliberately to a released harmon-devkit tag
+[% if skill_categories %]
 categories:
 [% for cat in skill_categories %]
   - [[ cat ]]
 [% endfor %]
+[% else %]
+categories: []
+[% endif %]
 dest: .claude/skills
 [% if use_shared_agents %]
 # Shared subagents, vendored at the SAME pinned ref as the skills above. A thin
