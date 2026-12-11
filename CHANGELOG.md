@@ -8,6 +8,13 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.22.6](https://github.com/evanharmon1/harmon-init/compare/v5.22.5...v5.22.6) (2026-12-11)
+
+
+### Bug Fixes
+
+* correct shared automation and agent instruction contracts ([#2187](https://github.com/evanharmon1/harmon-init/issues/2187)) ([bab5d8b](https://github.com/evanharmon1/harmon-init/commit/bab5d8b2d735922b8f8e945a2984909f9874d7df))
+
 ## [5.22.5](https://github.com/evanharmon1/harmon-init/compare/v5.22.4...v5.22.5) (2026-12-07)
 
 
