@@ -60,8 +60,25 @@ case "$query" in
 *) echo "Unexpected gh call: $*" >&2; exit 1 ;;
 esac
 STUB
-    chmod +x "$scratch/bin/gh"
+    # Linux runners must catch the BSD grep failure seen on macOS too.
+    # Keep ordinary grep behavior for assertions, but reject GNU PCRE flags.
+    export WORKFLOW_TEST_GREP
+    WORKFLOW_TEST_GREP=$(command -v grep)
+    cat >"$scratch/bin/grep" <<'STUB'
+#!/usr/bin/env bash
+for arg in "$@"; do
+    case "$arg" in
+    --) break ;;
+    -*P* | --perl-regexp) echo 'grep: invalid option -- P (BSD fixture)' >&2; exit 2 ;;
+    esac
+done
+exec "$WORKFLOW_TEST_GREP" "$@"
+STUB
+    chmod +x "$scratch/bin/gh" "$scratch/bin/grep"
     export PATH="$scratch/bin:$PATH" FIXTURES="$scratch"
+    if printf 'x\n' | grep -P x >/dev/null 2>&1; then
+        fail 'BSD grep fixture did not reject -P'
+    fi
     export GITHUB_REPOSITORY=owner/current ORG_PROJECT_ID=P1
     export EVENT_NAME=pull_request ACTION=opened MERGED=false
     export BRANCH_PR=claude/issue-42 BRANCH_WF=claude/issue-42 SHA_WF=current
@@ -101,6 +118,21 @@ JSON
     run_project none
     cp "$scratch/right-page.json" "$scratch/page2.json"
     echo 'PASS: project identity is repository-qualified across pages and missing targets skip'
+
+    # Match the first closing reference in multiline prose, case-insensitively,
+    # with or without a colon, without relying on GNU-only grep -P.
+    BRANCH_PR=fix/ordinary-branch
+    for closing in 'cLoSeS:' 'fIxEs' 'rEsOlVeS:'; do
+        PR_BODY=$(printf 'Summary without an issue reference.\n%s\t #42\nCloses #99\n' "$closing")
+        run_project verifying
+    done
+    PR_BODY='No closing reference here'
+    run_project none
+    PR_BODY='Closes #99'
+    BRANCH_PR=claude/issue-42
+    run_project verifying
+    PR_BODY=''
+    echo 'PASS: branch and mixed-case multiline body extraction work with BSD grep'
 
     EVENT_NAME=workflow_run
     live_pr current OPEN REVIEW_REQUIRED

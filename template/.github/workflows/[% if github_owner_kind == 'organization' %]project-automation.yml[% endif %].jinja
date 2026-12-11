@@ -168,9 +168,11 @@ jobs:
           esac
 
           # Extract issue number from claude/issue-N branch or PR body Closes/Fixes/Resolves #N
-          ISSUE_NUMBER=$(echo "$BRANCH" | grep -oP '(?<=claude/issue-)\d+' || true)
+          ISSUE_NUMBER=$(jq -nr --arg branch "$BRANCH" \
+            '$branch | capture("claude/issue-(?<number>[0-9]+)") | .number')
           if [ -z "$ISSUE_NUMBER" ] && [ -n "$PR_BODY" ]; then
-            ISSUE_NUMBER=$(echo "$PR_BODY" | grep -oiP '(?:Closes|Fixes|Resolves):?\s+#\K\d+' | head -1 || true)
+            ISSUE_NUMBER=$(jq -nr --arg body "$PR_BODY" \
+              '$body | capture("(?:Closes|Fixes|Resolves):?\\s+#(?<number>[0-9]+)"; "i") | .number')
           fi
           [ -z "$ISSUE_NUMBER" ] && echo "No issue number derivable from event, skipping" && exit 0
           echo "event=$EVENT_NAME issue=#$ISSUE_NUMBER target=$TARGET_STATUS"
