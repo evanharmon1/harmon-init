@@ -446,6 +446,46 @@ if [ "$HAVE_BOOTSTRAP" = 1 ]; then
     [ "$(git -C "$sibling" rev-parse origin/main)" = "$expected_head" ] || fail "matching origin must be refreshed before aaa"
     ! git -C "$sibling" show-ref --verify --quiet refs/remotes/aaa/main || fail "only preferred origin must be fetched"
 
+    echo "==> repository shorthand cannot select an unrelated local remote of the same name"
+    for shorthand in test-owner/sibling-a test-owner/sibling-a@feature/nested; do
+        make_fixture "shorthand-${shorthand##*@}" "$shorthand"
+        sibling="${FIX_PARENT}/sibling-a"
+        git clone -q "${BARE_BASE}/test-owner/sibling-a.git" "$sibling"
+        git -C "$sibling" remote add test-owner/sibling-a "${BARE_BASE}/test-owner/sibling-b.git"
+        old_head="$(git -C "$sibling" rev-parse HEAD)"
+        git -C "$sibling" update-ref refs/remotes/test-owner/sibling-a/keep "$old_head"
+        printf 'keep shorthand local work\n' >"${sibling}/local-work.txt"
+        git -C "${TMP}/seed-sibling-a" -c user.name=Test -c user.email=test@example.com \
+            commit -q --allow-empty -m 'upstream for shorthand collision'
+        git -C "${TMP}/seed-sibling-a" push -q origin HEAD:main
+        expected_head="$(git -C "${TMP}/seed-sibling-a" rev-parse HEAD)"
+        run_setup "${STUBS_PATH}"
+        [ "$rc" -eq 0 ] || fail "shorthand collision run must succeed: $(all_output)"
+        [ "$(git -C "$sibling" rev-parse origin/main)" = "$expected_head" ] || fail 'shorthand must refresh the configured repository identity'
+        [ "$(git -C "$sibling" rev-parse refs/remotes/test-owner/sibling-a/keep)" = "$old_head" ] || fail 'shorthand must not prune unrelated remote refs'
+        ! git -C "$sibling" show-ref --verify --quiet refs/remotes/test-owner/sibling-a/main || fail 'shorthand must not fetch its namesake remote'
+        [ "$(git -C "$sibling" rev-parse HEAD)" = "$old_head" ] || fail 'shorthand fetch moved HEAD'
+        [ "$(cat "${sibling}/local-work.txt")" = 'keep shorthand local work' ] || fail 'shorthand fetch changed local work'
+    done
+
+    echo "==> URL rewriting preserves the configured identity for normalized fallback"
+    configured_url='https://rewrite.example.test/test-owner/sibling-a.git'
+    make_fixture renamed-mirror "$configured_url"
+    sibling="${FIX_PARENT}/sibling-a"
+    git clone -q "${BARE_BASE}/test-owner/sibling-a.git" "$sibling"
+    git -C "$sibling" config "url.file://${BARE_BASE}/mirror/renamed.git.insteadOf" "$configured_url"
+    old_head="$(git -C "$sibling" rev-parse HEAD)"
+    git -C "${TMP}/seed-sibling-a" -c user.name=Test -c user.email=test@example.com \
+        commit -q --allow-empty -m 'upstream for configured identity fallback'
+    git -C "${TMP}/seed-sibling-a" push -q origin HEAD:main
+    expected_head="$(git -C "${TMP}/seed-sibling-a" rev-parse HEAD)"
+    run_setup "${STUBS_PATH}"
+    [ "$rc" -eq 0 ] || fail "renamed-mirror fallback run must succeed: $(all_output)"
+    output_has 'Related-repo fetch: 1 fetched' || fail 'configured owner/repo fallback was lost to the mirror rewrite'
+    [ "$(git -C "$sibling" rev-parse origin/main)" = "$expected_head" ] || fail 'normalized configured identity must still refresh origin'
+    [ "$(git -C "$sibling" rev-parse HEAD)" = "$old_head" ] || fail 'fallback fetch moved HEAD'
+    git -C "$sibling" remote add aaa "${BARE_BASE}/test-owner/sibling-a.git"
+
     echo "==> origin remains preferred when both remotes exactly match the URL"
     exact_url="file://${BARE_BASE}/test-owner/sibling-a.git"
     git -C "$sibling" remote set-url origin "$exact_url"

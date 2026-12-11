@@ -97,15 +97,21 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
         continue
     fi
 
-    # Compare both sides after the same repository-local Git URL rewrites.
-    # --get-url only expands configuration; it does not contact the remote.
-    if ! expected_url="$(git -C "$dir" ls-remote --get-url -- "$target_spec" 2>/dev/null)" ||
+    # Shorthand names a repository identity, never a sibling's local remote.
+    # Only explicit URL/path operands have an exact URL to expand. Keep the
+    # configured identity for fallback even when a rewrite renames the mirror.
+    expected_identity="$(repo_identity "$target_spec" || true)"
+    expected_url=""
+    if [[ "$target_spec" != ./* && "$target_spec" != ../* &&
+        "$target_spec" =~ ^[[:alnum:]_.-]+/[[:alnum:]_.-]+$ ]]; then
+        : # owner/repo shorthand stays on the normalized identity path
+    elif ! expected_url="$(git -C "$dir" ls-remote --get-url -- "$target_spec" 2>/dev/null)" ||
         [ -z "$expected_url" ]; then
+        # --get-url only expands configuration; it does not contact the remote.
         echo "==> WARNING: cannot resolve related-repos URL for ${basename}; continuing." >&2
         failed=$((failed + 1))
         continue
     fi
-    expected_identity="$(repo_identity "$expected_url" || true)"
     matching_remote=""
     exact_remote=""
     remotes="$(git -C "$dir" remote 2>/dev/null || true)"
@@ -115,7 +121,7 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
         # slashless SCP paths, which have no owner/repo pair to normalize.
         # "--" keeps a remote name such as "-x" from being read as an option.
         remote_url="$(git -C "$dir" ls-remote --get-url -- "$remote" 2>/dev/null || true)"
-        if [ "$remote_url" = "$expected_url" ]; then
+        if [ -n "$expected_url" ] && [ "$remote_url" = "$expected_url" ]; then
             exact_remote="${exact_remote:-$remote}"
             if [ "$remote" = origin ]; then
                 exact_remote="$remote"
