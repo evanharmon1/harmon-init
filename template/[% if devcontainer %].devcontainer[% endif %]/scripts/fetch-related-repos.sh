@@ -97,8 +97,17 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
         continue
     fi
 
-    expected_identity="$(repo_identity "$target_spec" || true)"
+    # Compare both sides after the same repository-local Git URL rewrites.
+    # --get-url only expands configuration; it does not contact the remote.
+    if ! expected_url="$(git -C "$dir" ls-remote --get-url -- "$target_spec" 2>/dev/null)" ||
+        [ -z "$expected_url" ]; then
+        echo "==> WARNING: cannot resolve related-repos URL for ${basename}; continuing." >&2
+        failed=$((failed + 1))
+        continue
+    fi
+    expected_identity="$(repo_identity "$expected_url" || true)"
     matching_remote=""
+    exact_remote=""
     remotes="$(git -C "$dir" remote 2>/dev/null || true)"
     while IFS= read -r remote; do
         [ -n "$remote" ] || continue
@@ -106,16 +115,23 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
         # slashless SCP paths, which have no owner/repo pair to normalize.
         # "--" keeps a remote name such as "-x" from being read as an option.
         remote_url="$(git -C "$dir" ls-remote --get-url -- "$remote" 2>/dev/null || true)"
-        if [ "$remote_url" = "$target_spec" ] ||
-            { [ -n "$expected_identity" ] &&
-                [ "$(repo_identity "$remote_url" || true)" = "$expected_identity" ]; }; then
+        if [ "$remote_url" = "$expected_url" ]; then
+            exact_remote="${exact_remote:-$remote}"
+            if [ "$remote" = origin ]; then
+                exact_remote="$remote"
+                break
+            fi
+        elif [ -n "$expected_identity" ] &&
+            [ "$(repo_identity "$remote_url" || true)" = "$expected_identity" ]; then
             matching_remote="${matching_remote:-$remote}"
             if [ "$remote" = origin ]; then
                 matching_remote="$remote"
-                break
             fi
         fi
     done <<<"$remotes"
+    # A normalized origin is only a fallback: an exact configured URL may
+    # belong to a later remote whose tracking refs are the ones we own here.
+    matching_remote="${exact_remote:-$matching_remote}"
     if [ -z "$matching_remote" ]; then
         echo "==> WARNING: skipping ${basename}: no remote matches the related-repos entry." >&2
         unrelated=$((unrelated + 1))

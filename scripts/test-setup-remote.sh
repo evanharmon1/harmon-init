@@ -146,6 +146,12 @@ if [ -n "\${STUB_CHECKOUT_HISTORY:-}" ]; then
         exit 0
     fi
 fi
+# This exact query shape only expands configuration; Git cannot contact a remote.
+if [ "\$#" -eq 6 ] && [ "\${1:-}" = -C ] && [ "\${3:-}" = ls-remote ] &&
+    [ "\${4:-}" = --get-url ] && [ "\${5:-}" = -- ]; then
+    [ "\${6:-}" != "\${STUB_GET_URL_FAIL_SPEC:-}" ] || exit 1
+    exec "${REAL_GIT}" "\$@"
+fi
 for arg in "\$@"; do
     if [ "\$arg" = fetch ] && [ "\${STUB_FETCH_FAIL_DIR:-}" = "\${2:-}" ]; then
         echo "simulated fetch failure" >&2
@@ -439,6 +445,58 @@ if [ "$HAVE_BOOTSTRAP" = 1 ]; then
     [ "$rc" -eq 0 ] || fail "origin preference run must succeed"
     [ "$(git -C "$sibling" rev-parse origin/main)" = "$expected_head" ] || fail "matching origin must be refreshed before aaa"
     ! git -C "$sibling" show-ref --verify --quiet refs/remotes/aaa/main || fail "only preferred origin must be fetched"
+
+    echo "==> origin remains preferred when both remotes exactly match the URL"
+    exact_url="file://${BARE_BASE}/test-owner/sibling-a.git"
+    git -C "$sibling" remote set-url origin "$exact_url"
+    git -C "$sibling" remote set-url aaa "$exact_url"
+    printf '%s\n' "$exact_url" >"${FIX}/.devcontainer/related-repos.txt"
+    run_setup "${STUBS_PATH}"
+    [ "$rc" -eq 0 ] || fail "exact origin preference run must succeed: $(all_output)"
+    ! git -C "$sibling" show-ref --verify --quiet refs/remotes/aaa/main || fail "an equally exact aaa must not displace origin"
+
+    echo "==> an exact effective URL outranks an earlier normalized origin"
+    for spelling in exact rewritten-url rewritten-scp; do
+        case "$spelling" in
+        exact) configured_url="$exact_url" ;;
+        rewritten-url) configured_url='https://rewrite.example.test/test-owner/sibling-a.git' ;;
+        rewritten-scp) configured_url='git@rewrite.example.test:sibling-a.git' ;;
+        esac
+        make_fixture "exact-${spelling}" "${configured_url}@feature/nested"
+        sibling="${FIX_PARENT}/sibling-a"
+        other_url="${TMP}/other-upstream/${spelling}/test-owner/sibling-a.git"
+        mkdir -p "${other_url%/*}"
+        git clone -q --bare "${BARE_BASE}/test-owner/sibling-a.git" "$other_url"
+        git clone -q "$other_url" "$sibling"
+        if [ "$spelling" != exact ]; then
+            git -C "$sibling" config "url.${exact_url}.insteadOf" "$configured_url"
+        fi
+        git -C "$sibling" remote add -f zzz-configured "$configured_url" >/dev/null 2>&1
+        old_head="$(git -C "$sibling" rev-parse HEAD)"
+        git -C "$sibling" update-ref refs/remotes/origin/feature/nested "$old_head"
+        printf 'keep local work\n' >"${sibling}/local-work.txt"
+        git -C "${TMP}/seed-sibling-a" -c user.name=Test -c user.email=test@example.com \
+            commit -q --allow-empty -m "upstream for ${spelling} remote preference"
+        git -C "${TMP}/seed-sibling-a" push -q origin HEAD:main HEAD:feature/nested
+        expected_head="$(git -C "${TMP}/seed-sibling-a" rev-parse HEAD)"
+        run_setup "${STUBS_PATH}"
+        [ "$rc" -eq 0 ] || fail "${spelling} remote preference run must succeed: $(all_output)"
+        output_has 'Related-repo fetch: 1 fetched' || fail "configured remote must be fetched: $(all_output)"
+        [ "$(git -C "$sibling" rev-parse zzz-configured/main)" = "$expected_head" ] || fail "${spelling} configured remote must be refreshed"
+        [ "$(git -C "$sibling" rev-parse origin/main)" = "$old_head" ] || fail "normalized origin must not be refreshed"
+        [ "$(git -C "$sibling" rev-parse origin/feature/nested)" = "$old_head" ] || fail "normalized origin tracking refs must not be pruned"
+        [ "$(git -C "$sibling" rev-parse HEAD)" = "$old_head" ] || fail "exact remote fetch must preserve HEAD"
+        [ "$(cat "${sibling}/local-work.txt")" = 'keep local work' ] || fail "exact remote fetch must preserve local work"
+        git -C "${TMP}/seed-sibling-a" push -q origin --delete feature/nested
+    done
+
+    echo "==> failed configured URL resolution leaves the sibling untouched"
+    before="$(digest "$sibling")"
+    run_setup "${STUBS_PATH}" "STUB_GET_URL_FAIL_SPEC=${configured_url}"
+    [ "$rc" -eq 0 ] || fail "URL resolution failure remains warn-only: $(all_output)"
+    output_has 'WARNING: cannot resolve related-repos URL for sibling-a; continuing.' || fail "failed URL resolution must warn"
+    output_has '0 fetched, 0 not-yet-cloned, 1 failed' || fail "failed URL resolution must not fetch a fallback"
+    [ "$before" = "$(digest "$sibling")" ] || fail "failed URL resolution must preserve the sibling"
 
     echo "==> HTTPS and SSH identity spellings match without fetching another remote"
     make_fixture identities 'git@example.test:test-owner/sibling-a.git@main'
