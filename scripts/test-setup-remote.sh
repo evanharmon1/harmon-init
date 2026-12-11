@@ -495,6 +495,34 @@ if [ "$HAVE_BOOTSTRAP" = 1 ]; then
     [ "$rc" -eq 0 ] || fail "exact origin preference run must succeed: $(all_output)"
     ! git -C "$sibling" show-ref --verify --quiet refs/remotes/aaa/main || fail "an equally exact aaa must not displace origin"
 
+    echo "==> ambiguous normalized matches preserve every sibling ref and file"
+    for ambiguous_kind in equivalent-local-url shorthand; do
+        case "$ambiguous_kind" in
+        equivalent-local-url) ambiguous_spec="${exact_url}@feature/nested" ;;
+        shorthand) ambiguous_spec='test-owner/sibling-a' ;;
+        esac
+        make_fixture "ambiguous-${ambiguous_kind}" "$ambiguous_spec"
+        sibling="${FIX_PARENT}/sibling-a"
+        other_url="${TMP}/ambiguous-${ambiguous_kind}/test-owner/sibling-a.git"
+        mkdir -p "${other_url%/*}"
+        git clone -q --bare "${BARE_BASE}/test-owner/sibling-a.git" "$other_url"
+        git clone -q "$other_url" "$sibling"
+        # The intended path is equivalent to the manifest's file:// URL,
+        # but neither remote is a literal exact match. Both normalize alike.
+        git -C "$sibling" remote add wanted "${BARE_BASE}/test-owner/sibling-a.git"
+        recovery_commit="$(git -C "$sibling" -c user.name=Test -c user.email=test@example.com \
+            commit-tree 'HEAD^{tree}' -p HEAD -m 'only retained by a remote-tracking ref')"
+        git -C "$sibling" update-ref refs/remotes/origin/keep "$recovery_commit"
+        printf 'preserve local work\n' >"${sibling}/local-work.txt"
+        before="$(digest "$sibling")"
+        run_setup "${STUBS_PATH}"
+        [ "$rc" -eq 0 ] || fail "ambiguous matches remain warn-only: $(all_output)"
+        output_has 'WARNING: skipping sibling-a: ambiguous normalized remote matches' || fail 'ambiguous matches must be refused before fetching'
+        output_has '0 fetched, 0 not-yet-cloned, 0 failed, 1 identity mismatches' || fail 'ambiguous matches must not report a successful fetch'
+        [ "$(git -C "$sibling" rev-parse refs/remotes/origin/keep)" = "$recovery_commit" ] || fail 'ambiguous matches pruned the only recovery ref'
+        [ "$before" = "$(digest "$sibling")" ] || fail 'ambiguous matches must preserve all sibling files and refs'
+    done
+
     echo "==> an exact effective URL outranks an earlier normalized origin"
     for spelling in exact rewritten-url rewritten-scp; do
         case "$spelling" in

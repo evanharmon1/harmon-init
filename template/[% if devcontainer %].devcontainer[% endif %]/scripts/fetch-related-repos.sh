@@ -113,6 +113,8 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
         continue
     fi
     matching_remote=""
+    matching_url=""
+    ambiguous_match=0
     exact_remote=""
     remotes="$(git -C "$dir" remote 2>/dev/null || true)"
     while IFS= read -r remote; do
@@ -129,14 +131,25 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
             fi
         elif [ -n "$expected_identity" ] &&
             [ "$(repo_identity "$remote_url" || true)" = "$expected_identity" ]; then
+            if [ -z "$matching_remote" ]; then
+                matching_url="$remote_url"
+            elif [ "$remote_url" != "$matching_url" ]; then
+                ambiguous_match=1
+            fi
             matching_remote="${matching_remote:-$remote}"
             if [ "$remote" = origin ]; then
                 matching_remote="$remote"
             fi
         fi
     done <<<"$remotes"
-    # A normalized origin is only a fallback: an exact configured URL may
-    # belong to a later remote whose tracking refs are the ones we own here.
+    # An exact URL identifies the target. A normalized fallback is safe only
+    # when all candidates have the same effective URL; origin preference must
+    # never choose between different repositories that share an owner/name.
+    if [ -z "$exact_remote" ] && [ "$ambiguous_match" -eq 1 ]; then
+        echo "==> WARNING: skipping ${basename}: ambiguous normalized remote matches; configure an exact URL." >&2
+        unrelated=$((unrelated + 1))
+        continue
+    fi
     matching_remote="${exact_remote:-$matching_remote}"
     if [ -z "$matching_remote" ]; then
         echo "==> WARNING: skipping ${basename}: no remote matches the related-repos entry." >&2
