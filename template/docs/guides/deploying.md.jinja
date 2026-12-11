@@ -12,7 +12,7 @@ managed outside wrangler (Terraform `cloudflare_workers_custom_domain`, or the
 dashboard).
 
 - **Preview**: every same-repo PR uploads a non-production Worker *version*
-  (`deploy-preview.yml`) — versioned + branch-alias URLs on workers.dev,
+  (`deploy-preview.yml`) — versioned + PR-alias URLs (`pr-<number>`) on workers.dev,
   posted as a sticky PR comment. Preview versions never receive production
   traffic. Skips gracefully when `CLOUDFLARE_API_TOKEN` is unavailable.
 - **Production**: merging the release-please release PR makes `release.yml`

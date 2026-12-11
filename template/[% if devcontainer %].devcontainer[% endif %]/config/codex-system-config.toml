@@ -23,7 +23,7 @@
 # and `-m` on the command line.
 model = "gpt-6.1-sol"
 model_reasoning_effort = "medium"
-project_doc_max_bytes = 65536
+project_doc_max_bytes = 131072
 
 [tui]
 status_line = [
