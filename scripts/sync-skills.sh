@@ -88,6 +88,16 @@ require_tools() {
     [ -f "$MANIFEST" ] || die "manifest '$MANIFEST' not found"
 }
 
+# An absent or malformed selector must never mean "remove every managed skill".
+# Only an explicit empty sequence expresses that intent. Validate before any
+# clone, destination write, or never-vendored verification shortcut.
+assert_categories() {
+    [ "$(manifest_get '.categories | type')" = '!!seq' ] ||
+        die "manifest: categories must be a list (use [] to vendor none)"
+    [ "$(manifest_get '[.categories[] | select(type != "!!str" or . == "" or test("[\\x00\\r\\n]"))] | length')" = 0 ] ||
+        die "manifest: categories entries must be non-empty single-line strings without NUL"
+}
+
 # assert_sane_name NAME — refuse path-traversal-shaped skill names before they
 # reach an rm -rf / cp. Names come from the source tree and the provenance
 # file, both repo-controlled, but a corrupted line must not become `rm -rf /`.
@@ -352,10 +362,51 @@ clone_ref() {
     [ -n "$_cr_repo" ] && [ "$_cr_repo" != "null" ] || die "manifest: .source.repo is required"
     rm -rf "$2"
     # Pinned by tag -> the clone lands in detached HEAD by design; silence the
-    # advice so it doesn't clutter CI logs.
-    git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$1" "$_cr_repo" "$2" ||
+    # advice so it doesn't clutter CI logs. Materialize tracked symlinks even
+    # when ambient Git configuration would replace them with target-text files.
+    git -c advice.detachedHead=false -c core.symlinks=true clone --quiet --depth 1 --branch "$1" "$_cr_repo" "$2" ||
         die "git clone of $_cr_repo @ $1 failed (bad ref, or no read access?)"
     git -C "$2" rev-parse HEAD
+}
+
+# Compare the installed artifact, independent of Git config or diff drivers.
+# Check symlinks before their targets, and executable permission as well as
+# bytes. Quoted globs preserve hidden files and names containing whitespace.
+tree_equal() {
+    local entry left_target right_target left_exec right_exec
+    if [ -L "$1" ]; then
+        [ -L "$2" ] || return 1
+        # Keep trailing newlines in link targets through command substitution.
+        left_target="$(readlink "$1" && printf '.')" || return 1
+        right_target="$(readlink "$2" && printf '.')" || return 1
+        [ "$left_target" = "$right_target" ]
+    elif [ -L "$2" ]; then
+        return 1
+    elif [ -f "$1" ]; then
+        [ -f "$2" ] || return 1
+        # Git records the owner execute bit. Effective access (-x) can be
+        # granted by another class's bit or an ACL, especially for root.
+        left_exec="$(find "$1" -prune -perm -u+x -print)" || return 1
+        right_exec="$(find "$2" -prune -perm -u+x -print)" || return 1
+        if [ -n "$left_exec" ]; then
+            [ -n "$right_exec" ] || return 1
+        else
+            [ -z "$right_exec" ] || return 1
+        fi
+        cmp -s "$1" "$2"
+    elif [ -d "$1" ]; then
+        [ -d "$2" ] || return 1
+        for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+            [ -e "$entry" ] || [ -L "$entry" ] || continue
+            tree_equal "$entry" "$2/${entry##*/}" || return 1
+        done
+        for entry in "$2"/* "$2"/.[!.]* "$2"/..?*; do
+            [ -e "$entry" ] || [ -L "$entry" ] || continue
+            [ -e "$1/${entry##*/}" ] || [ -L "$1/${entry##*/}" ] || return 1
+        done
+    else
+        return 1
+    fi
 }
 
 # vendor_categories CLONE CATEGORIES OUTDIR — materialise the named categories
@@ -724,6 +775,7 @@ EOF
 
 cmd_sync() {
     require_tools
+    assert_categories
     WORKDIR="$(mktemp -d)"
     dest="$(manifest_get '.dest')"
     # dest is committed config (.skills-sync.yaml), but sync deletes paths under
@@ -882,6 +934,7 @@ EOF
 
 cmd_verify() {
     require_tools
+    assert_categories
     real="$(manifest_get '.dest')"
     prov="$real/.SKILLS_PROVENANCE"
     # Fresh scaffold / not synced yet: no provenance means nothing to drift-check.
@@ -916,9 +969,9 @@ cmd_verify() {
     # Every pinned skill must be present and byte-identical.
     while IFS= read -r name; do
         [ -n "$name" ] || continue
-        if ! diff -r "$real/$name" "$WORKDIR/vendor/$name" >/dev/null 2>&1; then
+        if ! tree_equal "$real/$name" "$WORKDIR/vendor/$name"; then
             echo "✗ vendored skill '$name' differs from the pin:" >&2
-            diff -r "$real/$name" "$WORKDIR/vendor/$name" >&2 || true
+            echo "  file content, type, link target, or executable permission differs" >&2
             drift=1
         fi
     done <<EOF
@@ -962,6 +1015,7 @@ cmd_verify_offline() {
         echo "verify:skills:offline: yq not installed — skipping (run 'task install'; CI still enforces the drift check)"
         return 0
     fi
+    assert_categories
     dest="$(manifest_get '.dest')"
     prov="$dest/.SKILLS_PROVENANCE"
     ref="$(manifest_get '.source.ref')"

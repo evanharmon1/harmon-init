@@ -17,6 +17,8 @@ set -euo pipefail
 unset NODE_OPTIONS
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=.devcontainer/scripts/parse-related-repo.sh
+source "$SCRIPT_DIR/parse-related-repo.sh"
 CONFIG_FILE="${SCRIPT_DIR}/../related-repos.txt"
 # setup:remote passes the checkout's parent; existing devcontainer callers keep
 # /workspaces as their default.
@@ -58,20 +60,11 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
     line="${line%"${line##*[![:space:]]}"}"
     [ -z "$line" ] && continue
 
-    # Derive the target basename, mirroring bootstrap-related-repos.sh: drop an
-    # optional plain @branch suffix (but keep ssh git@host:... intact), then
-    # strip the path, any ssh "host:" prefix, and a trailing .git.
-    target_spec="$line"
-    if [[ "$line" == *"@"* ]]; then
-        suffix="${line##*@}"
-        if [[ "$suffix" != *.* && "$suffix" != *:* && "$suffix" != */* ]]; then
-            target_spec="${line%@*}"
-        fi
+    if ! parse_related_repo "$line"; then
+        echo "==> WARNING: could not derive directory name for entry '${raw_line}'; skipping." >&2
+        failed=$((failed + 1))
+        continue
     fi
-    basename_raw="${target_spec##*/}"
-    basename_raw="${basename_raw##*:}"
-    basename="${basename_raw%.git}"
-    [ -z "$basename" ] && continue
 
     dir="${WORKSPACES_DIR}/${basename}"
 
@@ -109,11 +102,13 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
     remotes="$(git -C "$dir" remote 2>/dev/null || true)"
     while IFS= read -r remote; do
         [ -n "$remote" ] || continue
-        # Resolve aliases without network access; only owner/repo identifies it.
+        # Resolve aliases without network access. Exact URLs also identify
+        # slashless SCP paths, which have no owner/repo pair to normalize.
         # "--" keeps a remote name such as "-x" from being read as an option.
         remote_url="$(git -C "$dir" ls-remote --get-url -- "$remote" 2>/dev/null || true)"
-        if [ -n "$expected_identity" ] &&
-            [ "$(repo_identity "$remote_url" || true)" = "$expected_identity" ]; then
+        if [ "$remote_url" = "$target_spec" ] ||
+            { [ -n "$expected_identity" ] &&
+                [ "$(repo_identity "$remote_url" || true)" = "$expected_identity" ]; }; then
             matching_remote="${matching_remote:-$remote}"
             if [ "$remote" = origin ]; then
                 matching_remote="$remote"

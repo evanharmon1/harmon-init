@@ -434,6 +434,27 @@ if [ "$tree_exists" -eq 0 ]; then
     # radius without giving this path the guard the live one has.)
     if [ "$force" -eq 0 ] && [ "$stale_record" -eq 1 ]; then
         stale_admin="$(record_admin_dir "$tree" || true)"
+        [ -n "$stale_admin" ] || die "could not locate $tree's administrative record — refusing to discard unverifiable recovery state"
+        # The missing working directory does not make its index disposable:
+        # staged blobs and resolve-undo entries may have no other reference.
+        if [ -e "$stale_admin/index" ] || [ -L "$stale_admin/index" ]; then
+            [ -f "$stale_admin/index" ] && [ -r "$stale_admin/index" ] ||
+                die "$tree is gone but its index cannot be inspected — recover its administrative state first, or use --force to discard it"
+            stale_record_head="$(cat "$stale_admin/HEAD" 2>/dev/null || true)"
+            case "$stale_record_head" in
+            ref:*) stale_index_ref="${stale_record_head#ref: }" ;;
+            *) stale_index_ref="$stale_record_head" ;;
+            esac
+            stale_index_head="$(git rev-parse --quiet --verify "$stale_index_ref^{commit}" 2>/dev/null || true)"
+            if [ -z "$stale_index_head" ] ||
+                ! GIT_INDEX_FILE="$stale_admin/index" git diff-index --cached --ignore-submodules=none --quiet "$stale_index_head" 2>/dev/null; then
+                die "$tree is gone but its index holds staged changes or cannot be verified — index preserved; recover the staged content and inspect any conflict/gitlink state before using --force to discard the record"
+            fi
+            if ! stale_resolve_undo="$(GIT_INDEX_FILE="$stale_admin/index" git ls-files --resolve-undo 2>/dev/null)" ||
+                [ -n "$stale_resolve_undo" ]; then
+                die "$tree is gone but its index holds resolve-undo state or cannot be inspected — recover its conflict entries first, or use --force to discard it"
+            fi
+        fi
         # An interrupted `git merge --autostash` can leave the stashed work
         # referenced by the record's MERGE_AUTOSTASH file and nothing else —
         # the same marker the live-tree guard below refuses, reachable here

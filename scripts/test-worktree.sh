@@ -831,6 +831,58 @@ stalestash_cmd="$(printf '%s\n' "$stalestash_err" | sed -n 's/.*keep the work wi
 rm_in "$qfix" scripts/worktree-rm.sh stalestash --force >/dev/null ||
     fail "worktree-rm.sh --force failed on the stale autostash record"
 
+# Missing working directories can still have recoverable index-only state.
+echo "==> worktree:rm preserves stale staged, corrupt, and resolve-undo indexes"
+for stale_case in staged gitlink corrupt resolve-undo; do
+    stale_name="stale-$stale_case"
+    stale_tree="$qfix/.worktrees/$stale_name"
+    git -C "$qfix" worktree add -q "$stale_tree" -b "$stale_name"
+    stale_git="$(git -C "$stale_tree" rev-parse --path-format=absolute --git-dir)"
+    case "$stale_case" in
+    staged)
+        printf 'only in the index\n' >"$stale_tree/staged.txt"
+        git -C "$stale_tree" add staged.txt
+        git -C "$stale_tree" update-index --skip-worktree staged.txt
+        ;;
+    gitlink)
+        git -C "$stale_tree" config submodule.fixture.ignore all
+        printf '[submodule "fixture"]\n\tpath = fixture\n\turl = ../fixture\n' >"$stale_tree/.gitmodules"
+        git -C "$stale_tree" add .gitmodules
+        stale_old="$(git -C "$stale_tree" rev-parse HEAD)"
+        git -C "$stale_tree" update-index --add --cacheinfo "160000,$stale_old,fixture"
+        LEFTHOOK=0 git -C "$stale_tree" commit -qm 'test: gitlink baseline'
+        stale_new="$(git -C "$stale_tree" rev-parse HEAD)"
+        git -C "$stale_tree" update-index --cacheinfo "160000,$stale_new,fixture"
+        git -C "$stale_tree" diff-index --cached --quiet HEAD || fail 'fixture does not hide gitlink by configuration'
+        ;;
+    corrupt) printf 'invalid index\n' >"$stale_git/index" ;;
+    resolve-undo)
+        stale_base="$(git -C "$stale_tree" rev-parse HEAD:README.md)"
+        stale_side="$(printf 'conflict side\n' | git -C "$stale_tree" hash-object -w --stdin)"
+        printf '0 %040d\tREADME.md\n100644 %s 1\tREADME.md\n100644 %s 2\tREADME.md\n100644 %s 3\tREADME.md\n' 0 "$stale_base" "$stale_side" "$stale_base" |
+            git -C "$stale_tree" update-index --index-info
+        printf '100644 %s\tREADME.md\n' "$stale_base" | git -C "$stale_tree" update-index --index-info
+        [ -n "$(git -C "$stale_tree" ls-files --resolve-undo)" ] || fail 'fixture lacks resolve-undo state'
+        ;;
+    esac
+    cp "$stale_git/index" "$test_tmp/stale-index-before"
+    rm -rf "$stale_tree"
+    if rm_in "$qfix" scripts/worktree-rm.sh "$stale_name" >"$test_tmp/stale-refusal" 2>&1; then
+        fail "removed stale $stale_case index without force"
+    fi
+    cmp -s "$stale_git/index" "$test_tmp/stale-index-before" || fail "changed stale $stale_case index"
+    if [ "$stale_case" = staged ]; then
+        [ "$(GIT_INDEX_FILE="$stale_git/index" git -C "$qfix" show :staged.txt)" = 'only in the index' ] || fail 'skip-worktree staged bytes no longer recoverable'
+        grep -F 'index preserved' "$test_tmp/stale-refusal" >/dev/null || fail 'staged preservation warning missing'
+    fi
+    rm_in "$qfix" scripts/worktree-rm.sh "$stale_name" --force >/dev/null || fail "explicit stale $stale_case discard failed"
+done
+git -C "$qfix" config --unset submodule.fixture.ignore
+# A clean stale index remains removable without force.
+git -C "$qfix" worktree add -q "$qfix/.worktrees/stale-clean" -b stale-clean
+rm -rf "$qfix/.worktrees/stale-clean"
+rm_in "$qfix" scripts/worktree-rm.sh stale-clean >/dev/null || fail 'clean stale index removal refused'
+
 echo "==> worktree:rm refuses a detached HEAD no branch contains"
 new detached >/dev/null || fail "worktree-new.sh failed for the detached case"
 git -C "$fixture/.worktrees/detached" checkout -q --detach

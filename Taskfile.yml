@@ -119,6 +119,8 @@ tasks:
     desc: The test:* targets verify and the Build workflow's repo-guards job both run (members run in parallel; set TASK_CONCURRENCY=1 for serial execution)
     deps:
       - task: test:agent-instructions-size
+      - task: test:init-env-eviction
+      - task: test:sync-skills-contracts
       - task: test:agent-skill-links
       - task: test:agent-registry
       - task: test:result-schemas
@@ -549,6 +551,16 @@ tasks:
     desc: Behavioral test for audit:session-artifacts / clean:branches / clean:worktree-records (evidence-gated deletion + negative controls, in a throwaway fixture repo)
     cmds:
       - ./scripts/test-session-cleanup.sh
+
+  test:init-env-eviction:
+    desc: Verify dev/bot credential eviction for Docker env-file syntax
+    cmds:
+      - ./scripts/test-init-env-eviction.sh
+
+  test:sync-skills-contracts:
+    desc: Verify skill manifest preflight and installed tree identity offline
+    cmds:
+      - ./scripts/test-sync-skills-contracts.sh
 
   test:agent-instructions-size:
     desc: Unit-test the non-blocking AGENTS.md size advisory
