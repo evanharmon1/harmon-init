@@ -157,24 +157,23 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
         continue
     fi
 
-    # Remotes "upstream" and "upstream/fork" share refs/remotes/upstream/fork/:
-    # pruning either one would delete refs the other one owns. Fetch without
-    # pruning when another remote's namespace nests in this one, or around it.
-    prune=--prune
+    # Remotes "upstream" and "upstream/fork" share refs/remotes/upstream/fork/.
+    # Both pruning and ordinary ref updates can overwrite the other remote's
+    # recovery refs. Refuse the whole entry when destination namespaces overlap.
     while IFS= read -r remote; do
         case "$remote" in
         "$matching_remote"/*) ;;
         *) case "$matching_remote" in "$remote"/*) ;; *) continue ;; esac ;;
         esac
-        echo "==> WARNING: ${basename}: remotes ${matching_remote} and ${remote} share remote-tracking refs; fetching without pruning." >&2
-        prune=--no-prune
-        break
+        echo "==> WARNING: skipping ${basename}: remotes ${matching_remote} and ${remote} share remote-tracking refs." >&2
+        unrelated=$((unrelated + 1))
+        continue 2
     done <<<"$remotes"
 
     # Empty refmap prevents configured fetch mappings from adding destinations.
     # Disable tag pruning/following and submodule recursion as well: this fetch
     # owns only the matching remote's branch refs, even in a mirror clone.
-    if git -C "$dir" fetch "$prune" --no-prune-tags --no-tags --recurse-submodules=no \
+    if git -C "$dir" fetch --prune --no-prune-tags --no-tags --recurse-submodules=no \
         --refmap= --quiet -- "$matching_remote" "+refs/heads/*:refs/remotes/${matching_remote}/*" 2>/dev/null; then
         fetched=$((fetched + 1))
     else

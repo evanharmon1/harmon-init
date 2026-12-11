@@ -1317,6 +1317,9 @@ in-container git operations never depend on an SSH agent). They are:
 Both are safe to re-run: an already-cloned sibling is **never clobbered** —
 clone skips it, and start runs `git fetch` only (never pull / merge / checkout),
 so uncommitted work, local commits, and the checked-out branch stay put.
+Automatic refresh skips siblings whose configured remote names have overlapping
+tracking namespaces (for example, `upstream` and `upstream/fork`), because a fetch
+could overwrite another remote's refs even with pruning disabled.
 Overlapping runs are safe: each repo is cloned into its own private temporary
 directory and moved into place atomically on success, so only one run can
 publish and a failed or interrupted clone never deletes a user's existing

@@ -660,8 +660,9 @@ if [ "$HAVE_BOOTSTRAP" = 1 ]; then
     output_has 'Related-repo fetch: 1 fetched' || fail "a remote named -x must be matched and fetched: $(all_output)"
     [ "$(git -C "$sibling" rev-parse refs/remotes/-x/main)" = "$expected_head" ] || fail "the -x remote must be fetched into its own namespace"
 
-    echo "==> a fetch does not prune refs of a remote nested in, or around, its namespace"
+    echo "==> overlapping remote namespaces refuse fetch before updating any ref"
     expected_head="$(git -C "${TMP}/seed-sibling-a" rev-parse HEAD)"
+    git -C "${BARE_BASE}/test-owner/sibling-a.git" update-ref refs/heads/fork/main "$expected_head"
     for nesting in child parent; do
         make_fixture "nested-${nesting}" 'test-owner/sibling-a'
         sibling="${FIX_PARENT}/sibling-a"
@@ -677,22 +678,29 @@ if [ "$HAVE_BOOTSTRAP" = 1 ]; then
             git -C "$sibling" config remote.upstream/fork.fetch '+refs/heads/*:refs/remotes/upstream/fork/*'
             foreign=refs/remotes/upstream/fork/main
         else
-            # upstream/fork matches; upstream's branch fork/feature lands in its namespace.
+            # upstream/fork matches; upstream's branch fork/main uses the same destination.
             matching=upstream/fork
             git -C "$sibling" config remote.upstream.url "${BARE_BASE}/fork-owner/sibling-a.git"
             git -C "$sibling" config remote.upstream.fetch '+refs/heads/*:refs/remotes/upstream/*'
             git -C "$sibling" config remote.upstream/fork.url "${BARE_BASE}/test-owner/sibling-a.git"
             git -C "$sibling" config remote.upstream/fork.fetch '+refs/heads/*:refs/remotes/upstream/fork/*'
-            foreign=refs/remotes/upstream/fork/feature
+            foreign=refs/remotes/upstream/fork/main
         fi
-        git -C "$sibling" update-ref "$foreign" "$old_head"
+        git -C "$sibling" config core.logAllRefUpdates false
+        recovery_commit="$(git -C "$sibling" -c user.name=Test -c user.email=test@example.com \
+            commit-tree 'HEAD^{tree}' -p HEAD -m 'only retained by the other remote')"
+        git -C "$sibling" update-ref "$foreign" "$recovery_commit"
+        [ "$(git -C "$sibling" for-each-ref --contains "$recovery_commit" --format='%(refname)')" = "$foreign" ] || fail 'fixture recovery commit must have only the foreign ref'
+        printf 'preserve local work\n' >"${sibling}/local-work.txt"
+        before="$(digest "$sibling")"
         run_setup "${STUBS_PATH}"
         [ "$rc" -eq 0 ] || fail "nested-remote (${nesting}) run must succeed: $(all_output)"
-        output_has 'Related-repo fetch: 1 fetched' || fail "nested-remote (${nesting}) sibling must still be fetched: $(all_output)"
-        output_has "WARNING: sibling-a: remotes ${matching} and .* share remote-tracking refs" || fail "nested-remote (${nesting}) skip of pruning must warn: $(all_output)"
-        [ "$(git -C "$sibling" rev-parse "refs/remotes/${matching}/main")" = "$expected_head" ] || fail "nested-remote (${nesting}) matching remote must update"
-        [ "$(git -C "$sibling" rev-parse "$foreign")" = "$old_head" ] || fail "nested-remote (${nesting}) fetch must not prune ${foreign}"
+        output_has '0 fetched, 0 not-yet-cloned, 0 failed, 1 identity mismatches' || fail "nested-remote (${nesting}) must refuse fetching: $(all_output)"
+        output_has "WARNING: skipping sibling-a: remotes ${matching} and .* share remote-tracking refs" || fail "nested-remote (${nesting}) refusal must warn: $(all_output)"
+        [ "$(git -C "$sibling" rev-parse "$foreign")" = "$recovery_commit" ] || fail "nested-remote (${nesting}) fetch must preserve the only recovery ref"
+        [ "$before" = "$(digest "$sibling")" ] || fail "nested-remote (${nesting}) refusal must preserve every sibling file and ref"
     done
+    git -C "${BARE_BASE}/test-owner/sibling-a.git" update-ref -d refs/heads/fork/main
 
     echo "==> checkout SSH host/port does not govern shorthand sibling identity"
     make_fixture ssh-checkout 'test-owner/sibling-a'
