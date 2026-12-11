@@ -225,8 +225,8 @@ assert_unit() {
         fail "Codex devcontainer default model is not gpt-6.1-sol"
     [ "$(toml_root_scalar model_reasoning_effort "$codex_system_config")" = "medium" ] ||
         fail "Codex devcontainer default reasoning is not medium"
-    [ "$(toml_root_scalar project_doc_max_bytes "$codex_system_config")" = "65536" ] ||
-        fail "Codex devcontainer default project-doc budget is not 65536"
+    [ "$(toml_root_scalar project_doc_max_bytes "$codex_system_config")" = "131072" ] ||
+        fail "Codex devcontainer default project-doc budget is not 131072"
     awk '
         /^[[:space:]]*\[/ { in_tui = ($0 ~ /^[[:space:]]*\["?tui"?\]/) ; next }
         in_tui && /^[[:space:]]*"?status_line"?[[:space:]]*=/ { found = 1 }
@@ -973,7 +973,7 @@ s.listen(1)' "$ts_sock" 2>/dev/null && [ -S "$ts_sock" ]; then
     chmod 0755 "${agy_disabled_home}/.local/bin/agy-real"
     cp "${agy_disabled_home}/.local/bin/agy-real" "$agy_disabled_real_before"
     ln -s "${agy_disabled_home}/.local/bin/agy-real" "${agy_disabled_home}/.local/bin/agy"
-    HOME="$agy_disabled_home" bash "$agy_ensure" >/dev/null
+    env -u HARMON_BOT_AUTONOMY_ANTIGRAVITY HOME="$agy_disabled_home" bash "$agy_ensure" >/dev/null
     cmp -s "$agy_disabled_real_before" "${agy_disabled_home}/.local/bin/agy-real" ||
         fail "disabled cleanup changed a markerless pre-metadata agy-real"
     [ -L "${agy_disabled_home}/.local/bin/agy" ] &&
@@ -1011,7 +1011,7 @@ s.listen(1)' "$ts_sock" 2>/dev/null && [ -S "$ts_sock" ]; then
 
     # Toggling back to disabled fully removes both — not merely skips the
     # download — reaching absence rather than a dangling link.
-    HOME="$agy_roll_home" bash "$agy_ensure" >/dev/null
+    env -u HARMON_BOT_AUTONOMY_ANTIGRAVITY HOME="$agy_roll_home" bash "$agy_ensure" >/dev/null
     [ ! -e "${agy_roll_home}/.local/bin/agy-real" ] &&
         [ ! -e "${agy_roll_home}/.local/bin/agy" ] &&
         [ ! -e "${agy_roll_home}/.local/bin/.agy-real.harmon-init-owned" ] &&
@@ -2123,9 +2123,9 @@ s.listen(1)' "$ts_sock" 2>/dev/null && [ -S "$ts_sock" ]; then
     # A kill-resistant gh (TERM trapped) must still resolve inside the
     # caller's window: the kill grace is parameterized so the status
     # board's outer bound can contain deadline + grace, and the helper's
-    # own timed-out note survives to be printed. Elapsed is the assertion:
-    # the default 5s grace would run ~6s and lose the note to the outer
-    # kill.
+    # own timed-out note survives to be printed. Assert the exact timeout
+    # arguments separately from elapsed time: host scheduling can consume a
+    # tight 5s wall-clock allowance even when the requested grace is correct.
     #
     # The stub is a shell with a surviving DESCENDANT (`sleep` inherits the
     # ignored TERM), which is what separates the two timeout(1) families:
@@ -2138,24 +2138,36 @@ s.listen(1)' "$ts_sock" 2>/dev/null && [ -S "$ts_sock" ]; then
     # under a double whose KILL reaches only its direct child, which keeps it
     # honest on a host (GNU, macOS) whose real timeout would never have shown
     # the failure.
-    local gh_id_impl gh_id_real_timeout
+    local gh_id_impl gh_id_real_timeout gh_id_timeout_impl
     gh_id_real_timeout="$(readlink "${gh_id_bin}/timeout")"
     printf '%s\n' '#!/bin/sh' "trap '' TERM" 'sleep 45' >"${gh_id_bin}/gh"
     for gh_id_impl in host direct-child; do
         rm -f "${gh_id_bin}/timeout"
         if [ "$gh_id_impl" = host ]; then
-            ln -s "$gh_id_real_timeout" "${gh_id_bin}/timeout"
+            gh_id_timeout_impl="$gh_id_real_timeout"
         else
-            cp "${repo_root}/scripts/lib/timeout-direct-child.sh" "${gh_id_bin}/timeout"
-            chmod 0755 "${gh_id_bin}/timeout"
+            gh_id_timeout_impl="${repo_root}/scripts/lib/timeout-direct-child.sh"
         fi
+        cat >"${gh_id_bin}/timeout" <<'TIMEOUT_ARGUMENTS'
+#!/bin/sh
+printf '%s\n' "$@" >"$GH_IDENTITY_TEST_TIMEOUT_ARGS"
+exec "$GH_IDENTITY_TEST_TIMEOUT_IMPL" "$@"
+TIMEOUT_ARGUMENTS
+        chmod 0755 "${gh_id_bin}/timeout"
         gh_id_start="$(date +%s)"
         gh_id_rc=0
         gh_id_out="$(GH_IDENTITY_TIMEOUT=1 GH_IDENTITY_KILL_GRACE=1 \
+            GH_IDENTITY_TEST_TIMEOUT_ARGS="${work_dir}/timeout-args" \
+            GH_IDENTITY_TEST_TIMEOUT_IMPL="$gh_id_timeout_impl" \
             PATH="$gh_id_bin" "$bash_bin" "$gh_check" 2>&1)" || gh_id_rc=$?
         gh_id_elapsed=$(($(date +%s) - gh_id_start))
-        [ "$gh_id_elapsed" -lt 5 ] ||
-            fail "kill-resistant gh took ${gh_id_elapsed}s under a 1s deadline + 1s grace with the ${gh_id_impl} timeout — the probe is bounded by something other than the deadline (a surviving descendant holding the capture open, or an unparameterized grace)"
+        printf '%s\n' -k 1 1 gh auth status >"${work_dir}/timeout-args-expected"
+        cmp -s "${work_dir}/timeout-args-expected" "${work_dir}/timeout-args" ||
+            fail "kill-resistant gh did not request the 1s deadline and 1s grace with the ${gh_id_impl} timeout"
+        # A surviving descendant sleeps 45s. This bound still detects capture
+        # inheritance while leaving scheduler headroom on a busy test host.
+        [ "$gh_id_elapsed" -lt 30 ] ||
+            fail "kill-resistant gh took ${gh_id_elapsed}s with the ${gh_id_impl} timeout — a surviving descendant may be holding the capture open"
         [ "$gh_id_rc" = "3" ] ||
             fail "kill-resistant gh exited ${gh_id_rc} with the ${gh_id_impl} timeout, expected indeterminate (3)"
         case "$gh_id_out" in

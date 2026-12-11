@@ -129,6 +129,20 @@ jobs:
               ;;
             workflow_run)
               BRANCH="$BRANCH_WF"
+              # A completion describes a historical SHA. Only the current,
+              # same-repository open PR may move: a newer push or a merge
+              # must not be overwritten by this delayed workflow event.
+              LIVE_PRS=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" \
+                --state open --limit 100 --json headRefOid,state,reviewDecision,body,isCrossRepository)
+              LIVE_PRS=$(echo "$LIVE_PRS" | jq '[.[] | select(.isCrossRepository == false and .state == "OPEN")]')
+              if [ "$(echo "$LIVE_PRS" | jq 'length')" != "1" ]; then
+                echo "No unique same-repository open PR for branch, skipping"; exit 0
+              fi
+              if [ "$(echo "$LIVE_PRS" | jq -r '.[0].headRefOid')" != "$SHA_WF" ]; then
+                echo "Workflow head is obsolete, skipping"; exit 0
+              fi
+              REVIEW_DECISION=$(echo "$LIVE_PRS" | jq -r '.[0].reviewDecision')
+              PR_BODY=$(echo "$LIVE_PRS" | jq -r '.[0].body // ""')
               WORKFLOW_RUNS=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SHA_WF&per_page=100")
               CI_RUNS=$(echo "$WORKFLOW_RUNS" | jq '[.workflow_runs[] | select(.name == "Build & Validate")]')
               CI_COUNT=$(echo "$CI_RUNS" | jq 'length')
@@ -139,7 +153,11 @@ jobs:
               elif [ "$PENDING" -gt 0 ]; then
                 echo "CI still running ($PENDING pending), skipping"; exit 0
               elif [ "$CI_COUNT" -ge 1 ]; then
-                TARGET_STATUS="In Review"
+                if [ "$REVIEW_DECISION" = "APPROVED" ]; then
+                  TARGET_STATUS="Ready to Merge"
+                else
+                  TARGET_STATUS="In Review"
+                fi
               else
                 echo "Expected CI workflow runs for SHA but found $CI_COUNT, skipping"; exit 0
               fi
@@ -171,9 +189,12 @@ jobs:
           CURSOR=""
           while true; do
             PAGE=$(gh api graphql -f query='
-              query($i:ID!,$after:String){node(id:$i){...on ProjectV2{items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id content{...on Issue{number}}}}}}}
+              query($i:ID!,$after:String){node(id:$i){...on ProjectV2{items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id content{...on Issue{number repository{nameWithOwner}}}}}}}}
               ' -F i="$PROJECT_ID" ${CURSOR:+-F after="$CURSOR"} 2>/dev/null || true)
-            ITEM_ID=$(echo "$PAGE" | jq -r ".data.node.items.nodes[]|select(.content.number?==$ISSUE_NUMBER)|.id" 2>/dev/null || true)
+            # Issue numbers are repository-local; an org board can contain
+            # the same number from several repositories, on different pages.
+            ITEM_ID=$(echo "$PAGE" | jq -r --arg repo "$GITHUB_REPOSITORY" --argjson number "$ISSUE_NUMBER" \
+              '.data.node.items.nodes[] | select(.content.number? == $number and .content.repository.nameWithOwner? == $repo) | .id' 2>/dev/null || true)
             [ -n "$ITEM_ID" ] && break
             HAS_NEXT=$(echo "$PAGE" | jq -r '.data.node.items.pageInfo.hasNextPage')
             [ "$HAS_NEXT" != "true" ] && break
