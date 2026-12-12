@@ -66,10 +66,15 @@ repo_identity() {
     printf '%s/%s\n' "$owner" "$repo" | tr '[:upper:]' '[:lower:]' | sed 's/\.git$//'
 }
 
-# Git treats a colon before the first slash as transport syntax. Apply the
-# same rule to the configured origin even when the manifest uses shorthand.
-absolute_path_or_transport() {
-    [[ "$1" == /* || "$1" =~ ^[^/]+: ]]
+# Helper arguments are opaque and can resolve relative to the checkout.
+# Only accept local absolute paths and transports with a known URL shape.
+supported_origin() {
+    local scp='^([[:alnum:]_.-]+@)?([[:alnum:]_.-]+|\[[[:xdigit:]:.]+\]):[^:[:space:]][^[:space:]]*$'
+    case "$1" in
+    /* | file:///* | file://localhost/*) return 0 ;;
+    *://*) [[ "$1" =~ ^(https?|git|ssh)://[^/[:space:]]+/[^[:space:]]+$ ]] ;;
+    *) [[ "$1" =~ $scp ]] ;;
+    esac
 }
 
 empty_legacy_directory() {
@@ -128,10 +133,10 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
     if [[ "$target_spec" != ./* && "$target_spec" != ../* &&
         "$target_spec" =~ ^[[:alnum:]_.-]+/[[:alnum:]_.-]+$ ]]; then
         : # owner/repo shorthand names origin's configured identity
-    elif absolute_path_or_transport "$target_spec"; then
+    elif supported_origin "$target_spec"; then
         expected_url="$target_spec"
     else
-        echo "==> WARNING: skipping ${basename}: relative paths and URL aliases require a manual fetch." >&2
+        echo "==> WARNING: skipping ${basename}: relative paths, URL aliases and unsupported transports require a manual fetch." >&2
         unrelated=$((unrelated + 1))
         continue
     fi
@@ -175,7 +180,10 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
         origin_urls="$(git -C "$dir" config --get-all remote.origin.url 2>/dev/null && printf '\001')" || origin_urls=""
     fi
     origin_url="${origin_urls%%$'\n'*}"
-    if ! absolute_path_or_transport "$origin_url" ||
+    # remote.origin.vcs selects a helper independently of the URL syntax.
+    vcs_status=0
+    git -C "$dir" config --get-all remote.origin.vcs >/dev/null 2>&1 || vcs_status=$?
+    if [ "$vcs_status" -ne 1 ] || ! supported_origin "$origin_url" ||
         [ "$origin_urls" != "${origin_url}"$'\n\001' ] ||
         { [ -n "$expected_url" ] && [ "$origin_url" != "$expected_url" ]; } ||
         { [ -z "$expected_url" ] && { [ -z "$expected_identity" ] ||

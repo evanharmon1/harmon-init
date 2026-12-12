@@ -1324,7 +1324,10 @@ Even for shorthand, a relative `origin` requires manual refresh because it
 can point to a different repository after a move. Automatic refresh also
 skips all siblings when Git repository paths such as `GIT_DIR`,
 `GIT_COMMON_DIR` or `GIT_WORK_TREE` are set in the environment.
-Relative paths and bare aliases require a manual fetch. If Git rewrites the
+Automatic refresh accepts absolute paths, local `file:///` and
+`file://localhost/` URLs, HTTP(S), Git, SSH and ordinary SCP-style origins.
+Fetch manually for other transports, custom remote helpers (including
+`remote.origin.vcs`), relative paths and bare aliases. If Git rewrites the
 configured origin URL, fetch manually even when only the transport changes.
 This prevents a rewrite from redirecting a pruning fetch to a namesake on
 another host. Automatic refresh skips nonempty legacy Git `remotes` or

@@ -164,6 +164,8 @@ if [ "\${3:-}" = fetch ] && [ -n "\${STUB_NETWORK_FETCH_BASE:-}" ]; then
     exec "${REAL_GIT}" \
         -c "url.file://\${STUB_NETWORK_FETCH_BASE}/test-owner/sibling-a.git.insteadOf=https://example.test/test-owner/SIBLING-a" \
         -c "url.file://\${STUB_NETWORK_FETCH_BASE}/test-owner/.insteadOf=https://example.test/TEST-owner/" \
+        -c "url.file://\${STUB_NETWORK_FETCH_BASE}/.insteadOf=http://example.test/" \
+        -c "url.file://\${STUB_NETWORK_FETCH_BASE}/.insteadOf=git://example.test/" \
         -c "url.file://\${STUB_NETWORK_FETCH_BASE}/.insteadOf=https://example.test/" \
         -c "url.file://\${STUB_NETWORK_FETCH_BASE}/.insteadOf=git@example.test:" \
         -c "url.file://\${STUB_NETWORK_FETCH_BASE}/.insteadOf=ssh://git@example.test/" \
@@ -674,6 +676,22 @@ if [ "$HAVE_BOOTSTRAP" = 1 ]; then
     [ "$before" = "$(digest "$FIX_PARENT")" ] || fail "relative origin changed a checkout: $(all_output)"
     output_has '0 fetched, 0 not-yet-cloned, 0 failed, 1 identity mismatches' || fail 'relative origin must skip'
 
+    echo "==> opaque transports and configured helpers require manual refresh"
+    for origin in 'ext::git-upload-pack ../cache/test-owner/sibling-a.git' \
+        'custom::test-owner/sibling-a.git' 'custom://host/test-owner/sibling-a.git' \
+        'file://other.test/test-owner/sibling-a.git' "$BARE_BASE/test-owner/sibling-a.git"; do
+        git -C "$sibling" remote set-url origin "$origin"
+        if [[ "$origin" == /* ]]; then
+            git -C "$sibling" config remote.origin.vcs custom
+        fi
+        before="$(digest "$FIX_PARENT")"
+        # Block any attempted transport, even if the host has a helper installed.
+        PATH="$STUBS_PATH" STUB_LOG_DIR="$LOG_DIR" STUB_FETCH_FAIL_DIR="$sibling" \
+            bash "$refresh" "$FIX_PARENT" >"$OUT" 2>"$ERR"
+        output_has '0 fetched, 0 not-yet-cloned, 0 failed, 1 identity mismatches' || fail "helper must skip: $(all_output)"
+        [ "$before" = "$(digest "$FIX_PARENT")" ] || fail "helper changed sibling state"
+    done
+
     echo "==> unsafe paths, legacy remotes and redirected origins preserve recovery refs"
     for hazard in colon remotes branches redirect namesake alternate; do
         make_fixture "unsafe-$hazard" 'test-owner/sibling-a@feature/nested'
@@ -749,7 +767,7 @@ if [ "$HAVE_BOOTSTRAP" = 1 ]; then
     echo "==> fetch locates the same sibling for slash and dotted branch selectors"
     branch_head="$(git -C "$sibling" rev-parse HEAD)"
     printf 'local changes\n' >"$sibling/branch-local.txt"
-    for branch_spec in 'test-owner/sibling-a@feature/nested' 'https://example.test/test-owner/sibling-a.git@release-1.2' 'git@example.test:test-owner/sibling-a.git@feature/nested' 'ssh://git@example.test/test-owner/sibling-a.git@release-1.2'; do
+    for branch_spec in 'test-owner/sibling-a@feature/nested' 'http://example.test/test-owner/sibling-a.git@feature/nested' 'git://example.test/test-owner/sibling-a.git@release-1.2' 'https://example.test/test-owner/sibling-a.git@release-1.2' 'git@example.test:test-owner/sibling-a.git@feature/nested' 'ssh://git@example.test/test-owner/sibling-a.git@release-1.2'; do
         printf '%s\n' "$branch_spec" >"${FIX}/.devcontainer/related-repos.txt"
         case "$branch_spec" in
         test-owner/*) ;;
