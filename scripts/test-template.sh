@@ -2442,6 +2442,28 @@ EOF
         rm -rf .claude/skills/groom
     fi
     grep -q '^  - universal$' .skills-sync.yaml || err ".skills-sync.yaml categories missing 'universal' (skill_categories default)"
+    # The empty multiselect answer must remain a sequence, not YAML null.
+    # Exercise the real producer and both verification modes once per suite.
+    if [ "$profile" = "meta" ]; then
+        empty_skills_dest="$job_tmp/empty-skills"
+        if run_quiet empty-skills-render copier copy --quiet --defaults --skip-tasks --vcs-ref=HEAD \
+            --data project_name=empty-skills-fixture --data use_skills_sync=true \
+            --data 'skill_categories=[]' "$repo_root" "$empty_skills_dest"; then
+            if have yq; then
+                run_quiet empty-skills-sequence yq -e '.categories | (kind == "seq" and length == 0)' "$empty_skills_dest/.skills-sync.yaml" ||
+                    err "empty skill selection did not render an empty YAML sequence"
+                for skills_mode in verify-offline verify; do
+                    run_quiet --in "$empty_skills_dest" "empty-skills-$skills_mode" \
+                        bash scripts/sync-skills.sh "$skills_mode" ||
+                        err "empty skill selection failed $skills_mode"
+                done
+            else
+                required yq "empty skill selection verification" || fail=1
+            fi
+        else
+            err "empty skill selection failed to render"
+        fi
+    fi
     grep -q 'datasource=github-releases depName=evanharmon1/harmon-devkit' .skills-sync.yaml || err ".skills-sync.yaml missing Renovate annotation"
     grep -q 'harmon-devkit skills' renovate.json || err "skills-sync Renovate rule missing"
     grep -q 'dependencyDashboardApproval' renovate.json || err "skills-sync Renovate rule is not approval-gated"
