@@ -137,6 +137,7 @@ tasks:
       - task: test:agent-instructions-size
       - task: test:init-env-eviction
       - task: test:sync-skills-contracts
+      - task: test:workflow-automation
       - task: test:agent-skill-links
 [% if project_type == 'web-astro' %]
       - task: test:astro-compress-parity
@@ -245,9 +246,9 @@ tasks:
       - ./scripts/test-review-guidelines.sh
 
   audit:agent-instructions:
-    desc: Warn when AGENTS.md exceeds Codex's default 32 KiB discovery budget
+    desc: Check configured instruction budgets and warn above the portable default
     cmds:
-      - ./scripts/check-agent-instructions-size.sh AGENTS.md
+      - ./scripts/check-agent-instructions-size.sh AGENTS.md .codex/config.toml .devcontainer/config/codex-system-config.toml
 
   lint:
     desc: Run all linters in parallel
@@ -831,6 +832,11 @@ tasks:
     desc: Verify skill manifest preflight and installed tree identity offline
     cmds:
       - ./scripts/test-sync-skills-contracts.sh
+
+  test:workflow-automation:
+    desc: Exercise project status and preview identity workflow regressions
+    cmds:
+      - ./scripts/test-workflow-automation.sh
 
   test:agent-instructions-size:
     desc: Unit-test the non-blocking AGENTS.md size advisory

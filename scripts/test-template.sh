@@ -1999,6 +1999,11 @@ if [ -n "$home_leaks" ]; then
     err "rendered output contains an absolute home path (see above) — use a ~-relative copier default"
 fi
 
+# Exercise the actual rendered project/preview workflow shell, with offline
+# same-number cross-repository, stale-head and alias-collision fixtures.
+bash scripts/test-workflow-automation.sh >/dev/null ||
+    err "rendered workflow automation tests failed"
+
 if [ "$profile" = "full" ] || [ "$profile" = "minimal" ]; then
     # Exercise the rendered field-creation guards against stubbed gh, including
     # a personal-account run that actually creates a field. No live API calls.
@@ -2680,8 +2685,8 @@ esac
 # Every other profile leaves both off. This covers the legacy local-only
 # behavior as well as the stricter explicit cloud-review contract.
 [ -f .codex/config.toml ] || err ".codex/config.toml missing from baseline Codex support"
-grep -q '^project_doc_max_bytes = 65536$' .codex/config.toml ||
-    err ".codex/config.toml does not raise the project instruction budget"
+bash scripts/check-agent-instructions-size.sh AGENTS.md .codex/config.toml .devcontainer/config/codex-system-config.toml ||
+    err "configured Codex instruction budget does not cover the rendered policy"
 grep -q '^\[agents\.reviewer\]$' .codex/config.toml ||
     err "Codex reviewer is not registered"
 grep -q '^config_file = "agents/reviewer.toml"$' .codex/config.toml ||

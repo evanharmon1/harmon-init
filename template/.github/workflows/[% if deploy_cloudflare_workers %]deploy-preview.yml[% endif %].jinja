@@ -4,7 +4,7 @@ run-name: deploy preview for PR #${{ github.event.pull_request.number }}
 # Cloudflare deploys run from GitHub Actions via wrangler-action against the
 # [[ project_slug ]] Worker (static assets — wrangler.jsonc). Every same-repo
 # PR uploads a non-production Worker *version* bound to the `preview` GitHub
-# Environment: a unique versioned preview URL plus a stable branch-alias URL,
+# Environment: a unique versioned preview URL plus a stable PR-alias URL,
 # both on workers.dev. Versions never receive live traffic; production
 # deploys happen in release.yml when a release-please release PR merges.
 #
@@ -98,22 +98,22 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Build
         run: task build
-      # github.head_ref is attacker-influenced (branch names may contain `;`,
-      # `$`, backticks) and the wrangler-action command runs through a shell,
-      # so reduce it to a safe preview alias: lowercase [a-z0-9-], no
-      # leading/trailing dash, short enough that alias + "-[[ project_slug ]]"
-      # fits in a 63-char DNS label.
-      - name: Derive preview alias from branch name
+      # PR numbers are unique within this Worker's repository. Branch-name
+      # normalization/truncation can make unrelated previews share an alias.
+      - name: Derive preview alias from PR number
         id: branch
         env:
-          HEAD_REF: ${{ github.head_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          MAX_ALIAS_LENGTH: "[[ [40, 62 - (project_slug | length)] | min ]]"
         run: |
-          alias=$(printf '%s' "$HEAD_REF" \
-            | tr '[:upper:]' '[:lower:]' \
-            | tr -c 'a-z0-9-' '-' \
-            | tr -s '-' \
-            | sed -e 's/^-//' -e 's/-$//' \
-            | cut -c1-[[ [40, 62 - (project_slug | length)] | min ]])
+          case "$PR_NUMBER" in
+            ''|*[!0-9]*) echo "Invalid PR number" >&2; exit 1 ;;
+          esac
+          alias="pr-$PR_NUMBER"
+          if [ "${#alias}" -gt "$MAX_ALIAS_LENGTH" ]; then
+            echo "PR preview alias exceeds the Worker DNS label budget" >&2
+            exit 1
+          fi
           echo "alias=$alias" >> "$GITHUB_OUTPUT"
       - name: Upload preview version to Cloudflare Workers
         id: deploy
@@ -138,7 +138,7 @@ jobs:
           script: |
             const deployUrl = process.env.DEPLOY_URL
             // wrangler-action only surfaces the versioned preview URL as an
-            // output; fish the stable branch-alias URL out of wrangler's
+            // output; fish the stable PR-alias URL out of wrangler's
             // stdout.
             const alias = process.env.PREVIEW_ALIAS
             const aliasUrl = (process.env.COMMAND_OUTPUT || '')
@@ -150,7 +150,7 @@ jobs:
               '| | URL |',
               '|---|---|',
               `| **Preview (this version)** | ${deployUrl} |`,
-              aliasUrl ? `| **Branch alias** | ${aliasUrl} |` : null,
+              aliasUrl ? `| **PR alias** | ${aliasUrl} |` : null,
               '',
               `_Deployed commit: ${process.env.DEPLOYED_SHA} (merge of head ${process.env.HEAD_SHA})_`,
             ].filter(l => l !== null).join('\n')

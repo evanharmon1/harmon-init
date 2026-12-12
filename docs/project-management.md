@@ -308,8 +308,9 @@ What is automated, and by which of the three:
 |---|---|---|
 | Item added to the project | **Inbox** | built-in workflow |
 | PR opened / pushed to / reopened | **Verifying** | Actions (`project-automation.yml`) |
-| Build run completes without failing | **In Review** | Actions (`project-automation.yml`) — any conclusion outside `failure`/`cancelled`/`timed_out`/`action_required` counts, so `skipped`, `neutral` and `startup_failure` advance the card too |
-| Build run concludes `failure`, `cancelled`, `timed_out` or `action_required` | **Verifying** (stays) | Actions (`project-automation.yml`) |
+| Build run completes without failing for the unique, current same-repository open PR | **Ready to Merge** when approved; otherwise **In Review** | Actions (`project-automation.yml`) — any conclusion outside `failure`/`cancelled`/`timed_out`/`action_required` counts, so `skipped`, `neutral` and `startup_failure` advance the card |
+| Build run concludes `failure`, `cancelled`, `timed_out` or `action_required` for the unique, current same-repository open PR | **Verifying** (stays) | Actions (`project-automation.yml`) |
+| Build completion is obsolete, closed, foreign or ambiguous | *(nothing)* | Actions (`project-automation.yml`) skips it rather than overwriting the current PR's status |
 | Review submitted as approved | **Ready to Merge** | Actions (`project-automation.yml`) — only when the PR's `reviewDecision` is `APPROVED`; head repo and reviewer association are pre-filters |
 | PR merged | **Done** | Actions (`project-automation.yml`) + built-in |
 | Issue closed, for any reason | *(nothing)* | not automated — see below |
