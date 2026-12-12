@@ -3,10 +3,13 @@
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd -P)"
 [ -f "$repo/scripts/sync-skills.sh" ] || exit 0
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/sync-skills-contracts.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
+# Point inherited Git paths at disposable sentinels, never a real checkout.
+mkdir "$scratch/outside" "$scratch/objects"
+export GIT_COMMON_DIR="$scratch/outside" GIT_OBJECT_DIRECTORY="$scratch/objects"
+for name in "${!GIT_@}"; do unset "$name"; done
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 fail() {
     echo "FAIL: $*" >&2
     exit 1
@@ -135,4 +138,5 @@ run_task sync:skills || {
 [ "$(cat "$consumer/.claude/skills/local-note/SKILL.md")" = local ] || fail 'local skill changed'
 run_task verify:skills || fail 'empty selection authoritative verification'
 run_task verify:skills:offline || fail 'empty selection offline verification'
+[ -z "$(find "$scratch/outside" "$scratch/objects" -mindepth 1 -print -quit)" ] || fail 'Git wrote outside its fixture'
 echo 'skill sync contracts passed'

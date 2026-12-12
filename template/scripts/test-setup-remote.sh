@@ -647,6 +647,34 @@ if [ "$HAVE_BOOTSTRAP" = 1 ]; then
         [ "$before" = "$(digest "$sibling")" ] || fail "relative entry $spec changed recovery state"
     done
 
+    echo "==> unsafe paths, legacy remotes and redirected origins preserve recovery refs"
+    for hazard in colon remotes branches redirect; do
+        make_fixture "unsafe-$hazard" 'test-owner/sibling-a@feature/nested'
+        sibling="${FIX_PARENT}/sibling-a"
+        git clone -q "${BARE_BASE}/test-owner/sibling-a.git" "$sibling"
+        case "$hazard" in
+        colon)
+            ln -s "${BARE_BASE}/test-owner" "$sibling/cache:team"
+            git -C "$sibling" remote set-url origin './cache:team/sibling-a.git'
+            printf '%s\n' './cache:team/sibling-a.git@feature/nested' >"$FIX/.devcontainer/related-repos.txt"
+            ;;
+        remotes | branches)
+            mkdir -p "$sibling/.git/$hazard"
+            printf 'URL: %s\nPull: +refs/heads/*:refs/remotes/origin/*\n' "${BARE_BASE}/fork-owner/sibling-a.git" >"$sibling/.git/$hazard/backup"
+            ;;
+        redirect)
+            git -C "$sibling" remote set-url origin 'https://example.test/test-owner/sibling-a.git'
+            git -C "$sibling" config "url.file://${BARE_BASE}/fork-owner/sibling-a.git.insteadOf" 'https://example.test/test-owner/sibling-a.git'
+            ;;
+        esac
+        recovery_commit="$(git -C "$sibling" -c user.name=Test -c user.email=test@example.com commit-tree 'HEAD^{tree}' -m 'sole recovery ref')"
+        git -C "$sibling" update-ref refs/remotes/origin/only "$recovery_commit"
+        before="$(digest "$sibling")"
+        run_setup "$STUBS_PATH"
+        output_has '0 fetched, 0 not-yet-cloned, 0 failed, 1 identity mismatches' || fail "$hazard must skip automatic fetch: $(all_output)"
+        [ "$before" = "$(digest "$sibling")" ] || fail "$hazard changed sibling state"
+    done
+
     echo "==> an origin with multiple URLs requires manual refresh"
     make_fixture multiple-urls test-owner/sibling-a
     sibling="${FIX_PARENT}/sibling-a"

@@ -53,6 +53,11 @@ repo_identity() {
     printf '%s/%s\n' "$owner" "$repo" | tr '[:upper:]' '[:lower:]' | sed 's/\.git$//'
 }
 
+empty_legacy_directory() {
+    local first
+    [ -d "$1" ] && first="$(find "$1" -mindepth 1 -print -quit)" && [ -z "$first" ]
+}
+
 while IFS= read -r raw_line || [ -n "$raw_line" ]; do
     # Strip inline comments, then trim leading/trailing whitespace.
     line="${raw_line%%#*}"
@@ -104,7 +109,7 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
     if [[ "$target_spec" != ./* && "$target_spec" != ../* &&
         "$target_spec" =~ ^[[:alnum:]_.-]+/[[:alnum:]_.-]+$ ]]; then
         : # owner/repo shorthand names origin's configured identity
-    elif [[ "$target_spec" == /* || "$target_spec" == *:* ]]; then
+    elif [[ "$target_spec" == /* || "$target_spec" =~ ^[^/]+: ]]; then
         expected_url="$target_spec"
     else
         echo "==> WARNING: skipping ${basename}: relative paths and URL aliases require a manual fetch." >&2
@@ -113,6 +118,15 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
     fi
     # Automatic refresh supports only ordinary, disjoint remote mappings.
     # Refuse custom configurations rather than infer their ref ownership.
+    # Legacy remote files do not appear in git remote's inventory.
+    for layout in remotes branches; do
+        if ! legacy="$(git -C "$dir" rev-parse --path-format=absolute --git-path "$layout")" ||
+            [ -L "$legacy" ] || { [ -e "$legacy" ] && ! empty_legacy_directory "$legacy"; }; then
+            echo "==> WARNING: skipping ${basename}: legacy remote layout or unknown Git directory." >&2
+            unrelated=$((unrelated + 1))
+            continue 2
+        fi
+    done
     remotes="$(git -C "$dir" remote 2>/dev/null || true)"
     has_origin=0
     while IFS= read -r remote; do
@@ -148,6 +162,16 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
         { [ -z "$expected_url" ] && { [ -z "$expected_identity" ] ||
             [ "$(repo_identity "$origin_url" || true)" != "$expected_identity" ]; }; }; then
         echo "==> WARNING: skipping ${basename}: no matching origin for the related-repos entry; fetch manually." >&2
+        unrelated=$((unrelated + 1))
+        continue
+    fi
+
+    # Never interpret the manifest as a Git remote. Resolve only origin.
+    effective="$(git -C "$dir" remote get-url origin 2>/dev/null || true)"
+    if [ -z "$effective" ] || { [ "$effective" != "$origin_url" ] &&
+        { [ -z "$expected_identity" ] ||
+            [ "$(repo_identity "$effective" || true)" != "$expected_identity" ]; }; }; then
+        echo "==> WARNING: skipping ${basename}: origin rewrite changes repository identity." >&2
         unrelated=$((unrelated + 1))
         continue
     fi
