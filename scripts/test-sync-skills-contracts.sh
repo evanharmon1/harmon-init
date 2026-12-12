@@ -8,6 +8,11 @@ trap 'rm -rf "$scratch"' EXIT
 # Point inherited Git paths at disposable sentinels, never a real checkout.
 mkdir "$scratch/outside" "$scratch/objects"
 export GIT_COMMON_DIR="$scratch/outside" GIT_OBJECT_DIRECTORY="$scratch/objects"
+# Exercise child-shell startup as well as direct inheritance.
+printf 'export GIT_COMMON_DIR=%q\n' "$scratch/outside" >"$scratch/startup"
+export BASH_ENV="$scratch/startup"
+# Do not let child shells reload the Git paths cleared here.
+unset BASH_ENV ENV
 for name in "${!GIT_@}"; do unset "$name"; done
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 fail() {

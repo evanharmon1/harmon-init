@@ -15,6 +15,8 @@ set -euo pipefail
 
 # Prevent VS Code's JS debug bootloader from breaking child Node processes.
 unset NODE_OPTIONS
+# GIT_CONFIG redirects only git config. Inspect the same mappings as fetch.
+unset GIT_CONFIG
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=.devcontainer/scripts/parse-related-repo.sh
