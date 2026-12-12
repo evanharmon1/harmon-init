@@ -647,6 +647,33 @@ if [ "$HAVE_BOOTSTRAP" = 1 ]; then
         [ "$before" = "$(digest "$sibling")" ] || fail "relative entry $spec changed recovery state"
     done
 
+    echo "==> sibling refresh refuses inherited repository paths and relative origins"
+    make_fixture location 'test-owner/sibling-a@feature/nested'
+    sibling="$FIX_PARENT/sibling-a"
+    external="$FIX_PARENT/external"
+    for checkout in "$sibling" "$external"; do
+        git clone -q "$BARE_BASE/test-owner/sibling-a.git" "$checkout"
+        recovery_commit="$(git -C "$checkout" -c user.name=Test -c user.email=test@example.com commit-tree 'HEAD^{tree}' -m 'sole recovery ref')"
+        git -C "$checkout" update-ref refs/remotes/origin/recovery "$recovery_commit"
+    done
+    refresh="$FIX/.devcontainer/scripts/fetch-related-repos.sh"
+    before="$(digest "$FIX_PARENT")"
+    for override in GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+        GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_SHALLOW_FILE GIT_GRAFT_FILE; do
+        env "$override=$external/.git" bash "$refresh" "$FIX_PARENT" >"$OUT" 2>"$ERR"
+        [ "$before" = "$(digest "$FIX_PARENT")" ] || fail "$override changed a checkout: $(all_output)"
+        output_has "repository location ($override)" || fail "missing $override warning"
+    done
+
+    # A moved checkout can now resolve an unchanged relative path to a mirror.
+    mkdir "$FIX_PARENT/cache"
+    ln -s "$BARE_BASE/test-owner" "$FIX_PARENT/cache/test-owner"
+    git -C "$sibling" remote set-url origin '../cache/test-owner/sibling-a.git'
+    before="$(digest "$FIX_PARENT")"
+    bash "$refresh" "$FIX_PARENT" >"$OUT" 2>"$ERR"
+    [ "$before" = "$(digest "$FIX_PARENT")" ] || fail "relative origin changed a checkout: $(all_output)"
+    output_has '0 fetched, 0 not-yet-cloned, 0 failed, 1 identity mismatches' || fail 'relative origin must skip'
+
     echo "==> unsafe paths, legacy remotes and redirected origins preserve recovery refs"
     for hazard in colon remotes branches redirect namesake alternate; do
         make_fixture "unsafe-$hazard" 'test-owner/sibling-a@feature/nested'

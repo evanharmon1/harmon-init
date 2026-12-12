@@ -29,6 +29,17 @@ WORKSPACES_DIR="${1:-/workspaces}"
 [ -f "$CONFIG_FILE" ] || exit 0
 [ -d "$WORKSPACES_DIR" ] || exit 0
 
+# A repository path inherited from a caller can take precedence over git -C.
+# Keep transport and authentication settings, but never guess which checkout
+# to change when Git storage or worktree paths are supplied externally.
+for name in GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_SHALLOW_FILE GIT_GRAFT_FILE; do
+    if [ "${!name+x}" = x ]; then
+        echo "==> WARNING: inherited repository location ($name); skipping related-repo fetch." >&2
+        exit 0
+    fi
+done
+
 fetched=0
 skipped=0
 failed=0
@@ -53,6 +64,12 @@ repo_identity() {
     owner="${owner##*/}"
     repo="${path##*/}"
     printf '%s/%s\n' "$owner" "$repo" | tr '[:upper:]' '[:lower:]' | sed 's/\.git$//'
+}
+
+# Git treats a colon before the first slash as transport syntax. Apply the
+# same rule to the configured origin even when the manifest uses shorthand.
+absolute_path_or_transport() {
+    [[ "$1" == /* || "$1" =~ ^[^/]+: ]]
 }
 
 empty_legacy_directory() {
@@ -111,7 +128,7 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
     if [[ "$target_spec" != ./* && "$target_spec" != ../* &&
         "$target_spec" =~ ^[[:alnum:]_.-]+/[[:alnum:]_.-]+$ ]]; then
         : # owner/repo shorthand names origin's configured identity
-    elif [[ "$target_spec" == /* || "$target_spec" =~ ^[^/]+: ]]; then
+    elif absolute_path_or_transport "$target_spec"; then
         expected_url="$target_spec"
     else
         echo "==> WARNING: skipping ${basename}: relative paths and URL aliases require a manual fetch." >&2
@@ -158,7 +175,7 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
         origin_urls="$(git -C "$dir" config --get-all remote.origin.url 2>/dev/null && printf '\001')" || origin_urls=""
     fi
     origin_url="${origin_urls%%$'\n'*}"
-    if [ -z "$origin_url" ] ||
+    if ! absolute_path_or_transport "$origin_url" ||
         [ "$origin_urls" != "${origin_url}"$'\n\001' ] ||
         { [ -n "$expected_url" ] && [ "$origin_url" != "$expected_url" ]; } ||
         { [ -z "$expected_url" ] && { [ -z "$expected_identity" ] ||
