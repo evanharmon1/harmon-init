@@ -35,13 +35,13 @@ ARG ZELLIJ_VERSION=0.46.1
 # renovate: datasource=github-releases depName=raine/workmux extractVersion=^v?(?<version>.+)$
 ARG WORKMUX_VERSION=0.1.286
 # renovate: datasource=github-releases depName=njbrake/agent-of-empires extractVersion=^v?(?<version>.+)$
-ARG AOE_VERSION=1.26.0
+ARG AOE_VERSION=1.27.0
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.335
+ARG CLAUDE_CODE_VERSION=2.1.340
 # renovate: datasource=npm depName=@github/copilot
-ARG COPILOT_VERSION=1.0.119
+ARG COPILOT_VERSION=1.0.123
 # renovate: datasource=npm depName=@earendil-works/pi-coding-agent
-ARG PI_VERSION=1.7.0
+ARG PI_VERSION=1.8.0
 # renovate: datasource=github-releases depName=can1357/oh-my-pi extractVersion=^v?(?<version>.+)$
 ARG OH_MY_PI_VERSION=19.4.1
 # oh-my-pi ships unsigned release binaries: the version pin above is
@@ -60,7 +60,7 @@ ARG OPENCODE_VERSION=1.19.6
 ARG ANTIGRAVITY_CLI_VERSION=1.1.11
 ARG ANTIGRAVITY_CLI_BUILD=4956531888881664
 # renovate: datasource=github-releases depName=asheshgoplani/agent-deck extractVersion=^v?(?<version>.+)$
-ARG AGENT_DECK_VERSION=1.16.42
+ARG AGENT_DECK_VERSION=1.16.44
 # Upstream v2.30.0 was published without release assets; stay on 2.29.0 until fixed
 # renovate: datasource=github-releases depName=joshmedeski/sesh extractVersion=^v?(?<version>.+)$
 ARG SESH_VERSION=2.29.0
@@ -121,7 +121,7 @@ ARG XH_VERSION=0.26.3
 # renovate: datasource=github-releases depName=alexpasmantier/television extractVersion=^v?(?<version>.+)$
 ARG TV_VERSION=0.15.9
 # renovate: datasource=github-releases depName=starship/starship extractVersion=^v?(?<version>.+)$
-ARG STARSHIP_VERSION=1.27.0
+ARG STARSHIP_VERSION=1.28.0
 
 LABEL org.opencontainers.image.source="https://github.com/evanharmon1/harmon-init" \
     org.opencontainers.image.revision="${IMAGE_REVISION}" \
