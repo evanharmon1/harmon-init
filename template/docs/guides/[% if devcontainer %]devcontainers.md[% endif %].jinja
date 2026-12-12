@@ -1349,10 +1349,10 @@ so uncommitted work, local commits, and the checked-out branch stay put.
 Automatic refresh requires one configured URL for `origin`. An explicit URL
 or absolute path must match that URL exactly, including any `.git` suffix.
 The `owner/repo` shorthand matches the configured repository identity.
-Relative paths, bare aliases and entries that match only through Git URL
-rewrites require a manual fetch. Transport rewrites such as SSH to HTTPS
-are allowed when the effective URL still identifies the same owner and
-repository. Automatic refresh skips nonempty legacy Git `remotes` or
+Relative paths and bare aliases require a manual fetch. If Git rewrites the
+configured origin URL, fetch manually even when only the transport changes.
+This prevents a rewrite from redirecting a pruning fetch to a namesake on
+another host. Automatic refresh skips nonempty legacy Git `remotes` or
 `branches` directories because their mappings can overlap origin's refs.
 Every configured remote must have exactly one ordinary mapping,
 `+refs/heads/*:refs/remotes/<remote>/*`, and no other remote may overlap origin's

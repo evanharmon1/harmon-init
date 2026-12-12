@@ -167,11 +167,9 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
     fi
 
     # Never interpret the manifest as a Git remote. Resolve only origin.
-    effective="$(git -C "$dir" remote get-url origin 2>/dev/null || true)"
-    if [ -z "$effective" ] || { [ "$effective" != "$origin_url" ] &&
-        { [ -z "$expected_identity" ] ||
-            [ "$(repo_identity "$effective" || true)" != "$expected_identity" ]; }; }; then
-        echo "==> WARNING: skipping ${basename}: origin rewrite changes repository identity." >&2
+    if ! effective="$(git -C "$dir" remote get-url origin 2>/dev/null && printf '\001')" ||
+        [ "$effective" != "$origin_urls" ]; then
+        echo "==> WARNING: skipping ${basename}: origin URL rewrite or lookup failure; fetch manually." >&2
         unrelated=$((unrelated + 1))
         continue
     fi

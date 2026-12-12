@@ -648,7 +648,7 @@ if [ "$HAVE_BOOTSTRAP" = 1 ]; then
     done
 
     echo "==> unsafe paths, legacy remotes and redirected origins preserve recovery refs"
-    for hazard in colon remotes branches redirect; do
+    for hazard in colon remotes branches redirect namesake; do
         make_fixture "unsafe-$hazard" 'test-owner/sibling-a@feature/nested'
         sibling="${FIX_PARENT}/sibling-a"
         git clone -q "${BARE_BASE}/test-owner/sibling-a.git" "$sibling"
@@ -661,6 +661,10 @@ if [ "$HAVE_BOOTSTRAP" = 1 ]; then
         remotes | branches)
             mkdir -p "$sibling/.git/$hazard"
             printf 'URL: %s\nPull: +refs/heads/*:refs/remotes/origin/*\n' "${BARE_BASE}/fork-owner/sibling-a.git" >"$sibling/.git/$hazard/backup"
+            ;;
+        namesake)
+            git -C "$sibling" remote set-url origin 'https://example.test/test-owner/sibling-a.git'
+            git -C "$sibling" config "url.file://${BARE_BASE}/test-owner/sibling-a.git.insteadOf" 'https://example.test/test-owner/sibling-a.git'
             ;;
         redirect)
             git -C "$sibling" remote set-url origin 'https://example.test/test-owner/sibling-a.git'

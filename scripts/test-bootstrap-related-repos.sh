@@ -366,29 +366,7 @@ mkdir -p "$fetch_fixture/.devcontainer/scripts"
 cp .devcontainer/scripts/fetch-related-repos.sh .devcontainer/scripts/parse-related-repo.sh "$fetch_fixture/.devcontainer/scripts/"
 fetch_head="$(git -C "$WORKSPACES/test-repo" rev-parse HEAD)"
 printf 'keep local work\n' >"$WORKSPACES/test-repo/local-work.txt"
-for fetch_spec in 'test-owner/test-repo@feature/nested' 'https://example.test/test-owner/test-repo.git@release-1.2' 'git@example.test:test-owner/test-repo.git@feature/nested' 'ssh://git@example.test/test-owner/test-repo.git@release-1.2'; do
-    printf '%s\n' "$fetch_spec" >"$fetch_fixture/.devcontainer/related-repos.txt"
-    # Explicit entries must match origin after the same URL expansion. Keep
-    # transport local instead of relying on the removed normalized fallback.
-    case "$fetch_spec" in
-    test-owner/*) git -C "$WORKSPACES/test-repo" remote set-url origin "$BARE_REPO" ;;
-    *)
-        explicit_url="${fetch_spec%@*}"
-        git -C "$WORKSPACES/test-repo" remote set-url origin "$explicit_url"
-        git -C "$WORKSPACES/test-repo" config "url.${BARE_REPO}.insteadOf" "$explicit_url"
-        ;;
-    esac
-    fetch_out="$(bash "$fetch_fixture/.devcontainer/scripts/fetch-related-repos.sh" "$WORKSPACES" 2>&1)" || fail "fetch failed: $fetch_out"
-    case "$fetch_out" in
-    *'Related-repo fetch: 1 fetched'*) ;;
-    *) fail "fetch did not find test-repo for $fetch_spec: $fetch_out" ;;
-    esac
-    [ "$(git -C "$WORKSPACES/test-repo" rev-parse HEAD)" = "$fetch_head" ] || fail 'fetch switched HEAD'
-    [ "$(cat "$WORKSPACES/test-repo/local-work.txt")" = 'keep local work' ] || fail 'fetch changed local work'
-done
-
-# Slashless SCP remotes have no owner/repo pair. Exercise the actual fetch
-# consumer with exact remote identity and same-basename mismatch controls.
+# Redirect only the fetch transport so URL checks see the configured origin.
 fetch_bin="$TMP/fetch-bin"
 mkdir -p "$fetch_bin"
 cat >"$fetch_bin/git" <<EOF
@@ -407,6 +385,26 @@ fi
 exec "${REAL_GIT}" "\$@"
 EOF
 chmod +x "$fetch_bin/git"
+for fetch_spec in 'test-owner/test-repo@feature/nested' 'https://example.test/test-owner/test-repo.git@release-1.2' 'git@example.test:test-owner/test-repo.git@feature/nested' 'ssh://git@example.test/test-owner/test-repo.git@release-1.2'; do
+    printf '%s\n' "$fetch_spec" >"$fetch_fixture/.devcontainer/related-repos.txt"
+    case "$fetch_spec" in
+    test-owner/*) git -C "$WORKSPACES/test-repo" remote set-url origin "$BARE_REPO" ;;
+    *)
+        explicit_url="${fetch_spec%@*}"
+        git -C "$WORKSPACES/test-repo" remote set-url origin "$explicit_url"
+        ;;
+    esac
+    fetch_out="$(PATH="$fetch_bin:$PATH" bash "$fetch_fixture/.devcontainer/scripts/fetch-related-repos.sh" "$WORKSPACES" 2>&1)" || fail "fetch failed: $fetch_out"
+    case "$fetch_out" in
+    *'Related-repo fetch: 1 fetched'*) ;;
+    *) fail "fetch did not find test-repo for $fetch_spec: $fetch_out" ;;
+    esac
+    [ "$(git -C "$WORKSPACES/test-repo" rev-parse HEAD)" = "$fetch_head" ] || fail 'fetch switched HEAD'
+    [ "$(cat "$WORKSPACES/test-repo/local-work.txt")" = 'keep local work' ] || fail 'fetch changed local work'
+done
+
+# Slashless SCP remotes have no owner/repo pair. Exercise the actual fetch
+# consumer with exact remote identity and same-basename mismatch controls.
 for slashless in 'git@example.test:test-repo.git' 'example.test:test-repo.git'; do
     git -C "$WORKSPACES/test-repo" remote set-url origin "$slashless"
     for selected_branch in '' '@release-1.2' '@feature/nested'; do
