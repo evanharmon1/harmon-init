@@ -1317,9 +1317,19 @@ in-container git operations never depend on an SSH agent). They are:
 Both are safe to re-run: an already-cloned sibling is **never clobbered** —
 clone skips it, and start runs `git fetch` only (never pull / merge / checkout),
 so uncommitted work, local commits, and the checked-out branch stay put.
-Automatic refresh skips siblings whose configured remote names have overlapping
-tracking namespaces (for example, `upstream` and `upstream/fork`), because a fetch
-could overwrite another remote's refs even with pruning disabled.
+Automatic refresh requires one configured URL for `origin`. An explicit URL
+or absolute path must match that URL exactly, including any `.git` suffix.
+The `owner/repo` shorthand matches the configured repository identity.
+Relative paths, bare aliases and entries that match only through Git URL
+rewrites require a manual fetch. Git still applies transport rewrites when
+fetching a matching origin.
+Every configured remote must have exactly one ordinary mapping,
+`+refs/heads/*:refs/remotes/<remote>/*`, and no other remote may overlap origin's
+tracking namespace (for example, `origin/fork`). Missing, multiple, negative,
+mirror, single-branch, or custom mappings cause a warning and skip the sibling
+before fetching. These checkouts, and entries that match only a non-origin
+remote or a different explicit URL spelling, require a manual fetch. Their Git
+configuration and local state are left unchanged.
 Overlapping runs are safe: each repo is cloned into its own private temporary
 directory and moved into place atomically on success, so only one run can
 publish and a failed or interrupted clone never deletes a user's existing

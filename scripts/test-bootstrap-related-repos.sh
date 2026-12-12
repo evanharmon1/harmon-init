@@ -368,6 +368,16 @@ fetch_head="$(git -C "$WORKSPACES/test-repo" rev-parse HEAD)"
 printf 'keep local work\n' >"$WORKSPACES/test-repo/local-work.txt"
 for fetch_spec in 'test-owner/test-repo@feature/nested' 'https://example.test/test-owner/test-repo.git@release-1.2' 'git@example.test:test-owner/test-repo.git@feature/nested' 'ssh://git@example.test/test-owner/test-repo.git@release-1.2'; do
     printf '%s\n' "$fetch_spec" >"$fetch_fixture/.devcontainer/related-repos.txt"
+    # Explicit entries must match origin after the same URL expansion. Keep
+    # transport local instead of relying on the removed normalized fallback.
+    case "$fetch_spec" in
+    test-owner/*) git -C "$WORKSPACES/test-repo" remote set-url origin "$BARE_REPO" ;;
+    *)
+        explicit_url="${fetch_spec%@*}"
+        git -C "$WORKSPACES/test-repo" remote set-url origin "$explicit_url"
+        git -C "$WORKSPACES/test-repo" config "url.${BARE_REPO}.insteadOf" "$explicit_url"
+        ;;
+    esac
     fetch_out="$(bash "$fetch_fixture/.devcontainer/scripts/fetch-related-repos.sh" "$WORKSPACES" 2>&1)" || fail "fetch failed: $fetch_out"
     case "$fetch_out" in
     *'Related-repo fetch: 1 fetched'*) ;;

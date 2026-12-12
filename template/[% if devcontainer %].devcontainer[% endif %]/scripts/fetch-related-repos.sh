@@ -97,84 +97,65 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
         continue
     fi
 
-    # Shorthand names a repository identity, never a sibling's local remote.
-    # Only explicit URL/path operands have an exact URL to expand. Keep the
-    # configured identity for fallback even when a rewrite renames the mirror.
+    # Match literal configuration, not Git's interpretation of an arbitrary
+    # operand as either a URL or a locally configured remote name.
     expected_identity="$(repo_identity "$target_spec" || true)"
     expected_url=""
     if [[ "$target_spec" != ./* && "$target_spec" != ../* &&
         "$target_spec" =~ ^[[:alnum:]_.-]+/[[:alnum:]_.-]+$ ]]; then
-        : # owner/repo shorthand stays on the normalized identity path
-    elif ! expected_url="$(git -C "$dir" ls-remote --get-url -- "$target_spec" 2>/dev/null)" ||
-        [ -z "$expected_url" ]; then
-        # --get-url only expands configuration; it does not contact the remote.
-        echo "==> WARNING: cannot resolve related-repos URL for ${basename}; continuing." >&2
-        failed=$((failed + 1))
+        : # owner/repo shorthand names origin's configured identity
+    elif [[ "$target_spec" == /* || "$target_spec" == *:* ]]; then
+        expected_url="$target_spec"
+    else
+        echo "==> WARNING: skipping ${basename}: relative paths and URL aliases require a manual fetch." >&2
+        unrelated=$((unrelated + 1))
         continue
     fi
-    matching_remote=""
-    matching_url=""
-    ambiguous_match=0
-    exact_remote=""
+    # Automatic refresh supports only ordinary, disjoint remote mappings.
+    # Refuse custom configurations rather than infer their ref ownership.
     remotes="$(git -C "$dir" remote 2>/dev/null || true)"
+    has_origin=0
     while IFS= read -r remote; do
         [ -n "$remote" ] || continue
-        # Resolve aliases without network access. Exact URLs also identify
-        # slashless SCP paths, which have no owner/repo pair to normalize.
-        # "--" keeps a remote name such as "-x" from being read as an option.
-        remote_url="$(git -C "$dir" ls-remote --get-url -- "$remote" 2>/dev/null || true)"
-        if [ -n "$expected_url" ] && [ "$remote_url" = "$expected_url" ]; then
-            exact_remote="${exact_remote:-$remote}"
-            if [ "$remote" = origin ]; then
-                exact_remote="$remote"
-                break
-            fi
-        elif [ -n "$expected_identity" ] &&
-            [ "$(repo_identity "$remote_url" || true)" = "$expected_identity" ]; then
-            if [ -z "$matching_remote" ]; then
-                matching_url="$remote_url"
-            elif [ "$remote_url" != "$matching_url" ]; then
-                ambiguous_match=1
-            fi
-            matching_remote="${matching_remote:-$remote}"
-            if [ "$remote" = origin ]; then
-                matching_remote="$remote"
-            fi
+        # Keep the terminator so command substitution cannot hide extra empty
+        # values or trailing newlines: exactly one canonical value is required.
+        if ! fetch_spec="$(git -C "$dir" config --get-all "remote.${remote}.fetch" 2>/dev/null && printf '\001')" ||
+            [ "$fetch_spec" != "+refs/heads/*:refs/remotes/${remote}/*"$'\n\001' ]; then
+            echo "==> WARNING: skipping ${basename}: noncanonical fetch mapping for ${remote}; fetch manually." >&2
+            unrelated=$((unrelated + 1))
+            continue 2
         fi
-    done <<<"$remotes"
-    # An exact URL identifies the target. A normalized fallback is safe only
-    # when all candidates have the same effective URL; origin preference must
-    # never choose between different repositories that share an owner/name.
-    if [ -z "$exact_remote" ] && [ "$ambiguous_match" -eq 1 ]; then
-        echo "==> WARNING: skipping ${basename}: ambiguous normalized remote matches; configure an exact URL." >&2
-        unrelated=$((unrelated + 1))
-        continue
-    fi
-    matching_remote="${exact_remote:-$matching_remote}"
-    if [ -z "$matching_remote" ]; then
-        echo "==> WARNING: skipping ${basename}: no remote matches the related-repos entry." >&2
-        unrelated=$((unrelated + 1))
-        continue
-    fi
-
-    # Remotes "upstream" and "upstream/fork" share refs/remotes/upstream/fork/.
-    # Both pruning and ordinary ref updates can overwrite the other remote's
-    # recovery refs. Refuse the whole entry when destination namespaces overlap.
-    while IFS= read -r remote; do
         case "$remote" in
-        "$matching_remote"/*) ;;
-        *) case "$matching_remote" in "$remote"/*) ;; *) continue ;; esac ;;
+        origin) has_origin=1 ;;
+        origin/*)
+            echo "==> WARNING: skipping ${basename}: remotes origin and ${remote} share remote-tracking refs." >&2
+            unrelated=$((unrelated + 1))
+            continue 2
+            ;;
         esac
-        echo "==> WARNING: skipping ${basename}: remotes ${matching_remote} and ${remote} share remote-tracking refs." >&2
-        unrelated=$((unrelated + 1))
-        continue 2
     done <<<"$remotes"
+
+    # Require one configured origin URL. Compare explicit operands literally;
+    # equivalence through URL rewriting is intentionally left to manual fetch.
+    origin_urls=""
+    if [ "$has_origin" -eq 1 ]; then
+        origin_urls="$(git -C "$dir" config --get-all remote.origin.url 2>/dev/null && printf '\001')" || origin_urls=""
+    fi
+    origin_url="${origin_urls%%$'\n'*}"
+    if [ -z "$origin_url" ] ||
+        [ "$origin_urls" != "${origin_url}"$'\n\001' ] ||
+        { [ -n "$expected_url" ] && [ "$origin_url" != "$expected_url" ]; } ||
+        { [ -z "$expected_url" ] && { [ -z "$expected_identity" ] ||
+            [ "$(repo_identity "$origin_url" || true)" != "$expected_identity" ]; }; }; then
+        echo "==> WARNING: skipping ${basename}: no matching origin for the related-repos entry; fetch manually." >&2
+        unrelated=$((unrelated + 1))
+        continue
+    fi
 
     # Empty refmap prevents configured fetch mappings from adding destinations.
-    # Disable tag pruning/following and submodule recursion as well: this fetch
-    # owns only the matching remote's branch refs, even in a mirror clone.
+    # Disable tag pruning/following and submodule recursion as well.
     if git -C "$dir" fetch --prune --no-prune-tags --no-tags --recurse-submodules=no \
-        --refmap= --quiet -- "$matching_remote" "+refs/heads/*:refs/remotes/${matching_remote}/*" 2>/dev/null; then
+        --refmap= --quiet -- origin '+refs/heads/*:refs/remotes/origin/*' 2>/dev/null; then
         fetched=$((fetched + 1))
     else
         echo "==> WARNING: fetch failed for ${basename}; continuing." >&2
