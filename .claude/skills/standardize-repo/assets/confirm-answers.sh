@@ -284,7 +284,7 @@ recorded_answers_oid() {
     if [ "$recorded" = none ]; then
         printf 'none'
     else
-        git hash-object "$recorded"
+        git hash-object --no-filters "$recorded"
     fi
 }
 
@@ -314,7 +314,7 @@ if [ "$mode" = check ]; then
     marker_data_oid="$(awk '$1 == "data-file-oid" { print $2 }' "$marker")"
     marker_recorded_oid="$(awk '$1 == "recorded-oid" { print $2 }' "$marker")"
     marker_commit="$(awk '$1 == "template-commit" { print $2 }' "$marker")"
-    current_oid="$(git hash-object "$data_file")"
+    current_oid="$(git hash-object --no-filters "$data_file")"
     current_recorded_oid="$(recorded_answers_oid)"
     [ -n "$marker_data_oid" ] || not_confirmed "marker records no data-file OID"
     [ "$marker_data_oid" = "$current_oid" ] ||
@@ -389,10 +389,11 @@ fi
 # Inspect entries before lookup: yq's key lookup collapses duplicate keys and
 # its per-document output cannot be treated as one marker presence value.
 yq -r '([to_entries | .[] | select(.key == "_sensitive_questions")] | length | tostring) + " " + ((tag != "!!null") | tostring)' \
-    "$template_copier" >"$work/marker-counts" || {
-    echo "FAIL: could not read _sensitive_questions from $template_copier" >&2
-    exit 2
-}
+    "$template_copier" >"$work/marker-counts" ||
+    {
+        echo "FAIL: could not read _sensitive_questions from $template_copier" >&2
+        exit 2
+    }
 if awk '$1 > 1 { duplicate = 1 } END { exit !duplicate }' "$work/marker-counts"; then
     echo "FAIL: duplicate _sensitive_questions key in $template_copier" >&2
     exit 2
@@ -500,7 +501,7 @@ write_choices_snapshot() {
 write_choices_snapshot "$template_copier" "$work/active-questions" \
     "$work/choices.tsv" || exit 2
 current_choices_oid="$(git hash-object "$work/choices.tsv")"
-current_data_oid="$(git hash-object "$data_file")"
+current_data_oid="$(git hash-object --no-filters "$data_file")"
 # --confirm binds the WHOLE data file, so every key in it must be on the
 # table: a data-file answer outside the active set would otherwise be approved
 # unseen. Report such keys as UNREVIEWED and refuse to confirm while any exist
@@ -544,10 +545,11 @@ resolve_template_commit() { # guarded snapshot path, recorded _commit value
 
     if git check-ref-format "refs/tags/$commit_ref" >/dev/null 2>&1; then
         resolved="$(git -C "$snapshot" rev-parse --verify --quiet \
-            "refs/tags/$commit_ref^{commit}" 2>/dev/null)" && {
-            printf '%s\n' "$resolved"
-            return 0
-        }
+            "refs/tags/$commit_ref^{commit}" 2>/dev/null)" &&
+            {
+                printf '%s\n' "$resolved"
+                return 0
+            }
     fi
 
     describe_hash="$(printf '%s\n' "$commit_ref" | sed -nE \
@@ -664,25 +666,28 @@ elif [ -n "$state_dir" ] && [ -f "$state_dir/template-path" ] &&
         yq -r 'to_entries | .[] | select(.key | test("^_") | not) | .key' \
             "$work/prior-copier.yml" >"$work/prior-template-keys" &&
             yq -r 'to_entries | .[] | select(.key | test("^_") | not) | .key' \
-                "$recorded" >"$work/prior-recorded-keys" || {
-            echo "Cannot compare with the prior confirmation at template commit $prior_commit: could not read its question set."
-            prior_commit=""
-        }
+                "$recorded" >"$work/prior-recorded-keys" ||
+            {
+                echo "Cannot compare with the prior confirmation at template commit $prior_commit: could not read its question set."
+                prior_commit=""
+            }
         if [ -n "$prior_commit" ]; then
             LC_ALL=C sort -u "$work/prior-template-keys" >"$work/prior-template-keys.sorted" &&
                 LC_ALL=C sort -u "$work/prior-recorded-keys" >"$work/prior-recorded-keys.sorted" &&
                 LC_ALL=C comm -12 "$work/prior-template-keys.sorted" \
-                    "$work/prior-recorded-keys.sorted" >"$work/prior-active-questions" || {
-                echo "Cannot compare with the prior confirmation at template commit $prior_commit: could not derive its active question set."
-                prior_commit=""
-            }
+                    "$work/prior-recorded-keys.sorted" >"$work/prior-active-questions" ||
+                {
+                    echo "Cannot compare with the prior confirmation at template commit $prior_commit: could not derive its active question set."
+                    prior_commit=""
+                }
         fi
         if [ -n "$prior_commit" ]; then
             write_choices_snapshot "$work/prior-copier.yml" \
-                "$work/prior-active-questions" "$work/prior-choices.tsv" || {
-                echo "Cannot compare with the prior confirmation at template commit $prior_commit: could not read its choices."
-                prior_commit=""
-            }
+                "$work/prior-active-questions" "$work/prior-choices.tsv" ||
+                {
+                    echo "Cannot compare with the prior confirmation at template commit $prior_commit: could not read its choices."
+                    prior_commit=""
+                }
         fi
         if [ -n "$prior_commit" ]; then
             prior_questions_oid="$(git hash-object "$work/prior-active-questions")"
@@ -842,7 +847,7 @@ print_block "UNREVIEWED (in the data file but outside the active question set â€
 
 # One checkpoint note on every path, single and --batch (#2043): it names the
 # trusted run each mode's human approves, because update mode's is the asset's
-# apply and the copy modes' is copier copy, and no caller has to say which.
+# apply and the copy modes' is the asset's copy step, without caller input.
 cat <<'NOTE'
 
 The next step executes the template's `_tasks` under `--trust`. The trusted
@@ -850,12 +855,12 @@ run you approve at the prompt depends on the mode. In update mode it is
 `guarded-update.sh apply` (after `guarded-update.sh apply --pretend`): the asset
 starts Copier itself, runs the template's `_tasks`, and runs `--check`
 immediately before each Copier run. In adopt-existing and new-repo it is
-`copier copy --trust`. Claude Code auto-mode's classifier may deny that run for
+`guarded-update.sh copy`. Claude Code auto-mode's classifier may deny that run for
 exactly that reason; the earlier `--skip-tasks` discovery, audit and rehearsal
 renders are denied by the same classifier. THIS is the checkpoint where you
 settle that. Prefer approving the single run when prompted: that approval
 covers this command, this data file, this template commit. An allowlist such
-as `Bash(copier copy:*)`, or one covering `guarded-update.sh apply`, is a
+as `Bash(assets/guarded-update.sh copy:*)`, or one covering `guarded-update.sh apply`, is a
 standing grant that authorizes every later trusted run with no further prompt,
 so add one only deliberately. Agents never self-grant it, and a parallel worker
 never confirms on your behalf: it prints this set, stops, and returns it.

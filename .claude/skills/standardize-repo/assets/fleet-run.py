@@ -22,6 +22,9 @@ NON_DISPATCHABLE_LABELS = {'human', 'umbrella'}
 _spec = importlib.util.spec_from_file_location('fleet_decisions', ASSETS / 'fleet-decisions.py')
 decisions = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(decisions)
+_spec = importlib.util.spec_from_file_location('fleet_report', ASSETS / 'fleet-report.py')
+report = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(report)
 
 
 def require(condition, message):
@@ -155,6 +158,11 @@ def identity(plan, target=None):
     return ('Fleet target key: ' + target['key']) if target else ('Fleet run key: ' + plan['key'])
 
 
+def verify_saved_repository(issue, repo):
+    require((issue.get('repository_url') or '').lower() == f'https://api.github.com/repos/{repo}',
+            f'saved issue transferred from {repo}; reconcile the saved run before retrying')
+
+
 def verify_tracking_issue(plan, target, epic, issue):
     lines = (issue.get('body') or '').splitlines()
     require('pull_request' not in issue and lines.count(identity(plan, target)) == 1
@@ -164,6 +172,15 @@ def verify_tracking_issue(plan, target, epic, issue):
         require(f'Repository: {target["repo"]}' in lines
                 and f'Fleet epic: https://github.com/{plan["fleet_repo"]}/issues/{epic}' in lines,
                 'existing tracking issue provenance mismatch')
+
+
+def verify_report_markers(plan, epic, issue, repo, kind):
+    try:
+        report.region_span(issue.get('body') or '',
+                           {'epic': {'repo': plan['fleet_repo'], 'number': epic}}, kind)
+    except report.ReportError as exc:
+        raise ValueError(f'{repo}#{issue["number"]}: {exc}; restore the {kind} report markers '
+                         'and retry this run') from exc
 
 
 def issue_body(plan, target=None, epic=None):
@@ -192,6 +209,9 @@ def issue_body(plan, target=None, epic=None):
 
 
 def command(args, cwd=None, payload=None):
+    if args and args[0] == 'gh':
+        require(os.environ.get('GH_HOST', 'github.com').lower() == 'github.com',
+                'GH_HOST must be github.com for fleet runs')
     return subprocess.run(args, cwd=cwd, input=None if payload is None else json.dumps(payload),
                           text=True, capture_output=True, check=True).stdout
 
@@ -261,6 +281,8 @@ def save(path, state):
 
 def publish(plan, output, skills, approve_plan=None):
     """One parent writer. Journal confirmed creates before any follow-up read."""
+    require(os.environ.get('GH_HOST', 'github.com').lower() == 'github.com',
+            'GH_HOST must be github.com for fleet runs')
     output, skills = Path(output), Path(skills)
     (output / 'handoff.json').unlink(missing_ok=True)
     require(plan.get('schema_version') == 1, 'invalid run plan')
@@ -286,6 +308,13 @@ def publish(plan, output, skills, approve_plan=None):
         require((key == expected_key or (key == identity(plan) and saved_repo == plan['fleet_repo']))
                 and ((type(saved.get('number')) is int and saved['number'] > 0)
                      or saved.get('pending') is True), 'invalid saved issue reservation')
+    # Check current plan names: GitHub redirects old repository names.
+    for repo in {plan['fleet_repo'], *(t['repo'] for t in plan['targets'])}:
+        canonical = api(f'repos/{repo}').get('full_name', '')
+        require(isinstance(canonical, str) and canonical.lower() == repo,
+                f'repository {repo} was renamed to {canonical}; reconcile the saved run before retrying')
+    actor = api('user').get('id')
+    require(type(actor) is int and actor > 0, 'authenticated GitHub user identity unavailable')
     # No lock/supervisor: the runbook requires one parent publisher per output directory.
     def ensure(target=None):
         repo = target['repo'] if target else plan['fleet_repo']
@@ -298,6 +327,7 @@ def publish(plan, output, skills, approve_plan=None):
             current = api(f'repos/{repo}/issues/{saved["number"]}')
             require('pull_request' not in current and key in (current.get('body') or '').splitlines(),
                     'saved issue identity no longer matches live issue')
+            verify_saved_repository(current, repo)
             matches[current['number']] = current
         require(len(matches) <= 1, f'duplicate issue marker: {key}')
         epic = state['issues'][identity(plan)]['number'] if target else None
@@ -306,6 +336,16 @@ def publish(plan, output, skills, approve_plan=None):
         if matches:
             issue = next(iter(matches.values()))
             verify_tracking_issue(plan, target, epic, issue)
+            if target:
+                verify_report_markers(plan, epic, issue, repo, 'repository')
+            author = (issue.get('user') or {}).get('id')
+            require(type(author) is int and author > 0 and
+                    (author == actor or (saved and author == saved.get('author_id'))),
+                    'issue marker author is not the authenticated user or recorded author; reconcile the issue')
+            if target is None:
+                require(any((label.get('name') if isinstance(label, dict) else label) == 'epic'
+                            for label in issue.get('labels', [])),
+                        'reused fleet issue lacks epic label; restore the epic label before retrying')
         else:
             body = issue_body(plan, target, epic)
             args, _, _ = authored(plan, target, body, title, output, skills)
@@ -318,11 +358,13 @@ def publish(plan, output, skills, approve_plan=None):
                                  flags=re.IGNORECASE),
                     'create response unverified; reconcile reservation before retry')
             number = int(url.rsplit('/', 1)[1])
-            state['issues'][key] = dict(repo=repo, number=number)
+            state['issues'][key] = dict(repo=repo, number=number, author_id=actor)
             save(state_file, state)
             issue = api(f'repos/{repo}/issues/{number}')
             require(key in (issue.get('body') or '').splitlines(), 'created issue marker missing')
-        state['issues'][key] = dict(repo=repo, number=issue['number'])
+        author = (issue.get('user') or {}).get('id')
+        require(type(author) is int and author > 0, 'created issue author identity unavailable')
+        state['issues'][key] = dict(repo=repo, number=issue['number'], author_id=author)
         save(state_file, state)
         return issue
 
@@ -339,8 +381,7 @@ def publish(plan, output, skills, approve_plan=None):
         require(api(f'repos/{plan["fleet_repo"]}/issues/{epic["number"]}')["body"] == body,
                 'epic marker initialization not verified')
     else:
-        require(body.splitlines().count(begin) == body.splitlines().count(end) == 1
-                and body.index(begin) < body.index(end), 'invalid epic report markers')
+        verify_report_markers(plan, epic['number'], epic, plan['fleet_repo'], 'fleet')
     children = api(f'repos/{plan["fleet_repo"]}/issues/{epic["number"]}/sub_issues?per_page=100', pages=True)
     child_ids = {i['id'] for i in children}
     issues, waves, unlinked = [], [], []
@@ -350,7 +391,7 @@ def publish(plan, output, skills, approve_plan=None):
         issues.append(ref)
         if issue['id'] not in child_ids:
             require(issue['id'] not in state['links'],
-                    'saved sub-issue link is not visible; reconcile before attaching again')
+                    'saved sub-issue link is not visible; re-attach the child to the epic and retry this run')
             try:
                 api(f'repos/{plan["fleet_repo"]}/issues/{epic["number"]}/sub_issues', 'POST',
                     dict(sub_issue_id=issue['id']))
@@ -385,22 +426,56 @@ def publish(plan, output, skills, approve_plan=None):
                   urls=[f'https://github.com/{ref.replace("#", "/issues/")}' for ref in issues]),
                   issues=issues, waves=waves, unlinked=unlinked, dispatch_ready=False,
                   classification_notice="classification is completed and verified by the operator's supervised steps; this tool does not verify it",
-                  classification_commands=classification_commands(plan, issues))
+                  classification_commands=classification_commands(plan, issues, epic['number']))
     save(output / 'handoff.json', result)
     state['published_plan_digest'] = digest(plan)
     save(state_file, state)
     return result
 
 
-def classification_commands(plan, issues):
-    """Print supervised steps for only the current approved target issues."""
+def classification_commands(plan, issues, epic):
+    """Print repository-local advisory steps for the approved issues."""
     commands = []
-    for target, issue in zip(plan['targets'], issues):
-        meta = target['metadata']
+    entries = [(target['repo'], target['metadata'], issue)
+               for target, issue in zip(plan['targets'], issues)]
+    if plan['epic_metadata']['owner_type'] == 'organization':
+        entries.append((plan['fleet_repo'], plan['epic_metadata'], f"{plan['fleet_repo']}#{epic}"))
+    for repo, meta, issue in entries:
+        checkout = Path(meta['checkout']).resolve()
         note = (f"Advisory: classify {issue} with Impact={meta['impact']}, Risk={meta['risk']}, "
                 f"Complexity={meta['complexity']}; preserve existing values and verify derived Tier; "
-                "the execute run is repository-wide.")
-        commands.append(shlex.join(['task', '--dir', meta['checkout'], 'triage', '--', '--execute', note]))
+                "an execute run writes labels, native Issue Types, and the rolling report in the repository.")
+        commands.append(note)
+        scan = None
+        for root in (checkout / '.agents/skills', checkout / '.claude/skills', checkout / 'ai/skills/universal'):
+            try:
+                candidate = Path(helper(root, 'triage', 'triage-scan.sh'))
+            except ValueError:
+                continue
+            if os.access(candidate, os.X_OK):
+                scan = candidate
+                break
+        if scan:
+            commands.append(f"cd {shlex.quote(str(checkout))} && " +
+                            shlex.join([str(scan), '--repo', repo, '--all']))
+        else:
+            commands.append(f'{issue}: no executable vendored triage scan found in {checkout}.')
+        wrapper = checkout / 'scripts/triage.sh'
+        taskfile = next((checkout / name for name in ('Taskfile.yml', 'Taskfile.yaml',
+                        'taskfile.yml', 'taskfile.yaml') if (checkout / name).is_file()), None)
+        has_task = False
+        if taskfile and wrapper.is_file() and os.access(wrapper, os.X_OK):
+            try:
+                parsed = subprocess.run(['yq', '-o=json', '-I=0', '.'], input=taskfile.read_text(),
+                                        capture_output=True, text=True, check=True, timeout=10)
+                doc = json.loads(parsed.stdout)
+                has_task = isinstance(doc, dict) and isinstance(doc.get('tasks'), dict) and 'triage' in doc['tasks']
+            except (OSError, UnicodeError, ValueError, subprocess.SubprocessError):
+                pass  # An unreadable or malformed Taskfile cannot prove a supervised entry point.
+        if has_task:
+            commands.append(shlex.join(['task', '--dir', str(checkout), 'triage', '--', '--execute', note]))
+        else:
+            commands.append(f'{issue}: no supervised write entry point; this issue stays unclassified until one is adopted.')
     return commands
 
 
@@ -458,8 +533,10 @@ def status(plan, output, skills):
     epic = state.get('issues', {}).get(identity(plan), {}).get('number')
     require(type(epic) is int and epic > 0, 'missing recorded fleet epic')
     live_epic = api(f'repos/{plan["fleet_repo"]}/issues/{epic}')
+    verify_saved_repository(live_epic, plan['fleet_repo'])
     verify_tracking_issue(plan, None, None, live_epic)
     require(live_epic.get('state') == 'open', 'fleet epic is closed; reopen it and run status again')
+    verify_report_markers(plan, epic, live_epic, plan['fleet_repo'], 'fleet')
     scans, issues, waves, details = {}, [], [], []
     for target in plan['targets']:
         issue_status = 'pending'
@@ -470,7 +547,9 @@ def status(plan, output, skills):
         issues.append(ref)
         missing = ['closed']
         live = api(f'repos/{target["repo"]}/issues/{saved["number"]}')
+        verify_saved_repository(live, saved['repo'])
         verify_tracking_issue(plan, target, epic, live)
+        verify_report_markers(plan, epic, live, target['repo'], 'repository')
         if live.get('state') == 'open':
             if target['repo'] not in scans:
                 scans[target['repo']] = json.loads(command(['bash', helper(skills, 'triage', 'triage-scan.sh'),

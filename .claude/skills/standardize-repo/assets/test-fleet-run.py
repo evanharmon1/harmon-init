@@ -2,15 +2,18 @@
 """Offline fleet builder contracts; fake executables prohibit live GitHub calls."""
 import importlib.util
 import copy
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import re
 import shlex
 import shutil
+import socket
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 import unittest.mock
@@ -51,6 +54,10 @@ class FleetRunTest(unittest.TestCase):
         for repo in ['fleet/home', 'orchard/web', 'tools/kit']:
             checkout = self.root / repo.replace('/', '-')
             checkout.mkdir()
+            scan = checkout / '.agents/skills/triage/assets/triage-scan.sh'
+            scan.parent.mkdir(parents=True)
+            scan.write_text('#!/bin/sh\nprintf "scan %s\\n" "$*"\n')
+            scan.chmod(0o755)
             self.metadata[repo] = dict(snapshot_ref='a' * 40, checkout=str(checkout), owner_type='personal',
                                        work_type='task', labels=['ai-generated', 'area:tooling',
                                        'layer:integration', 'domain:delivery'],
@@ -70,6 +77,7 @@ class FleetRunTest(unittest.TestCase):
         fake = self.bin / 'gh'
         fake.write_text('''#!/usr/bin/env python3
 import json, os, sys
+from urllib.request import build_opener, ProxyHandler
 from pathlib import Path
 p=Path(os.environ['FAKE_STORE']); s=json.loads(p.read_text()); a=sys.argv[1:]
 with open(os.environ['FAKE_LOG'], 'a') as f: f.write(json.dumps(a)+'\\n')
@@ -79,23 +87,32 @@ if a[:2] in (['issue','create'], ['issue','edit']):
  if a[1]=='create':
   n=s['next']; s['next']+=1; s['creates']+=1
   labels=[a[i+1] for i,x in enumerate(a) if x=='--label']
-  s['issues'].setdefault(repo,{})[str(n)]=dict(number=n,id=n+1000,body=body,title=title,state='open',labels=labels)
+  s['issues'].setdefault(repo,{})[str(n)]=dict(number=n,id=n+1000,body=body,title=title,state='open',labels=labels,user=dict(id=s.get('actor',1)),repository_url='https://api.github.com/repos/'+repo)
  else:
   n=int(a[2]); s['issues'][repo][str(n)].update(body=body,title=title)
  p.write_text(json.dumps(s)); print('https://github.com/'+(repo.title() if s.get('canonical_case') else repo)+'/issues/'+str(n)); sys.exit(0)
-method=value('--method'); endpoint=next(x for x in a if x.startswith('repos/'))
+method=value('--method'); endpoint=next(x for x in a if x.startswith('repos/') or x == 'user')
+if endpoint == os.environ.get('FAKE_REDIRECT_ENDPOINT'):
+ print(build_opener(ProxyHandler({})).open(os.environ['FAKE_REDIRECT_URL'], timeout=5).read().decode()); sys.exit(0)
+if endpoint == 'user': print(json.dumps(dict(id=s.get('actor',1)))); sys.exit(0)
 parts=endpoint.split('/'); repo='/'.join(parts[1:3]); tail='/'.join(parts[3:]).split('?')[0]
+if repo in s.get('unavailable_repos',[]):
+ print('HTTP 404 repository unavailable',file=sys.stderr); sys.exit(1)
 def finish(value):
  p.write_text(json.dumps(s)); print(json.dumps(value)); sys.exit(0)
+if not tail: finish(dict(full_name=s.get('renames',{}).get(repo,repo)))
 if tail=='issues' and method=='GET':
  rows=[] if s.get('lag') else list(s['issues'].get(repo, {}).values())
  if 'state=all' not in endpoint: rows=[i for i in rows if i['state']=='open']
  finish([rows[:1],rows[1:]] if '--paginate' in a else [rows[:1]])
 if tail=='issues' and method=='POST':
  data=json.load(sys.stdin); n=s['next']; s['next']+=1
- issue=dict(number=n,id=n+1000,body=data['body'],title=data['title'],state='open',labels=data.get('labels',[]))
+ issue=dict(number=n,id=n+1000,body=data['body'],title=data['title'],state='open',labels=data.get('labels',[]),user=dict(id=1),repository_url='https://api.github.com/repos/'+repo)
  s['issues'].setdefault(repo,{})[str(n)]=issue; s['creates']+=1; finish(issue)
 number=parts[4]; issue=s['issues'][repo][number]
+if s.get('fail_post_create_read') and method=='GET' and tail=='issues/'+number:
+ s['fail_post_create_read']=False; p.write_text(json.dumps(s))
+ print('HTTP 503 post-create read failed',file=sys.stderr); sys.exit(1)
 if tail.endswith('/sub_issues'):
  if method=='GET':
   s['link_reads']=s.get('link_reads',0)+1
@@ -241,6 +258,142 @@ if name=='triage-apply.sh':
         self.publish()
         self.assertEqual((self.state()['creates'], self.state()['attaches']), (3, 2))
 
+    def test_reuse_rejects_forged_author_transfer_and_missing_epic_label(self):
+        for mutation, message in [('author', 'marker author'), ('transfer', 'transferred'),
+                                  ('label', 'restore the epic label')]:
+            with self.subTest(mutation=mutation):
+                self.publish()
+                state = self.state()
+                issue = state['issues']['fleet/home']['10']
+                original = copy.deepcopy(issue)
+                if mutation == 'author':
+                    issue['user']['id'] = 99
+                elif mutation == 'transfer':
+                    issue['repository_url'] = 'https://api.github.com/repos/other/repo'
+                else:
+                    issue['labels'].remove('epic')
+                self.store.write_text(json.dumps(state))
+                with self.assertRaisesRegex(ValueError, message):
+                    self.publish()
+                state = self.state()
+                state['issues']['fleet/home']['10'] = original
+                self.store.write_text(json.dumps(state))
+
+    def test_reuse_accepts_recorded_author_after_actor_change(self):
+        self.publish()
+        self.state(actor=2)
+        self.publish()
+        self.assertEqual(self.state()['creates'], 3)
+
+    def test_post_create_read_failure_preserves_author_for_other_operator(self):
+        self.state(fail_post_create_read=True)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.publish()
+        journal = json.loads((self.root / 'output' / 'run-state.json').read_text())
+        self.assertEqual(journal['issues'][self.run.identity(self.plan())]['author_id'], 1)
+        self.state(actor=2)
+        self.publish()
+        self.assertEqual(self.state()['creates'], 3)
+        state = self.state()
+        state['issues']['fleet/home']['10']['user']['id'] = 3
+        self.store.write_text(json.dumps(state))
+        with self.assertRaisesRegex(ValueError, 'marker author'):
+            self.publish()
+
+    def test_unsaved_forged_marker_is_not_adopted(self):
+        self.publish()
+        state = self.state()
+        state['issues']['fleet/home']['10']['user']['id'] = 99
+        self.store.write_text(json.dumps(state))
+        journal = self.root / 'output' / 'run-state.json'
+        saved = json.loads(journal.read_text())
+        del saved['issues'][self.run.identity(self.plan())]
+        journal.write_text(json.dumps(saved))
+        with self.assertRaisesRegex(ValueError, 'marker author'):
+            self.publish()
+        self.assertEqual(self.state()['creates'], 3)
+
+    def test_non_github_host_refused_before_calls(self):
+        plan = self.plan()
+        for host in ['enterprise.example', '']:
+            with self.subTest(host=host):
+                os.environ['GH_HOST'] = host
+                with self.assertRaisesRegex(ValueError, 'GH_HOST'):
+                    self.run.command(['gh', 'api', '--method', 'GET', 'user'])
+                with unittest.mock.patch.object(self.run, 'command', side_effect=AssertionError('called')):
+                    with self.assertRaisesRegex(ValueError, 'GH_HOST'):
+                        self.run.publish(plan, self.root / 'output', self.skills, self.run.digest(plan))
+                self.assertFalse(self.log.exists())
+
+    def test_status_refuses_non_github_host(self):
+        self.publish()
+        os.environ['GH_HOST'] = 'enterprise.example'
+        self.log.unlink()
+        with self.assertRaisesRegex(ValueError, 'GH_HOST'):
+            self.run.status(self.plan(), self.root / 'output', self.skills)
+        self.assertFalse(self.log.exists())
+
+    def test_status_refuses_transferred_issue_after_http_redirect(self):
+        self.publish()
+        issue = copy.deepcopy(self.state()['issues']['fleet/home']['10'])
+        issue['repository_url'] = 'https://api.github.com/repos/other/repo'
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                if self.path == '/original':
+                    self.send_response(301)
+                    self.send_header('Location', '/transferred')
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(json.dumps(issue).encode())
+
+            def log_message(self, format, *args):
+                pass
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with socket.socket() as closed_proxy:
+                closed_proxy.bind(('127.0.0.1', 0))
+                with unittest.mock.patch.dict(os.environ, {
+                    'FAKE_REDIRECT_ENDPOINT': 'repos/fleet/home/issues/10',
+                    'FAKE_REDIRECT_URL': f'http://127.0.0.1:{server.server_port}/original',
+                    'http_proxy': f'http://127.0.0.1:{closed_proxy.getsockname()[1]}',
+                    'no_proxy': '',
+                }):
+                    with self.assertRaisesRegex(ValueError, 'saved issue transferred from fleet/home'):
+                        self.run.status(self.plan(), self.root / 'output', self.skills)
+            self.assertEqual(requests, ['/original', '/transferred'])
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
+    def test_renamed_saved_repository_refused_before_creation(self):
+        self.publish()
+        self.state(renames={'tools/kit': 'tools/renamed'})
+        with self.assertRaisesRegex(ValueError, 'tools/kit was renamed to tools/renamed'):
+            self.publish()
+        self.assertEqual(self.state()['creates'], 3)
+
+    def test_detached_child_names_recovery_in_same_run(self):
+        self.publish()
+        state = self.state()
+        state['links'] = [link for link in state['links'] if link['id'] != 1011]
+        self.store.write_text(json.dumps(state))
+        with self.assertRaisesRegex(ValueError, 're-attach the child to the epic and retry this run'):
+            self.publish()
+        state = self.state()
+        state['links'].append(dict(id=1011))
+        self.store.write_text(json.dumps(state))
+        self.publish()
+        self.assertEqual(self.state()['creates'], 3)
+
     def test_lagging_list_creates_no_duplicates(self):
         self.publish()
         self.state(lag=True)
@@ -251,9 +404,92 @@ if name=='triage-apply.sh':
         self.publish()
         state = self.state()
         state['issues']['tools/kit']['11']['body'] += '\nMaintainer note.\n'
+        body = state['issues']['tools/kit']['11']['body']
         self.store.write_text(json.dumps(state))
+        calls_before = len(self.log.read_text().splitlines())
         self.publish()
-        self.assertTrue(self.state()['issues']['tools/kit']['11']['body'].endswith('Maintainer note.\n'))
+        self.assertEqual(self.state()['issues']['tools/kit']['11']['body'], body)
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()[calls_before:]]
+        self.assertFalse(any(call[:3] == ['issue', 'edit', '11'] and 'tools/kit' in call for call in calls))
+
+    def test_reused_child_requires_valid_report_markers(self):
+        self.publish()
+        state = self.state()
+        issue = state['issues']['tools/kit']['11']
+        original = issue['body']
+        begin = '<!-- fleet-report:fleet/home#10:repository:begin -->'
+        end = '<!-- fleet-report:fleet/home#10:repository:end -->'
+        for name, body in [('missing', original.replace(begin, '').replace(end, '')),
+                           ('duplicate', original + begin + '\n'),
+                           ('reversed', original.replace(begin, 'TEMP').replace(end, begin).replace('TEMP', end)),
+                           ('inline', original.replace(begin, 'prefix ' + begin))]:
+            with self.subTest(name=name):
+                issue['body'] = body
+                self.store.write_text(json.dumps(state))
+                with self.assertRaisesRegex(ValueError, r'tools/kit#11: .*restore.*retry'):
+                    self.publish()
+                self.assertFalse((self.root / 'output' / 'handoff.json').exists())
+                self.assertEqual(self.state()['issues']['tools/kit']['11']['body'], body)
+
+    def test_reused_report_markers_reject_quoted_duplicates(self):
+        self.publish()
+        original = self.state()
+        verify = self.run.verify_report_markers
+        for repo, number, kind in [('fleet/home', '10', 'fleet'), ('tools/kit', '11', 'repository')]:
+            with self.subTest(kind=kind):
+                state = copy.deepcopy(original)
+                issue = state['issues'][repo][number]
+                marker = f'<!-- fleet-report:fleet/home#10:{kind}:begin -->'
+                issue['body'] += f'Quoted: {marker}\n'
+                body = issue['body']
+                self.store.write_text(json.dumps(state))
+                with self.assertRaisesRegex(ValueError, rf'{repo}#{number}: .*restore.*retry'):
+                    self.publish()
+                self.assertEqual(self.state()['issues'][repo][number]['body'], body)
+                with unittest.mock.patch.object(self.run, 'verify_report_markers',
+                                                side_effect=lambda plan, epic, issue, repo, actual:
+                                                None if actual == kind else verify(plan, epic, issue, repo, actual)):
+                    self.publish()
+                self.assertEqual(self.state()['issues'][repo][number]['body'], body)
+
+    def test_reused_epic_marker_validation_and_initialization(self):
+        self.publish()
+        original = self.state()
+        body = original['issues']['fleet/home']['10']['body']
+        begin = '<!-- fleet-report:fleet/home#10:fleet:begin -->'
+        end = '<!-- fleet-report:fleet/home#10:fleet:end -->'
+        cases = [('one marker', body.replace(end, ''), 'missing or duplicate'),
+                 ('duplicate', body + begin + '\n', 'missing or duplicate'),
+                 ('reversed', body.replace(begin, 'TEMP').replace(end, begin).replace('TEMP', end), 'reversed'),
+                 ('quoted', body + 'Quoted: ' + begin + '\n', 'missing or duplicate'),
+                 ('not standalone', body.replace(begin, 'prefix ' + begin), 'standalone')]
+        for name, damaged, message in cases:
+            with self.subTest(case=name):
+                state = copy.deepcopy(original)
+                state['issues']['fleet/home']['10']['body'] = damaged
+                self.store.write_text(json.dumps(state))
+                calls_before = len(self.log.read_text().splitlines())
+                with self.assertRaisesRegex(ValueError, rf'fleet/home#10: .*{message}.*restore.*retry'):
+                    self.publish()
+                self.assertEqual(self.state()['issues']['fleet/home']['10']['body'], damaged)
+                calls = [json.loads(line) for line in self.log.read_text().splitlines()[calls_before:]]
+                self.assertFalse(any(call[:2] in (['issue', 'edit'], ['issue', 'create'])
+                                     or '--method' in call and call[call.index('--method') + 1] != 'GET'
+                                     for call in calls))
+                verify = self.run.verify_report_markers
+                with unittest.mock.patch.object(self.run, 'verify_report_markers',
+                                                side_effect=lambda plan, epic, issue, repo, kind:
+                                                None if kind == 'fleet' else verify(plan, epic, issue, repo, kind)):
+                    self.publish()
+        self.store.write_text(json.dumps(original))
+        self.publish()
+        self.assertEqual(self.state()['issues']['fleet/home']['10']['body'], body)
+        uninitialized = copy.deepcopy(original)
+        missing = body.replace(begin, '').replace(end, '')
+        uninitialized['issues']['fleet/home']['10']['body'] = missing
+        self.store.write_text(json.dumps(uninitialized))
+        self.publish()
+        self.assertEqual(self.state()['issues']['fleet/home']['10']['body'], missing + f'\n{begin}\n{end}\n')
 
     def test_duplicate_marker_refused(self):
         self.publish()
@@ -423,7 +659,7 @@ if name=='triage-apply.sh':
     def test_flat_installation_default_helpers(self):
         installed = self.skills / 'standardize-repo' / 'assets'
         installed.mkdir(parents=True)
-        for name in ['fleet-run.py', 'fleet-decisions.py', 'fleet-decisions.schema.json']:
+        for name in ['fleet-run.py', 'fleet-report.py', 'fleet-decisions.py', 'fleet-decisions.schema.json']:
             shutil.copyfile(ASSETS / name, installed / name)
         self.cli('plan')
         result = subprocess.run([sys.executable, str(installed / 'fleet-run.py'), 'publish',
@@ -446,6 +682,21 @@ if name=='triage-apply.sh':
         self.assertTrue(result['input']['kind'] == 'list'
                         and result['issues'] == ['orchard/web#12']
                         and self.state()['creates'] == 3)
+
+    def test_narrowed_plan_never_reads_excluded_unavailable_repository(self):
+        self.publish()
+        self.state(unavailable_repos=['tools/kit'])
+        for entry in self.decisions['releases']['v3']:
+            payload = json.loads(entry['ruling'])
+            if payload['key'] == 'scope':
+                payload['answer'] = {'kind': 'wave', 'wave': 4}
+                entry['ruling'] = json.dumps(payload)
+        self.log.write_text('')
+        result = self.publish()
+        self.assertEqual(result['issues'], ['orchard/web#12'])
+        self.assertEqual(self.state()['creates'], 3)
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertFalse(any('repos/tools/kit' in arg for call in calls for arg in call), calls)
 
     def test_personal_authoring_no_duplicate_work_type(self):
         plan = self.plan()
@@ -588,15 +839,150 @@ console.log(JSON.stringify(await resolveSlateInput({repo:'fleet/home',issues:raw
         spaced = checkout.with_name('tools kit')
         checkout.rename(spaced)
         self.metadata['tools/kit']['checkout'] = str(spaced)
+        (spaced / 'Taskfile.yml').write_text('version: "3"\ntasks:\n  triage:\n    cmds: [true]\n')
+        wrapper = spaced / 'scripts/triage.sh'
+        wrapper.parent.mkdir()
+        wrapper.write_text('#!/bin/sh\nexit 0\n')
+        wrapper.chmod(0o755)
+        self.metadata['epic']['owner_type'] = 'organization'
+        self.metadata['epic']['issue_type'] = 'Task'
+        vendor = Path(self.metadata['orchard/web']['checkout']) / '.agents/skills'
+        shutil.rmtree(vendor / 'triage')
+        for skill in ('triage', 'label-registry-support', 'issue-title-support', 'dev-flow-support'):
+            shutil.copytree(ASSETS.parents[2] / 'universal' / skill, vendor / skill)
+        stub_bin = self.root / 'scan-bin'
+        stub_bin.mkdir()
+        gh = stub_bin / 'gh'
+        gh.write_text('#!/bin/sh\ncase "$1 $2" in\n'
+                      '  "api repos/"*) echo User ;;\n'
+                      '  "label list"|"issue list") echo "[]" ;;\n'
+                      '  *) exit 1 ;;\nesac\n')
+        gh.chmod(0o755)
         result = self.publish()
-        self.assertTrue(len(result['classification_commands']) == 2
-                        and all(isinstance(line,str) and '\n' not in line and 'triage -- --execute' in line
-                                for line in result['classification_commands']))
-        note = ('Advisory: classify tools/kit#11 with Impact=medium, Risk=low, '
-                'Complexity=s; preserve existing values and verify derived Tier; '
-                'the execute run is repository-wide.')
-        self.assertEqual(shlex.split(result['classification_commands'][0]),
-                         ['task', '--dir', str(spaced), 'triage', '--', '--execute', note])
+        lines = result['classification_commands']
+        self.assertEqual(len(lines), 9)
+        self.assertTrue(all('\n' not in line for line in lines))
+        self.assertIn('writes labels, native Issue Types, and the rolling report', lines[0])
+        self.assertEqual(shlex.split(lines[2]),
+                         ['task', '--dir', str(spaced.resolve()), 'triage', '--', '--execute', lines[0]])
+        self.assertIn('no supervised write entry point', lines[5])
+        self.assertIn('fleet/home#10', lines[6])
+        self.assertIn('no supervised write entry point', lines[8])
+        self.assertNotIn('TRIAGE_' + 'EXECUTE', '\n'.join(lines))
+        for index, repo in ((1, 'tools/kit'), (4, 'orchard/web'), (7, 'fleet/home')):
+            shell = shlex.split(lines[index])
+            self.assertTrue(Path(shell[3]).is_file())
+            self.assertEqual(shell[4:], ['--repo', repo, '--all'])
+            env = dict(self.env, PATH=str(stub_bin) + os.pathsep + self.env['PATH']) if index == 4 else self.env
+            completed = subprocess.run(['bash', '-c', lines[index]], env=env, capture_output=True, text=True)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            if index == 4:
+                self.assertEqual(json.loads(completed.stdout)['repo'], repo)
+            else:
+                self.assertIn('--repo ' + repo, completed.stdout)
+
+        plan = self.plan()
+        plan['epic_metadata']['owner_type'] = 'personal'
+        plan['targets'] = plan['targets'][:1]
+        variants = ('wrapper_not_executable', 'missing_task', 'missing_wrapper',
+                    'scan_not_executable', 'claude_scan', 'source_scan',
+                    'relative_checkout', 'missing_scan', 'Taskfile.yaml', 'taskfile.yml',
+                    'taskfile.yaml', 'no_taskfile', 'non_mapping_tasks')
+        for index, variant in enumerate(variants):
+            with self.subTest(variant=variant):
+                # Distinct numeric prefixes keep filesystem directories unique
+                # on case-insensitive filesystems while the Taskfile filename
+                # variants below still exercise their exact case.
+                root = self.root / f'{index:02d}-{variant}'
+                root.mkdir()
+                name = variant if variant in ('Taskfile.yaml', 'taskfile.yml', 'taskfile.yaml') else 'Taskfile.yml'
+                if variant != 'no_taskfile':
+                    contents = ('version: "3"\ntasks: [triage]\n' if variant == 'non_mapping_tasks' else
+                                'version: "3"\ntasks:\n  ' +
+                                ('other' if variant == 'missing_task' else 'triage') + ':\n    cmds: [true]\n')
+                    (root / name).write_text(contents)
+                wrapper = root / 'scripts/triage.sh'
+                wrapper.parent.mkdir()
+                if variant != 'missing_wrapper':
+                    wrapper.write_text('#!/bin/sh\nexit 0\n')
+                    wrapper.chmod(0o644 if variant == 'wrapper_not_executable' else 0o755)
+                vendor_root = {'claude_scan': '.claude/skills', 'source_scan': 'ai/skills/universal'}.get(
+                    variant, '.agents/skills')
+                scan = root / vendor_root / 'triage/assets/triage-scan.sh'
+                scan.parent.mkdir(parents=True)
+                if variant != 'missing_scan':
+                    scan.write_text('#!/bin/sh\nexit 0\n')
+                    scan.chmod(0o644 if variant == 'scan_not_executable' else 0o755)
+                plan['targets'][0]['metadata']['checkout'] = (
+                    os.path.relpath(root) if variant == 'relative_checkout' else str(root))
+                lines = self.run.classification_commands(plan, ['tools/kit#11'], 10)
+                if variant in ('missing_scan', 'scan_not_executable'):
+                    self.assertIn('no executable vendored triage scan found', lines[1])
+                else:
+                    parts = shlex.split(lines[1])
+                    self.assertEqual(parts[1], str(root.resolve()))
+                    self.assertEqual(parts[3], str(scan.resolve()))
+                    self.assertTrue(Path(parts[3]).is_file())
+                if variant in ('wrapper_not_executable', 'missing_task', 'missing_wrapper',
+                               'no_taskfile', 'non_mapping_tasks'):
+                    self.assertIn('no supervised write entry point', lines[2])
+                else:
+                    self.assertIn('triage -- --execute', lines[2])
+
+    def test_malformed_taskfile_does_not_abort_publish(self):
+        checkout = Path(self.metadata['tools/kit']['checkout'])
+        (checkout / 'Taskfile.yml').write_text('tasks:\n\ttriage: [broken\n')
+        wrapper = checkout / 'scripts/triage.sh'
+        wrapper.parent.mkdir()
+        wrapper.write_text('#!/bin/sh\nexit 0\n')
+        wrapper.chmod(0o755)
+        result = self.publish()
+        self.assertIn('no supervised write entry point', result['classification_commands'][2])
+        self.assertTrue((self.root / 'output/handoff.json').is_file())
+        self.assertIn('published_plan_digest', json.loads((self.root / 'output/run-state.json').read_text()))
+
+    def test_unreadable_probe_results_do_not_abort(self):
+        plan = self.plan()
+        plan['targets'] = plan['targets'][:1]
+        checkout = Path(plan['targets'][0]['metadata']['checkout'])
+        (checkout / 'Taskfile.yml').write_text('tasks: {}\n')
+        wrapper = checkout / 'scripts/triage.sh'
+        wrapper.parent.mkdir()
+        wrapper.write_text('#!/bin/sh\nexit 0\n')
+        wrapper.chmod(0o755)
+        outcomes = [OSError('missing yq'), subprocess.CalledProcessError(1, 'yq'),
+                    subprocess.CompletedProcess([], 0, 'invalid json'),
+                    subprocess.CompletedProcess([], 0, '[]')]
+        for outcome in outcomes:
+            with self.subTest(outcome=outcome):
+                with unittest.mock.patch.object(self.run.subprocess, 'run',
+                                                side_effect=outcome if isinstance(outcome, Exception) else None,
+                                                return_value=outcome):
+                    lines = self.run.classification_commands(plan, ['tools/kit#11'], 10)
+                self.assertIn('no supervised write entry point', lines[2])
+
+    def test_timed_out_taskfile_probe_does_not_abort_publish(self):
+        checkout = Path(self.metadata['tools/kit']['checkout'])
+        (checkout / 'Taskfile.yml').write_text('timeout-fixture: true\n')
+        wrapper = checkout / 'scripts/triage.sh'
+        wrapper.parent.mkdir()
+        wrapper.write_text('#!/bin/sh\nexit 0\n')
+        wrapper.chmod(0o755)
+        real_run = subprocess.run
+        probes = []
+
+        def run(args, **kwargs):
+            if args[0] == 'yq' and kwargs.get('input') == 'timeout-fixture: true\n':
+                probes.append(kwargs.get('timeout'))
+                raise subprocess.TimeoutExpired(args, 10)
+            return real_run(args, **kwargs)
+
+        with unittest.mock.patch.object(self.run.subprocess, 'run', side_effect=run):
+            result = self.publish()
+        self.assertEqual(probes, [10])
+        self.assertIn('no supervised write entry point', result['classification_commands'][2])
+        self.assertTrue((self.root / 'output/handoff.json').is_file())
+        self.assertIn('published_plan_digest', json.loads((self.root / 'output/run-state.json').read_text()))
 
     def test_plan_prints_approval_digest(self):
         result = self.cli('plan')
@@ -613,8 +999,9 @@ console.log(JSON.stringify(await resolveSlateInput({repo:'fleet/home',issues:raw
     def test_cli_prints_plain_operator_commands(self):
         self.cli('plan')
         result = self.cli('publish')
-        commands = [line for line in result.stderr.splitlines() if line.startswith('task ')]
+        commands = [line for line in result.stderr.splitlines() if line.startswith('cd ')]
         self.assertEqual(len(commands),2,result.stderr)
+        self.assertEqual(result.stderr.count('no supervised write entry point'), 2)
 
     def test_missing_epic_metadata_refused(self):
         del self.metadata['epic']
@@ -665,9 +1052,9 @@ console.log(JSON.stringify(await resolveSlateInput({repo:'fleet/home',issues:raw
                 entry['ruling'] = json.dumps(payload)
         del self.metadata['tools/kit']
         result = self.publish()
-        self.assertEqual(len(result['classification_commands']),1)
+        self.assertEqual(len(result['classification_commands']),3)
         self.assertIn('orchard/web#12 with',result['classification_commands'][0])
-        self.assertNotIn('tools/kit#11',result['classification_commands'][0])
+        self.assertNotIn('tools/kit#11','\n'.join(result['classification_commands']))
 
     def test_failed_publish_leaves_no_handoff_file(self):
         self.publish()
@@ -783,6 +1170,8 @@ console.log(JSON.stringify(await resolveSlateInput({repo:'fleet/home',issues:raw
                 result = self.run.status(plan, output, self.skills)
                 self.assertFalse(result['dispatch_ready'])
                 self.assertIn('Reopen orchard/web#12', result['details'][1]['recovery'])
+                self.assertIn('narrow the plan to exclude orchard/web then re-publish',
+                              result['details'][1]['recovery'])
                 source = (ASSETS / 'fleet-run.py').read_text()
                 old = "        issue_status = 'pending'"
                 self.assertEqual(source.count(old), 1)
@@ -843,6 +1232,22 @@ console.log(JSON.stringify(await resolveSlateInput({repo:'fleet/home',issues:raw
             check()
         self.publish()
         self.assertTrue(check()['dispatch_ready'])
+
+    def test_status_refuses_transferred_saved_issues(self):
+        self.publish()
+        plan, output = self.plan(), self.root / 'output'
+        original = self.state()
+        for repo, number in [('fleet/home', '10'), ('tools/kit', '11')]:
+            with self.subTest(repo=repo):
+                store = copy.deepcopy(original)
+                store['issues'][repo][number]['repository_url'] = 'https://api.github.com/repos/other/repo'
+                def live(endpoint, *args, **kwargs):
+                    parts = endpoint.split('/')
+                    return store['issues']['/'.join(parts[1:3])][parts[4]]
+                with unittest.mock.patch.object(self.run, 'api', side_effect=live):
+                    with self.assertRaisesRegex(ValueError, f'saved issue transferred from {repo}.*reconcile'):
+                        self.run.status(plan, output, self.skills)
+                self.assertFalse((output / 'handoff.json').exists())
 
     def test_status_resolves_relative_skills_root_before_checkout(self):
         output = self.root / 'output'
@@ -920,12 +1325,15 @@ console.log(JSON.stringify(await resolveSlateInput({repo:'fleet/home',issues:raw
                 return runner.status(plan, output, self.skills)
         source = (ASSETS / 'fleet-run.py').read_text()
         epic_check = ("    live_epic = api(f'repos/{plan[\"fleet_repo\"]}/issues/{epic}')\n"
+                      "    verify_saved_repository(live_epic, plan['fleet_repo'])\n"
                       "    verify_tracking_issue(plan, None, None, live_epic)\n"
                       "    require(live_epic.get('state') == 'open', 'fleet epic is closed; reopen it and run status again')\n")
         self.assertEqual(source.count(epic_check), 1)
         mutant = types.ModuleType('without_epic_check')
         mutant.__file__ = str(ASSETS / 'fleet-run.py')
-        exec(compile(source.replace(epic_check, ''), str(ASSETS / 'fleet-run.py'), 'exec'), mutant.__dict__)
+        mutant_source = source.replace(epic_check, '').replace(
+            "    verify_report_markers(plan, epic, live_epic, plan['fleet_repo'], 'fleet')\n", '')
+        exec(compile(mutant_source, str(ASSETS / 'fleet-run.py'), 'exec'), mutant.__dict__)
         for name in ('closed', 'repurposed', 'wrong-release', 'missing'):
             with self.subTest(case=name):
                 store = copy.deepcopy(original)
@@ -948,6 +1356,48 @@ console.log(JSON.stringify(await resolveSlateInput({repo:'fleet/home',issues:raw
             check(reopened)
         reopened['issues']['fleet/home']['10']['state'] = 'open'
         self.assertTrue(check(reopened)['dispatch_ready'])
+
+    def test_status_requires_valid_report_markers(self):
+        self.publish()
+        plan, output, original = self.plan(), self.root / 'output', self.state()
+        policy = unittest.mock.Mock(stdout=json.dumps({'issue_tier': {'status': 'derived', 'tier': 'standard'}}))
+        def check(store):
+            def live(endpoint, *args, **kwargs):
+                parts = endpoint.split('/')
+                return store['issues']['/'.join(parts[1:3])][parts[4]]
+            def scan(args, cwd=None, payload=None):
+                target = next(t for t in plan['targets'] if t['repo'] == args[-1])
+                number = 11 if target['repo'] == 'tools/kit' else 12
+                return json.dumps(dict(owner_type='User', classification_axes=dict(tier_values=['standard']),
+                                       open=[self.scan_row(target, number)]))
+            with unittest.mock.patch.object(self.run, 'api', side_effect=live), \
+                 unittest.mock.patch.object(self.run, 'command', side_effect=scan), \
+                 unittest.mock.patch.object(self.run, 'helper', return_value='helper'), \
+                 unittest.mock.patch.object(self.run.subprocess, 'run', return_value=policy):
+                return self.run.status(plan, output, self.skills)
+        self.assertTrue(check(original)['dispatch_ready'])
+        verify = self.run.verify_report_markers
+        for repo, number, kind in [('fleet/home', '10', 'fleet'), ('tools/kit', '11', 'repository')]:
+            begin = f'<!-- fleet-report:fleet/home#10:{kind}:begin -->'
+            end = f'<!-- fleet-report:fleet/home#10:{kind}:end -->'
+            body = original['issues'][repo][number]['body']
+            for name, damaged in [('missing', body.replace(begin, '').replace(end, '')),
+                                  ('duplicate', body + begin + '\n'),
+                                  ('reversed', body.replace(begin, 'TEMP').replace(end, begin).replace('TEMP', end)),
+                                  ('inline', body.replace(begin, 'prefix ' + begin)),
+                                  ('quoted', body + 'Quoted: ' + begin + '\n')]:
+                with self.subTest(kind=kind, case=name):
+                    store = copy.deepcopy(original)
+                    store['issues'][repo][number]['body'] = damaged
+                    with self.assertRaisesRegex(ValueError, rf'{repo}#{number}: .*restore.*retry'):
+                        check(store)
+                    self.assertFalse((output / 'handoff.json').exists())
+                    self.assertEqual(store['issues'][repo][number]['body'], damaged)
+                    with unittest.mock.patch.object(self.run, 'verify_report_markers',
+                                                    side_effect=lambda plan, epic, issue, repo, actual:
+                                                    None if actual == kind else verify(plan, epic, issue, repo, actual)):
+                        self.assertTrue(check(store)['dispatch_ready'])
+        self.assertEqual(original, self.state())
 
     def test_status_rejects_multiple_work_types(self):
         target = self.plan()['targets'][0]
@@ -1066,7 +1516,8 @@ console.log(JSON.stringify(await resolveSlateInput({repo:'fleet/home',issues:raw
             run_status(pull)
         self.assertTrue(run_status(pull, runner=without_identity)['dispatch_ready'])
         swapped = copy.deepcopy(original)
-        swapped['issues'][repo]['99'] = dict(issue, number=99, body='unrelated classified issue')
+        swapped['issues'][repo]['99'] = dict(
+            issue, number=99, body=issue['body'].replace(self.run.identity(plan, target), 'unrelated classified issue'))
         journal['issues'][self.run.identity(plan, target)]['number'] = 99
         state_file.write_text(json.dumps(journal))
         with self.assertRaises(ValueError):

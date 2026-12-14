@@ -141,14 +141,20 @@ pass track-work's authoring check and exact-argv receipt verification before
 `gh issue create`. For personal owners the ordinary axes and rating labels
 travel at creation; organization owners receive the ordinary axes and native
 Issue Type, while their ratings still need the supervised field-writing step.
-Publication does not track or verify classification completion. It prints one
-shell-quoted supervised `task --dir <checkout> triage -- --execute <issue-specific note>`
-command per current approved target repository, never for a repository from an
-earlier or wider scope. Only the operator runs those commands in their own
-interactive, repository-bound wrappers; a publisher must not attempt to reuse
-one repository's supervised environment for the fleet. The operator completes
-and verifies the ordinary axes, organization fields and derived Tier through
-those supervised steps. A failure is incomplete publication, never a clean slate.
+Publication does not track or verify classification completion. For every current
+approved target issue and an organization-owned fleet epic, it prints an advisory
+and a read-only command using that checkout's vendored triage scan. A personal
+epic receives its rating labels at creation; the target steps remain separate.
+When the checkout has a `triage` Taskfile task and an executable
+`scripts/triage.sh`, it also prints the supervised task command. An execute run
+writes labels, native Issue Types, and the rolling report in that repository.
+When that entry point is absent, the issue stays unclassified until one is
+adopted; no unavailable write command is printed. A missing vendored scan is
+reported explicitly. Only the operator runs supervised commands in their own
+interactive, repository-bound wrappers; the publisher never reuses one
+repository's supervised environment for the fleet. The operator completes and
+verifies ordinary axes, organization fields and derived Tier through those
+supervised steps. A failure is incomplete publication, never a clean slate.
 
 The epic has the standalone line `Fleet run key: standardize-repo/v1/<digest>`;
 each child has `Fleet target key: standardize-repo/v1/<digest>`. The SHA-256
@@ -157,7 +163,10 @@ release, plus target repository for children. It excludes mutable titles, wave
 order and lifecycle state. All-state, all-page repository issue lists are matched locally
 by the whole line; the search API is never used. PR results are excluded;
 duplicate markers refuse. Closed matching issues are reused without reopening.
-The marker identity is the inventory's repository name; renaming a repository in the inventory is treated as a new repository.
+The marker identity includes the inventory's repository name. If a current plan's
+repository name redirects to a renamed repository, publication refuses and names
+the old and current names for reconciliation before retrying. Repositories excluded
+from a narrowed plan are not queried by the rename check.
 
 `run-state.json` journals pending creates, confirmed issue numbers and links.
 A successful create is saved before the next list read. On resumption, saved
@@ -167,7 +176,13 @@ leaves a pending reservation: if the matching issue is not visible, stop for
 parent reconciliation rather than guessing the write failed. Keep the file;
 resolve any ambiguous reservation with live evidence before retrying. The state
 file grants no ownership and never overrides a conflicting live marker.
-Saved sub-issue links are the union of links read, so a child detached by hand after publish makes the next publish for that release refuse with "saved sub-issue link is not visible"; re-attach the child or start a new release run.
+Reused issues must be authored by the authenticated user or the author recorded
+for that issue in the saved run; saved issue reads must still belong to the saved
+repository. A reused epic must retain its `epic` label. Fleet GitHub calls refuse
+`GH_HOST` values other than `github.com`. Saved sub-issue links are the union of
+links read, so a child detached by hand after publish makes the next publish
+refuse with "saved sub-issue link is not visible"; re-attach the child to the
+epic and retry the same run.
 
 At the start of the plan, publish and status phases, once the arguments parse, remove
 `handoff.json`; write it only after the complete publish succeeds. A usage error leaves the previous file.
@@ -179,6 +194,12 @@ Seed [the existing report marker pairs](fleet-report.md#marked-regions), using
 the returned epic number. The epic's marker-initialization edit is separately
 receipt-checked and verified; child drafts include their report pair at creation.
 An existing issue's notes, criteria and report contents survive reinvocation.
+Reused epic and child report pairs use the report tool's validation: markers
+must occur exactly once, in order, on standalone lines, including when a marker
+is quoted elsewhere in the body. Restore invalid markers on the named issue and
+retry the run. Publication does not repair an invalid pair.
+A reused epic with both markers deleted is initialized again because it cannot
+be distinguished from one awaiting initialization; its other content is not rewritten.
 Missing links are attached once and re-read. Permission, parent-conflict and
 unknown linking failures stop publication. Only an explicit unsupported
 cross-organization capability response uses the spec's fallback: append tracked
@@ -201,7 +222,8 @@ ready when every target is complete. The operator must rerun status for current
 evidence; it makes no GitHub writes. If a recorded issue is closed, reopen that
 same issue and re-publish, or narrow the reviewed plan to exclude its repository
 and re-publish. Status refuses a changed plan until it is published.
-Status also requires the fleet epic to exist and be open.
+Status also requires the fleet epic to exist and be open, and validates the
+report markers on the live epic and every tracking issue before writing a handoff.
 Status refuses a target labelled `human` or `umbrella` because dispatch would drop it.
 
 The parent feeds the ready explicit list to the existing

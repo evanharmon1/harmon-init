@@ -154,6 +154,33 @@ class FleetReportTests(unittest.TestCase):
         self.assertIn('pin: v1.0.0', body)
         self.assertIn('keep local task', body)
 
+    def test_repository_reconcile_reason_is_rendered(self):
+        self.data['repositories'][0]['reconcile_reason'] = 'pending: checkout | dirty\nretry needed'
+        reports = json.loads(self.invoke('render').stdout)['reports']
+        for rendered in reports:
+            self.assertIn(r'pending: checkout \| dirty retry needed', rendered['body'])
+        fleet_row = next(line for line in reports[0]['body'].splitlines() if '[sample/app#2]' in line)
+        self.assertIn(r'pending: checkout \| dirty retry needed', fleet_row)
+        self.assertNotIn('### Reconcile\n\nnot run', reports[1]['body'])
+
+    def test_invalid_reconcile_reason_is_refused(self):
+        for value in ('', 5):
+            with self.subTest(value=value):
+                self.data['repositories'][0]['reconcile_reason'] = value
+                result = self.invoke('render', success=False)
+                self.assertIn('reconcile_reason', result.stderr)
+
+    def test_populated_reconcile_rows_take_precedence_over_reason(self):
+        row = self.data['repositories'][0]
+        row['reconcile_reason'] = 'pending: stale reason'
+        row['reconcile'] = [dict(item='settings', probe='fail: drift', action='pending: proof',
+                                 **{'class': 'agent-apply'})]
+        reports = json.loads(self.invoke('render').stdout)['reports']
+        for rendered in reports:
+            self.assertNotIn('pending: stale reason', rendered['body'])
+        self.assertIn('fail 1', reports[0]['body'])
+        self.assertIn('pending: proof', reports[1]['body'])
+
     def test_rebuild_queue_is_wave_ordered_and_unique(self):
         self.data['rebuild_queue'] = [
             {'wave': 2, 'workspace': 'coder-b', 'command': 'coder update b'},
@@ -388,6 +415,46 @@ class FleetReportTests(unittest.TestCase):
         self.assertNotIn('Human follow-up', self.state['sample/app#2']['body'])
         self.assertNotIn('Install the CI App', self.state['sample/app#2']['body'])
         self.assertCountEqual(self.writes(), ['edit demo/fleet#1', 'edit sample/app#2'])
+
+    def test_unknown_class_probe_reason_preserves_checked_collector_summary(self):
+        self.add_humans()
+        row = self.data['repositories'][0]
+        for outcome in ('fail', 'manual'):
+            with self.subTest(outcome=outcome):
+                row['reconcile'] = [dict(item='alerts', probe=f'{outcome}: first observation',
+                    action='none', **{'class': 'unknown-when-unprivileged'})]
+                body = self.state['demo/fleet#8']['body']
+                edits = report.collector_edits(self.data, body, 'demo/fleet')
+                body = report.apply_collector_edits(body, edits)
+                checked = body.replace('- [ ] [HUMAN]', '- [x] [HUMAN]')
+                self.assertIn('- [x] [HUMAN]', checked)
+                row['reconcile'][0]['probe'] = f'{outcome}: changed observation'
+                edits = report.collector_edits(self.data, checked, 'demo/fleet')
+                self.assertEqual(report.apply_collector_edits(checked, edits), checked)
+                self.assertEqual(edits, {})
+
+    def test_unknown_class_followup_task_matches_probe_outcome(self):
+        self.add_humans()
+        baseline = copy.deepcopy(self.state)
+        for outcome, expected in [
+            ('unknown', 'Restore probe access for alerts'),
+            ('fail', 'Verify alerts'),
+            ('manual', 'Verify alerts'),
+        ]:
+            with self.subTest(outcome=outcome):
+                self.state = copy.deepcopy(baseline)
+                row = self.data['repositories'][0]
+                row['reconcile'] = [dict(item='alerts', probe=f'{outcome}: observed setting evidence',
+                    action='none', **{'class': 'unknown-when-unprivileged'})]
+                self.save()
+                self.assertEqual(report.human_rows(row)[0]['task'], expected)
+                self.invoke()
+                current = self.load()
+                self.assertIn(expected, current['sample/app#2']['body'])
+                self.assertIn(f'{outcome}: observed setting evidence', current['sample/app#2']['body'])
+                self.assertIn('1 follow-up', current['demo/fleet#8']['body'])
+                if outcome != 'unknown':
+                    self.assertNotIn('Restore probe access', current['sample/app#2']['body'])
 
     def test_embedded_source_text_does_not_merge_distinct_tasks(self):
         self.add_humans()
