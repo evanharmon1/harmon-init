@@ -126,6 +126,7 @@ tasks:
       - task: test:agent-registry
       - task: test:result-schemas
       - task: test:skills-template-compatibility
+      - task: test:skills-shfmt
       - task: test:registry-drift
       - task: test:registry-docs
       - task: test:label-registry
@@ -356,7 +357,7 @@ tasks:
         [ -z "$f" ] && exit 0
         [ -f "$f" ] || exit 0
         case "$f" in
-        *.sh | *.bash) shfmt -w "$f" ;;
+        *.sh | *.bash) ./scripts/skills-shfmt.sh format "$f" ;;
         *.md | *.mdx) ./scripts/markdownlint.sh fix "$f" ;;
         esac
 
@@ -602,6 +603,11 @@ tasks:
     desc: Exercise selected skills against the consumer cleanup contract before publication
     cmds:
       - ./scripts/test-skills-template-compatibility.sh
+
+  test:skills-shfmt:
+    desc: Prove vendored skills use their producer's trusted shell formatter
+    cmds:
+      - ./scripts/test-skills-shfmt.sh
 
   test:result-schemas:
     desc: Schema-check the dev-flow-v2 result/record contracts and receipt smoke fixtures

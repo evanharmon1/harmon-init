@@ -201,6 +201,13 @@ exact accepted grammar and limits.
   rules are off.
 - **Shell:** must pass `shellcheck --severity=error` and `shfmt -d`, and stay
   portable to macOS bash 3.2 (no `mapfile`, no `grep -P`).
+- **Vendored shell assets:** a provenance-declared skills release may carry a
+  `dev-flow-support/assets/shfmt-version` marker. The shell gate uses the
+  declared formatter for managed files and the repository formatter for local
+  files. For offline checks, put the matching `shfmt-3.15.0` on PATH.
+  Otherwise the helper downloads the supported binary and checks its SHA-256
+  digest against the template pin. `task format` leaves marked managed files
+  unchanged. Run `task sync:skills` to restore them.
 - **Bounded commands:** `timeout -k` on a command read through `$(...)` or a
   pipe does not bound the call. The read lasts until every process holding the
   pipe exits, and uutils `timeout` (Ubuntu 26.04, so `ubuntu-latest` since

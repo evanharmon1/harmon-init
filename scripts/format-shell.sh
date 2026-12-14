@@ -6,7 +6,4 @@
 # reaches `task format` instead of being mistaken for an empty file list.
 set -euo pipefail
 
-git ls-files -z -- '*.sh' '*.bash' |
-    while IFS= read -r -d '' file; do
-        shfmt -w "$file"
-    done
+exec "$(dirname "${BASH_SOURCE[0]}")/skills-shfmt.sh" format

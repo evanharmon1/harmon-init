@@ -32,4 +32,4 @@ fi
 bash "$(dirname "${BASH_SOURCE[0]}")/reconcile-toolchain.sh" --check shellcheck
 
 shellcheck --severity=error "${files[@]}"
-shfmt -d "${files[@]}"
+exec "$(dirname "${BASH_SOURCE[0]}")/skills-shfmt.sh" check "${files[@]}"
