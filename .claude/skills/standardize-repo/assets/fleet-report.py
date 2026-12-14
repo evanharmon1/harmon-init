@@ -169,6 +169,8 @@ def validate(data):
                     string(item.get("task"), "human-only task")
         if "post_merge_metadata" in row:
             string(row["post_merge_metadata"], "post_merge_metadata")
+        if "reconcile_reason" in row:
+            string(row["reconcile_reason"], "reconcile_reason")
     return data
 
 
@@ -223,8 +225,18 @@ def fold_reconcile_rows(rows):
 
 def human_rows(row):
     items = fold_reconcile_rows(row.get("reconcile", [])) + row.get("devcontainer", [])
-    return [item for item in items
-            if item["class"] == "human-only" and item["probe"].partition(":")[0] != "pass"]
+    gaps = []
+    for item in items:
+        if item["probe"].partition(":")[0] == "pass":
+            continue
+        if item["class"] == "human-only":
+            gaps.append(item)
+        elif item["class"] == "unknown-when-unprivileged":
+            task = (f'Restore probe access for {item["item"]}'
+                    if item["probe"].partition(":")[0] == "unknown"
+                    else f'Verify {item["item"]}')
+            gaps.append(item | {"task": task})
+    return gaps
 
 
 def reconcile_summary(rows, tracking):
@@ -246,10 +258,11 @@ def render(data, collector=None, *, collector_routed=True):
         pr = f"[#{row['pr']}](https://github.com/{name}/pull/{row['pr']})" if row.get("pr") else "none"
         head = row.get("head") or "not run"
         reconcile = fold_reconcile_rows(row.get("reconcile", []))
+        reconcile_reason = row.get("reconcile_reason") if not reconcile else None
         count = len(row.get("non_adoption", []))
         metadata = text(row.get("post_merge_metadata", "not run"))
         fleet_rows.append([issue_link(row["tracking_issue"]), pr, head, row["state"], str(count),
-                           pin_summary(row.get("skills_pin")), reconcile_summary(reconcile, row["tracking_issue"]),
+                           pin_summary(row.get("skills_pin")), text(reconcile_reason) if reconcile_reason else reconcile_summary(reconcile, row["tracking_issue"]),
                            metadata])
         answers = row.get("answers_changed", [])
         changed = table(["Answer", "Before", "After"],
@@ -275,7 +288,7 @@ PR: {pr}; head: {head}; state: {row['state']}.
 
 ### Reconcile
 
-{probe_table(reconcile)}
+{text(reconcile_reason) if reconcile_reason else probe_table(reconcile)}
 
 ### Devcontainer and image
 
@@ -619,7 +632,7 @@ def report_context(data, gh):
     if any(human_rows(row) for row in data["repositories"]):
         require(epic_label, "fleet parent must carry epic label")
     if epic_label and (prior_human_details
-                       or any(item["class"] == "human-only" for row in data["repositories"]
+                       or any(item["class"] in ("human-only", "unknown-when-unprivileged") for row in data["repositories"]
                               for item in fold_reconcile_rows(row.get("reconcile", [])) + row.get("devcontainer", []))):
         collector, scope = find_collector(gh, data, epic)
     return epic, collector, scope, bodies

@@ -622,6 +622,19 @@ on with the inline procedure.
    --exit "<rule>: <detail>"` (the next enabled stage — `review` after
    `challenge` only when review's cap is above 0 — otherwise `security`;
    `integration` once the draft PR exists), and `bind-pr` the draft.
+   Leaving `challenge` or `review` also passes `--from-stage <stage>
+   --record-digest sha256:<hex> --generation <identity generation>`. Step
+   4.5's evidence registration changes `run.json`, so after it, hash
+   `run.json`, re-run step 4.4's exit command on those bytes, and bind the
+   advance to that digest and verdict; a digest refusal is then never the
+   routine first result (`/review` § Stage advance write). Before advancing,
+   read `run.json`'s `upward_overrides`: an entry for this stage whose round
+   has no `adjudications/<stage>-r<round>.json` yet is outstanding, so
+   dispatch that round's pass, or, when dev-flow-exit already reports action
+   adjudicate for a pass receipted for that round, adjudicate that pass
+   instead, rather than advancing (the writer refuses the advance until it is
+   adjudicated). A retry of a landed advance repeats its
+   explicit `--at`; without one it is refused.
    Publish the PR-body projection (`policy-disclosure` and
    `deferred-findings`) with `render-dev-flow.sh`'s `publish` subcommand as
    `/review` does. `/integrate` then takes `--record <record_directory>` and

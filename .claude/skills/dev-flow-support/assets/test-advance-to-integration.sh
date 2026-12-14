@@ -11,6 +11,7 @@ node --input-type=module - "$asset_dir" "$test_tmp" <<'JS'
 import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync, mkdirSync, cpSync, chmodSync, rmSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
 const [assets, tmp] = process.argv.slice(2)
 const source = join(assets, '../../../../..')
@@ -112,21 +113,23 @@ function fixture({ edit = (toml) => toml, branchEdit, converge = [] }) {
   const identity = JSON.parse(sh(process.execPath, [writer, 'solo-init', '--owner-token', token, '--session', 'fixture', '--run-id', runId, '--issue', String(n), '--title', 'fixture', '--url', `https://github.com/example/repo/issues/${n}`, '--branch', branch, '--base', base, '--policy', policyFile, '--actor-id', '12345', '--strategy-source', 'default_strategy']))
   const dir = identity.record_directory
   const write = (cmd, ...a) => sh(process.execPath, [writer, cmd, '--owner-token', token, '--slate', slate, '--session', 'fixture', '--run-id', runId, ...a])
+  // The advance binding out of an open confidence stage (harmon-devkit#958).
+  const bound = (from) => ['--from-stage', from, '--record-digest', `sha256:${createHash('sha256').update(readFileSync(join(dir, 'run.json'))).digest('hex')}`, '--generation', String(identity.generation)]
   write('transition', '--stage', 'claim')
   for (const stage of ['implement', 'verify']) write('transition', '--stage', stage, '--exit', 'fixture done')
   const passFile = join(tmp, `pass${n}.json`), adjFile = join(tmp, `adj${n}.json`)
-  const recordRound = (stage, { p2 = false, status = 20 } = {}) => {
+  const recordRound = (stage, { p2 = false, status = 20, round = 1 } = {}) => {
     const finder = policy.stages[stage].finders[0]
-    const findings = p2 ? [{ id: `${stage}-r1-${finder}-1`, path: 'change.txt', line: 1, class: 'hardening', provenance: 'original', fingerprint: 'new', priority: 'P2', recommended_disposition: 'defer', evidence: 'fixture finding' }] : []
+    const findings = p2 ? [{ id: `${stage}-r${round}-${finder}-1`, path: 'change.txt', line: 1, class: 'hardening', provenance: 'original', fingerprint: 'new', priority: 'P2', recommended_disposition: 'defer', evidence: 'fixture finding' }] : []
     put(passFile, { schema: 2, role: stage === 'challenge' ? 'challenger' : 'reviewer', status: 'completed', head,
       produced_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), producer: { harness: 'codex-cli', model: 'fixture-model', tier: 'apex' }, run: { run_id: runId, initiated_by: 'human' },
-      payload: { stage, round: 1, reviewed_head: head, finder, slot: finder, findings, counts: { P0: 0, P1: 0, P2: findings.length, P3: 0 },
+      payload: { stage, round, reviewed_head: head, finder, slot: finder, findings, counts: { P0: 0, P1: 0, P2: findings.length, P3: 0 },
         ...(stage === 'challenge' ? { attack_scenarios: [{ id: 'attack-1', description: 'tried to break fixture', outcome: 'held', finding_id: null }] } : {}) } })
-    put(adjFile, { schema: 2, run_id: runId, stage, round: 1, reviewed_head: head, adjudications: findings.map((f) => ({ finding_id: f.id, reviewer_priority: 'P2', adjudicated_priority: 'P2', disposition: 'defer', reason: 'follow-up hardening', evidence: 'fixture proof', override: null })) })
+    put(adjFile, { schema: 2, run_id: runId, stage, round, reviewed_head: head, adjudications: findings.map((f) => ({ finding_id: f.id, reviewer_priority: 'P2', adjudicated_priority: 'P2', disposition: 'defer', reason: 'follow-up hardening', evidence: 'fixture proof', override: null })) })
     const r = spawnSync('bash', [recorder, '--repo-root', repo, '--slate', slate, '--session', 'fixture', '--run-id', runId, '--pass', passFile, '--head', head, '--policy', join(repo, '.devflow.toml'), '--adjudication', adjFile], { cwd: repo, env: { ...baseEnv, RUN_RECORD_OWNER_TOKEN: token }, encoding: 'utf8' })
-    assert.equal(r.status, status, `fixture ${stage} round 1 exit: ${r.stdout}${r.stderr}`)
+    assert.equal(r.status, status, `fixture ${stage} round ${round} exit: ${r.stdout}${r.stderr}`)
   }
-  for (const stage of converge) { write('transition', '--stage', stage, '--exit', 'fixture done'); recordRound(stage) }
+  for (const [i, stage] of converge.entries()) { write('transition', '--stage', stage, '--exit', 'fixture done', ...(i ? bound(converge[i - 1]) : [])); recordRound(stage) }
   const body = join(tmp, `body${n}.md`)
   writeFileSync(body, `Refs #${n}\n`)
   const advance = (env = {}, extra = [], { as = slate } = {}) => {
@@ -146,7 +149,7 @@ function fixture({ edit = (toml) => toml, branchEdit, converge = [] }) {
   }
   const record = () => read(join(dir, 'run.json'))
   const stages = () => record().stage_transitions.map((t) => t.stage)
-  return { repo, dir, head, base, sh, write, publish, advance, stages, recordRound, record }
+  return { repo, dir, head, base, sh, write, bound, publish, advance, stages, recordRound, record }
 }
 const expect = (r, code, outcome, label) => {
   assert.equal(r.status, code, `${label}: ${r.stdout}${r.stderr}`)
@@ -159,7 +162,7 @@ const runBytes = () => readFileSync(join(f.dir, 'run.json'), 'utf8')
 const unchanged = (label, fn) => { const before = runBytes(); fn(); assert.equal(runBytes(), before, `${label}: run.json changed`) }
 resetStubs()
 unchanged('review owed', () => expect(f.advance(), 4, 'judgment-needed', 'challenge advance while review is owed'))
-f.write('transition', '--stage', 'review', '--exit', 'converged: fixture')
+f.write('transition', '--stage', 'review', '--exit', 'converged: fixture', ...f.bound('challenge'))
 unchanged('not converged', () => expect(f.advance(), 4, 'judgment-needed', 'review has no advance verdict'))
 f.recordRound('review')
 writeFileSync(join(f.repo, 'later.txt'), 'later\n')
@@ -277,7 +280,7 @@ console.log('PASS: review cap 0 advances from challenge; with-push names the dri
 // verified draft without opening another one; a non-draft is never bound, and a
 // branch that moved after the gates is never bound either.
 const k = fixture({ converge: ['challenge', 'review'] })
-k.write('transition', '--stage', 'security', '--exit', 'converged: fixture')
+k.write('transition', '--stage', 'security', '--exit', 'converged: fixture', ...k.bound('review'))
 k.write('transition', '--stage', 'integration', '--exit', `security: security exit 0 at ${k.head}; draft PR #9`)
 writeFileSync(join(k.repo, 'later.txt'), 'later\n')
 k.sh('git', ['add', '.']); k.sh('git', ['commit', '-qm', 'fix: later'])
@@ -299,7 +302,7 @@ console.log('PASS: a crash before bind-pr binds the existing draft on restart')
 // merge-base flag the merge base's cap of 4 governs, and one P2-only round is
 // not convergence there, although the branch's cap of 1 calls it a clean cap.
 const m = fixture({ branchEdit: (toml) => toml.replace(/(\[rounds\.thorough\][^[]*?review\s*=\s*)4/, '$11'), converge: ['challenge'] })
-m.write('transition', '--stage', 'review', '--exit', 'converged: fixture')
+m.write('transition', '--stage', 'review', '--exit', 'converged: fixture', ...m.bound('challenge'))
 m.recordRound('review', { p2: true, status: 25 })
 resetStubs()
 expect(m.advance(), 4, 'judgment-needed', 'self-lowered review cap')
@@ -346,6 +349,23 @@ resetStubs()
 expect(q.advance(), 11, 'progress', 'Codex not required under a positive integration cap')
 assert.equal(q.stages().at(-1), 'integration')
 console.log('PASS: Codex not required owes no cycle under a positive integration cap')
+
+// An upward override of a converged review (harmon-devkit#2437) is owed its
+// pass: the chain stops while that round is unadjudicated, and the override is
+// spent once the round is adjudicated.
+const o = fixture({ converge: ['challenge', 'review'] })
+o.write('upward-override', '--stage', 'review', '--round', '2', '--actor', 'maintainer', '--instruction', 'one more review pass')
+resetStubs()
+const overridden = readFileSync(join(o.dir, 'run.json'), 'utf8')
+const owed = o.advance()
+expect(owed, 4, 'judgment-needed', 'outstanding upward override')
+assert.match(owed.stderr, /upward override of review round 2 \(maintainer\) is outstanding/)
+assert.equal(readFileSync(join(o.dir, 'run.json'), 'utf8'), overridden, 'an owed override leaves run.json unchanged')
+assert.equal(calls(), '', 'no gate or GitHub call while an override is owed')
+o.recordRound('review', { round: 2 })
+expect(o.advance(), 0, 'progress', 'spent upward override')
+assert.equal(o.stages().at(-1), 'integration')
+console.log('PASS: an outstanding upward override stops the chain; adjudicating its round spends it')
 
 const usage = spawnSync('bash', [command], { encoding: 'utf8' })
 assert.equal(usage.status, 2); assert.equal(usage.stdout, ''); assert.match(usage.stderr, /usage: /)

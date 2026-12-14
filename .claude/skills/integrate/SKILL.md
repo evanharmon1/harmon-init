@@ -67,14 +67,18 @@ checker or gate. Neither script fetches automatically.
 
 **Arguments:** $ARGUMENTS
 
-**Version 2 only.** This skill and its readiness gate
+**Version 2, and version 3 accepted.** This skill and its readiness gate
 (`assets/readiness-gate.sh`) operate under a `schema_version = 2`
-`.devflow.toml` and under nothing else (harmon-devkit#604). The gate requires
+`.devflow.toml` (harmon-devkit#604). A `schema_version = 3` policy is accepted
+(harmon-devkit#2268): its stage entry point stops it as **indeterminate**,
+naming the v3 semantics the reader has not resolved yet, rather than refusing
+it as an older shape. An indeterminate stop is a blocker like any other — the
+stage does not run on it. The gate requires
 a real dev-flow-v2 record directory — `run.json` plus `adjudications/*.json` —
 as `--record`; `/review` (harmon-devkit#638) writes it, so that half of the
 transition is done. What can still be missing is the policy shape, and the
-answer to a policy that has not migrated is a **refusal, not a fallback**: the
-reader stops with one actionable message — run `copier update` against the
+answer to a policy that has not migrated (legacy, v1)
+is a **refusal, not a fallback**: the reader stops with one actionable message — run `copier update` against the
 harmon-init release that ships the version-2 template, and keep
 `.skills-sync.yaml` pinned to the last pre-v2 skills release until it has. No
 compatibility mode is added here and none is coming (harmon-devkit#604).
@@ -141,7 +145,8 @@ A consumer that has not advanced its pin still has the retired single-stage
 skill at the pin it is on, which is exactly why the pin waits for the policy;
 `orchestrate/assets/consumer-pin-audit.sh` is the check that the two agree. harmon-devkit's
 `.devflow.toml` is `schema_version = 2` (harmon-devkit#862), so this skill
-operates there natively; a consumer that has not yet migrated still has the
+operates there natively (the skill's policy contract lists versions 2
+and 3); a consumer that has not yet migrated still has the
 retired single-stage skill at its pin and refuses as described above. Do
 not fabricate a `run.json` to route around any of this; there is nothing that
 would keep it truthful.
@@ -474,7 +479,9 @@ When `reserve` refuses an unresolved reservation for a different head, the next
 dispatch follows this same wait-then-release path with
 `"$helper" release --state "$state" --note "PR changed before trigger"`, then
 runs `reserve` once more for its dispatched head. A refused release stays a
-blocker; never retry reserve after that refusal or post a trigger.
+blocker; never retry reserve or post a trigger after that refusal, except that
+the owning session may settle a recorded POST intent after the head moves as
+described below.
 
 `reserve` itself waits a bounded time (`CODEX_RESERVE_HEAD_WAIT_SEC`, default
 30s, at most 120s, never sleeping past it) for GitHub to report a just-pushed
@@ -496,6 +503,26 @@ a blocker on exit 3. Exit 2 refuses before posting; report other failures
 without blindly re-running. A failed trigger POST with no returned id leaves its
 intent marker set and cannot be refunded: a lost response may hide a successful
 POST. Reconcile it rather than releasing it. For a reservation whose marker is
+true and whose PR head has moved, the orchestrator or owning session runs
+`"$helper" settle-reservation --state "$state" --note "uncertain POST after head change"`.
+Like release, settlement applies only to an untriggered Codex reservation.
+This records the reservation as spent without refunding its charge or posting
+a trigger, and refuses while the reserved head remains current. Preserve the
+state: its spent history prevents another reservation for that old head for the
+life of the state file, including across runs. If a force-push returns to that
+head, report a blocker to the maintainer, who owns any removal of state; removal
+also drops the refusal and could repeat an uncertain old POST. A
+failed or unreadable live head check is a blocker. Settlement is not evidence
+that a review completed. For a run-bound reservation, before reserving again,
+the owner records `run-record.mjs integration-review-capture --authority-kind settle`
+with `--state "$state"` and the existing run's slate, session, owner token and
+run id. This binds the settlement to the exact retained reservation, including
+a retry's first-request lineage. Missing or ambiguous identity requires owner
+recovery. The retained settlement resolves that debt and accounts for its spent
+ordinal at replacement receipt and exit evaluation; it retains the budget cost
+and contributes no completed review or clean-streak cycle. A pending replacement
+still blocks remediation and the current head still needs its own review.
+For a reservation whose marker is
 false, wait 10 minutes before releasing: the reservation must
 be at least 10 minutes old by the local clock, and the scan must find no
 matching trigger from any author at or after `reserved_at` minus 10 minutes.
@@ -568,9 +595,15 @@ answers, is one remediation unit.
 **Resolve them through the policy reader, and never hand-decode a shape.**
 `dev-flow-support/assets/devflow-policy.mjs` is the one implementation of this resolution; a
 `schema_version = 2` `.devflow.toml` names the two caps directly as
-`rounds.integration` and `rounds.remediation`. This skill operates under
-version 2 and under nothing else — it carries no interpreter for the pre-v1
-legacy shape or the v1 shape, and never resolves either by hand
+`rounds.integration` and `rounds.remediation`, and a `schema_version = 3` one
+names the second `fix_pushes`. The reader's `stageRounds` hands both to the
+gates under the names they expect (`--remediation-cap` for the fix-push cap),
+so no step here reads either name from the file. While a v3 resolution is
+still indeterminate, the stage stops on it before any cap reaches a gate; the
+cap is read at `stageRounds`, which is where its name is proven. This skill operates under
+version 2, accepts version 3 as an indeterminate stop, and carries no
+interpreter for the pre-v1 legacy shape or the v1 shape, and never resolves
+either by hand
 (harmon-devkit#604). The reader is the one place shape detection lives, and
 its refusal names the markers it actually found, so no procedure here has to
 restate an older shape's vocabulary in order to reject it.
@@ -796,17 +829,22 @@ that value and charge one unit per legacy round (one fix push **or** one
 no-change adjudication cycle, never both for the same round), so a migration
 run can neither gain rounds nor cap earlier than the older policy allowed.
 That is the decoder's business, reported in the resolved JSON; it is not a
-recipe for this skill to apply, and the operating policy is version 2 either
-way.
+recipe for this skill to apply, and the operating policy is version 2 or 3
+either way.
 
-**A non-version-2 operating policy is a refusal, not a fallback.** The reader
-exits 1 with one actionable message — `copier update`, the harmon-init release
-that ships the `schema_version = 2` template, and the instruction to keep
+**A legacy, v1, mixed, or unknown operating policy is a refusal, not a
+fallback.** A version-3 one is accepted and stops as indeterminate (the stage
+entry point names what the reader has not resolved yet); report that as a
+blocker too. For a legacy, v1, or unknown shape the reader exits 1 with one
+actionable message — `copier update`, the harmon-init release that ships the
+`schema_version = 2` template, and the instruction to keep
 `.skills-sync.yaml` pinned to the last pre-v2 skills release until the file
-has migrated. Report that message as a blocker and terminate the stage, per
+has migrated. A mixed v2 or v3 file instead gets the reader's message naming
+the stray older-shape keys to remove; relay it as given. Report either
+message as a blocker and terminate the stage, per
 the preamble — never hand-decode the file, guess caps, advance the pin, or
 continue by another route to get past it. `task devflow:policy -- detect --policy .devflow.toml --json` answers
-the same question on its own (exit 0 version 2, exit 1 an older or mixed
+the same question on its own (exit 0 version 2 or 3, exit 1 an older or mixed
 shape with the message in `migration`, exit 2 unreadable), and
 `orchestrate/assets/consumer-pin-audit.sh` is the standing check that a repository's
 vendored-skill pin and its policy shape agree.
@@ -1336,6 +1374,14 @@ timing (§2's first bullet), then begin the checks watch. Leave Project fields u
   other (§3). A record with no deferred findings at all (both arrays empty)
   means there was nothing to defer; that is a valid state, not a missing
   section to chase down.
+- **A confirmed P2 is fixed before the lane PR merges** (specs/dev-flow-v3.md
+  § Findings, harmon-devkit#2303). Fix is the default settlement; otherwise a
+  deferred P2 is declined with evidence or filed as a follow-up issue before
+  handoff. The readiness gate reads the deferred findings in the run record
+  and fails `deferred-unsettled` while any of them has none of the three
+  settlements. P0/P1 gating, the stage caps and the integration fixing
+  ceiling are unchanged: after two consecutive clean cycles a P2 is still
+  settled without a push, declined with evidence or filed.
 - **Settle by writing the record, not by editing PR-body text.** When a
   finding resolves — `fixed in <sha>`, `declined: <reason>`, or
   `filed as <owner/repo>#<n>` — append a `run.schema.json`-shaped settlement
@@ -1484,7 +1530,8 @@ timing (§2's first bullet), then begin the checks watch. Leave Project fields u
   `--common-state` selects this shared state; existing callers without it keep
   their checkout-local state. Do not mix the two state locations for a cycle.
   `--wait-seconds` bounds each CI/check wait (default 3600), and
-  `--timeout-min` fixes the review window (10–15, default 15). Only checker
+  `--timeout-min` fixes the review window (10–15, default 15); on `--attempt 2`,
+  omitting it inherits the persisted attempt-1 value. Only checker
   pending/transient reads are polled; every failed operation stops with its
   nonzero status, without reading a producer status through a pipeline.
   Exit 12 retains the first request and returns to the owner for receipt and
@@ -2188,7 +2235,10 @@ the document without it.
   cycle. `gating_findings`: fix within the remediation cap, then the next
   cycle.
 - **`capped`** with gating findings is stop condition 2 — escalate, PR stays
-  draft. Indeterminate is never a pass: fix the record or escalate.
+  draft. `capped` / `cap_reached_without_completed_cycle` means spent
+  reservations exhausted the available integration budget before any completed
+  cycle; escalate and keep the PR draft.
+  Indeterminate is never a pass: fix the record or escalate.
 
 **Record every remediation push explicitly** (harmon-devkit#1386). The
 engine classifies a head move from the run record, never from a cycle's
@@ -2597,6 +2647,9 @@ the integrator to replay the same cycle. Admit the clean pass with
 The helper checks recorded state and receipts before any GitHub write
 (harmon-devkit#1947). If the head already moved and the original clean receipt
 is missing, stop for owner recovery.
+When state attests the captured head or `--record` is given, previous-run state
+is accepted only if that run is terminal, passes strict validation, binds the
+same PR, and has its terminal review receipted; these checks do not apply otherwise.
 
 **Standard path — GitHub update-branch, on the server.** When the base merges
 cleanly, GitHub makes the merge commit and the agent pushes nothing. A
@@ -3433,7 +3486,8 @@ longer configured, including finders discovered only from spend sidecars.
 The guard performs two independent checks, in order. First, it inventories
 **every retained reservation** against admitted cycle receipts, independently of
 which candidate files exist. A terminal attempt-2 receipt settles that cycle's
-first attempt as well. Each remaining debt must have **exact released-unused
+first attempt as well. An owner-retained settlement resolves its exact
+reservation and proven same-cycle retry lineage. Each remaining debt must have **exact released-unused
 proof** in a supported canonical candidate: the reservation identity and refund
 history must match that particular debt. Historical release evidence may
 discharge that exact retained debt after a later reservation replaces it. These
@@ -3441,7 +3495,8 @@ owner-managed history entries are not independently authenticated: the guard
 binds the repo, PR, run and full finder container, exact head and reservation
 time, coherent release/replacement times, and refuses ambiguous history or a
 contradictory retained attachment. This historical proof never settles the
-replacement candidate; it must independently be receipted or exactly released.
+replacement candidate; it must independently have a receipt, an exact release,
+or its own owner-retained settlement.
 Missing or mismatched proof refuses;
 an older released state cannot discharge a newer reservation, even if a refund
 reused the cycle ordinal. No new release record is written by this check.
@@ -3450,7 +3505,8 @@ Second, it checks live candidates for reservations the record cannot know.
 Only candidates whose `run_id` matches this run count. A candidate covered by a
 retained, receipted cycle is settled **without invoking the checker**, including
 when the PR head moved before an `after-ci` reservation. Exact released-unused
-candidates are settled too. An uncaptured reservation refuses; otherwise the
+candidates and spent candidates matched to owner-retained settlement authority
+are settled too. An uncaptured reservation refuses; otherwise the
 checker runs only to distinguish pending from terminal-but-unreceipted recovery,
 never to turn either into success. Another run's state is ignored unless this
 run retains authority or spend for that finder, which still refuses. Unreadable
@@ -3465,7 +3521,8 @@ leaves the original cycle's receipt debt outstanding.
 
 `integration-remediation-unsettled` leaves the stage unchanged. Finish polling,
 capture the terminal attachment and receipt the actual integrator result before
-retrying the transition. A reserve-only frontier or a pending attach never
+retrying the transition. If the reservation is already spent, capture its
+settlement instead of attempting a terminal review receipt. A reserve-only frontier or a pending attach never
 counts as completed. Restore missing canonical state from the original evidence;
 never supply an older terminal snapshot while a newer reservation is live. A
 missing PR binding fails closed: use `bind-pr` with the original PR number and
@@ -3493,10 +3550,13 @@ and its reviewed head is still current, capture them through
 `integration-review-capture`, dispatch the integrator, and receipt the truthful
 result. When original authority is unavailable or the head already moved,
 stop for owner recovery; never fabricate a historical role result, renumber
-cycles or reset spend. Receipt refuses an ordinal gap up front with
+cycles or reset spend. Receipt refuses an ordinal gap without exact
+owner-retained settlement proof up front with
 `integration-history-incomplete`; readiness uses the same named condition for
-an existing incomplete record. The exit reader still requires contiguous
-cycles. This prevention contract does not backfill missing history (#1630).
+an existing incomplete record. The exit reader likewise requires every ordinal
+to be accounted for by review or settlement evidence. Spent ordinals retain
+their budget cost and create no completed review or clean-streak cycle; this
+does not backfill missing review history (#1630).
 
 **Before-cycle recovery is narrower.** When a reviewer finding is authenticated
 and fixed after integration opened but before any Codex cycle was reserved, use

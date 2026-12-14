@@ -370,10 +370,11 @@ $other_content"
         else
             printf '%s\n' "$body" |
                 gh issue edit "$target" --repo "$repo" --title "$title" \
-                    --body-file - >/dev/null || {
-                dump_body
-                die 1 "write failed: gh issue edit $repo#$target"
-            }
+                    --body-file - >/dev/null ||
+                {
+                    dump_body
+                    die 1 "write failed: gh issue edit $repo#$target"
+                }
             echo "APPLIED report update to $repo#$target"
         fi
     else
@@ -390,20 +391,22 @@ $other_content"
         )"
         created="$(printf '%s\n' "$create_body" |
             gh issue create --repo "$repo" --title "$title" \
-                --body-file -)" || {
-            dump_body
-            dump_parts_from 1
-            die 1 "write failed: gh issue create in $repo"
-        }
+                --body-file -)" ||
+            {
+                dump_body
+                dump_parts_from 1
+                die 1 "write failed: gh issue create in $repo"
+            }
         echo "APPLIED report creation in $repo: $created"
         if [ "$removal_parts" -gt 0 ]; then
             post_removal_parts "$repo" "${created##*/}"
             printf '%s\n' "$body" |
                 gh issue edit "${created##*/}" --repo "$repo" \
-                    --body-file - >/dev/null || {
-                dump_body
-                die 1 "write failed: gh issue edit $repo#${created##*/}"
-            }
+                    --body-file - >/dev/null ||
+                {
+                    dump_body
+                    die 1 "write failed: gh issue edit $repo#${created##*/}"
+                }
             echo "APPLIED report body to $repo#${created##*/}"
         fi
     fi

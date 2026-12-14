@@ -52,7 +52,7 @@ async function main(o, bind) {
   const git = (...a) => must(EXIT.blocked, `git ${a[0]}`, run('git', a)).stdout.trim()
   const read = (p) => JSON.parse(readFileSync(p, 'utf8'))
   const support = here
-  const { branchHead, assertRunOwner, checkSlateLock, stateRoot } = await import(pathToFileURL(join(support, 'run-record.mjs')).href)
+  const { branchHead, assertRunOwner, checkSlateLock, outstandingOverrides, stateRoot } = await import(pathToFileURL(join(support, 'run-record.mjs')).href)
   const { codexRequired } = await import(pathToFileURL(join(support, 'lib/integration-finder-requirements.mjs')).href)
 
   // 1. Capture the head and the run identity every later outcome is bound to.
@@ -159,6 +159,15 @@ async function main(o, bind) {
     if (projection.stage !== stage || rejected.length) stop(EXIT.blocked, `exit engine evidence rejected: ${rejected.map((d) => d.reason).join('; ') || 'stage mismatch'}`)
     return projection
   }
+  // Bind the advance to the exact run.json the verdict is computed from
+  // (harmon-devkit#958): any record write after this read, such as an upward
+  // override, refuses the transition instead of being overwritten. An override
+  // already in those bytes and not yet adjudicated is owed its pass first
+  // (harmon-devkit#2437).
+  const bound = readFileSync(join(directory, 'run.json'))
+  const recordDigest = `sha256:${createHash('sha256').update(bound).digest('hex')}`
+  const [override] = active === stage ? outstandingOverrides(JSON.parse(bound), directory, stage) : []
+  if (override) stop(EXIT.judgment, `an upward override of ${stage} round ${override.round} (${override.actor}) is outstanding until that round is adjudicated: dispatch its extra pass, adjudicate a pass already receipted for it, or escalate when dev-flow-exit leaves no finder to run it`)
   const verdict = compute()
   const verification = compute('--verification-only')
   // The stage was chosen from the retained policy.json rounds; the verdict ran
@@ -168,7 +177,10 @@ async function main(o, bind) {
   if (verdict.action !== 'advance') stop(EXIT.judgment, `${stage} verdict is ${verdict.outcome}/${verdict.reason} (action ${verdict.action}), not advance`)
   const last = (verification.rounds ?? []).at(-1)
   if (last && last.reviewed_head !== head) stop(EXIT.judgment, `${stage} round ${last.round} reviewed ${last.reviewed_head}, but the branch head is ${head}`)
-  if (active !== 'security') writer('transition', '--stage', 'security', '--exit', `${verdict.outcome}: ${verdict.reason}${last ? `, round ${last.round}` : ''} at ${head}`)
+  if (active !== 'security') {
+    writer('transition', '--stage', 'security', '--exit', `${verdict.outcome}: ${verdict.reason}${last ? `, round ${last.round}` : ''} at ${head}`,
+      '--from-stage', active, '--record-digest', recordDigest, '--generation', String(pointer.generation))
+  }
 
   // 4. The configured pre-PR gate on exactly this head. Only exit 0 passes.
   const target = policy.gates?.pre_pr
