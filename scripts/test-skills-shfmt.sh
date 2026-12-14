@@ -4,8 +4,9 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 helper="$repo_root/template/scripts/skills-shfmt.sh"
-fixture="$(mktemp -d -t skills-shfmt-XXXXXX)"
-trap 'rm -rf "$fixture"' EXIT
+scratch="$(mktemp -d -t skills-shfmt-XXXXXX)"
+fixture="$scratch/repo"
+trap 'rm -rf "$scratch"' EXIT
 
 fail() {
     echo "test-skills-shfmt: $*" >&2
@@ -89,6 +90,19 @@ expected_calls=$'local -d local.sh\nproducer -d .claude/skills/universal/assets/
     TEST_DEST="./custom skills//./tree/" "$helper" check "custom skills/tree/universal/assets/managed.sh"
     [ "$(cat "$calls")" = 'producer -d custom skills/tree/universal/assets/managed.sh' ] ||
         fail "custom destination did not use the producer formatter"
+    ln -s "$fixture" "$scratch/checkout-alias"
+    : >"$calls"
+    "$helper" format "$scratch/checkout-alias/.claude/skills/universal/assets/managed.sh"
+    [ ! -s "$calls" ] || fail "rewrote a managed file through an absolute checkout alias"
+    mkdir no-yq
+    for tool in bash git shfmt; do
+        ln -s "$(command -v "$tool")" "no-yq/$tool"
+    done
+    if PATH="$fixture/no-yq" "$helper" format "custom skills/tree/universal/assets/managed.sh" 2>missing-yq; then
+        fail "accepted an unreadable destination without yq"
+    fi
+    grep -q 'yq is required' missing-yq || fail "wrong error for missing yq"
+    [ ! -s "$calls" ] || fail "ran a formatter without yq"
     if TEST_DEST="./custom skills/../tree" "$helper" check local.sh; then
         fail "accepted traversal in a custom destination"
     fi

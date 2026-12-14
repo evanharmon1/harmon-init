@@ -133,16 +133,13 @@ skills_dest=""
 producer_version=""
 managed_names=()
 if [ -f "$repo_root/.skills-sync.yaml" ]; then
-    if ! command -v yq >/dev/null 2>&1; then
-        [ ! -e "$repo_root/.claude/skills/dev-flow-support/assets/shfmt-version" ] ||
-            die "yq is required to validate vendored skill provenance"
-    else
-        skills_dest=$(yq -er '.dest // ".claude/skills"' "$repo_root/.skills-sync.yaml") ||
-            die "could not read .skills-sync.yaml destination"
-        skills_dest="$(normalize_dest "$skills_dest")" || die "unsafe skills destination"
-        marker="$repo_root/$skills_dest/dev-flow-support/assets/shfmt-version"
-    fi
-    if [ -n "$skills_dest" ] && [ -e "$marker" ]; then
+    command -v yq >/dev/null 2>&1 ||
+        die "yq is required to determine skill ownership from .skills-sync.yaml"
+    skills_dest=$(yq -er '.dest // ".claude/skills"' "$repo_root/.skills-sync.yaml") ||
+        die "could not read .skills-sync.yaml destination"
+    skills_dest="$(normalize_dest "$skills_dest")" || die "unsafe skills destination"
+    marker="$repo_root/$skills_dest/dev-flow-support/assets/shfmt-version"
+    if [ -e "$marker" ]; then
         [ -d "$repo_root/$skills_dest" ] && [ ! -L "$repo_root/$skills_dest" ] ||
             die "skills destination is missing or symlinked: $skills_dest"
         skills_dest_physical="$(cd "$repo_root/$skills_dest" && pwd -P)"
@@ -191,8 +188,9 @@ for file in "${files[@]}"; do
     *) file_rel="" ;;
     esac
     file_physical=""
-    if [ -n "$producer_version" ] && [ -n "$file_rel" ] && [ -d "$(dirname "$canonical_file")" ]; then
-        file_physical="$(cd "$(dirname "$canonical_file")" && pwd -P)/$(basename "$canonical_file")"
+    # An editor may open the entire worktree through an absolute symlink.
+    if [ -n "$producer_version" ] && [ -d "${canonical_file%/*}" ]; then
+        file_physical="$(cd "${canonical_file%/*}" && pwd -P)/${canonical_file##*/}"
     fi
     is_producer_file=no
     if [ -n "$producer_version" ]; then
