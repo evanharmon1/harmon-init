@@ -27,7 +27,7 @@ sync_clean_main() {
 
     pull_rc=0
     pull_err="$(GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never \
-        git pull --ff-only origin main 2>&1 >/dev/null)" || pull_rc=$?
+        git pull --ff-only origin refs/heads/main 2>&1 >/dev/null)" || pull_rc=$?
 
     if [ "$pull_rc" -ne 0 ] && [ -z "${GIT_ASKPASS:-}" ] && [ -n "${GH_TOKEN:-}" ]; then
         case "$origin_url" in
@@ -54,7 +54,7 @@ sync_clean_main() {
             pull_rc=0
             pull_err="$(GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never \
                 git -c credential.helper= -c "credential.helper=${cred_helper}" \
-                pull --ff-only origin main 2>&1 >/dev/null)" || pull_rc=$?
+                pull --ff-only origin refs/heads/main 2>&1 >/dev/null)" || pull_rc=$?
             ;;
         esac
     fi
@@ -68,7 +68,7 @@ sync_clean_main() {
             sanitized_err="${sanitized_err//"$AGENT_GH_TOKEN"/[REDACTED]}"
         fi
         sanitized_err="$(printf '%s\n' "$sanitized_err" | sed -E 's#(https?://)[^/@[:space:]]+@#\1[REDACTED]@#g')"
-        echo "init-env.sh: warning: git pull --ff-only origin main failed (exit ${pull_rc}); continuing with local HEAD:" >&2
+        echo "init-env.sh: warning: git pull --ff-only origin refs/heads/main failed (exit ${pull_rc}); continuing with local HEAD:" >&2
         if [ -n "$sanitized_err" ]; then
             printf '%s\n' "$sanitized_err" | sed 's/^/init-env.sh:   /' >&2
         fi
