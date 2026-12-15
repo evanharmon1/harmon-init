@@ -258,7 +258,7 @@ if (mode === 'docs-tables') {
     '',
     '#### Model families',
     '',
-    '| Family | Name | Model lines (current version) |',
+    '| Family | Name | Model lines (current versions) |',
     '| --- | --- | --- |'
   )
   // A model entry is a line (#1516): render its slug with the current
@@ -275,7 +275,7 @@ if (mode === 'docs-tables') {
         const current = versions.filter((entry) => entry.retired !== true).map(version)
         const retired = versions.filter((entry) => entry.retired === true).map(version)
         const history = retired.length ? ` (retired ${retired.join(', ')})` : ''
-        return `${[code(line), ...current].join(' ')}${history}`
+        return `${code(line)} ${current.join(', ')}${history}`
       })
       .join(', ')
     lines.push(`| ${code(slug)} | ${name} | ${models || '—'} |`)

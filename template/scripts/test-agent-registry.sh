@@ -493,9 +493,6 @@ switch (mutation) {
   case 'duplicate-version-slug':
     modelOf('gemini', 'flash').versions[2].slug = '3.7'
     break
-  case 'two-current-versions':
-    modelOf('glm', 'glm').versions[1].retired = false
-    break
   case 'no-current-version':
     modelOf('claude', 'opus').versions[0].retired = true
     break
@@ -595,6 +592,20 @@ switch (mutation) {
     opus.versions = [
       { slug: '3.10', display_name: 'Opus 3.10', retired: false },
       { slug: '3.9', display_name: 'Opus 3.9', retired: true }
+    ]
+    break
+  }
+  case 'two-current-versions': {
+    // A line may keep more than one version current (#2222): both stay
+    // recordable and usable. Stated explicitly so the case does not lean on
+    // the data.
+    const opus = registry.families
+      .find((entry) => entry.slug === 'claude')
+      .models.find((entry) => entry.slug === 'opus')
+    opus.versions = [
+      { slug: '5.6', display_name: 'Opus 5.6', retired: false },
+      { slug: '5.5', display_name: 'Opus 5.5', retired: false },
+      { slug: '5.4', display_name: 'Opus 5.4', retired: true }
     ]
     break
   }
@@ -849,15 +860,12 @@ rejects "a version slug outside the dotted-segment shape" \
 rejects "duplicate version slugs within one line" \
     'duplicate-version-slug' \
     'has duplicate version slug: 3.7'
-rejects "two current versions on one line" \
-    'two-current-versions' \
-    'has 2 current (non-retired) versions'
 rejects "a line with no current version" \
     'no-current-version' \
     'has 0 current (non-retired) versions'
 rejects "a current version listed after a retired one" \
     'current-version-not-first' \
-    'the current one leads'
+    'a current one leads'
 rejects "versions that are not newest first (3.8, 3.6, 3.7)" \
     'versions-not-newest-first' \
     'lists version 3.7 after 3.6 — versions must be newest first'
@@ -1020,6 +1028,8 @@ accepts "versions listed newest first (3.8, 3.7, 3.6)" \
     'versions-newest-first'
 accepts "numeric version components compared as numbers (3.10 before 3.9)" \
     'versions-numeric-order'
+accepts "two current versions on one line, newest first" \
+    'two-current-versions'
 accepts "codex-cli declaring minimal when it is on the ladder" \
     'codex-minimal-on-ladder'
 accepts "an effort_ladder that omits a level but keeps canonical order" \
@@ -1211,6 +1221,40 @@ case "$output" in
 *) fail "boolean items schema failed for the wrong reason: $output" ;;
 esac
 echo "PASS: rejects boolean items schemas"
+
+# ── Astra 6.3 is a recordable implementer version (#2222) ────────────────────
+# A consumer records the model that implemented a change with the implement
+# skill's record-implementer.sh, which refuses any version this registry does
+# not list. Run the script's own validation against this checkout's registry so
+# a registry that drops the version fails here, not at a pull request's
+# promotion. Skips where the skill is not vendored or the registry has no
+# gpt/astra line.
+record_implementer=""
+for candidate in .agents/skills/implement/assets/record-implementer.sh \
+    .claude/skills/implement/assets/record-implementer.sh \
+    ai/skills/universal/implement/assets/record-implementer.sh; do
+    if [ -x "$candidate" ]; then
+        record_implementer="$candidate"
+        break
+    fi
+done
+has_astra="$(node -e '
+const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
+const gpt = (r.families || []).find((f) => f.slug === "gpt")
+const astra = gpt && (gpt.models || []).find((m) => m.slug === "astra")
+const codex = (r.harnesses || []).find((h) => h.slug === "codex-cli")
+process.stdout.write(astra && codex ? "yes" : "no")
+' "$registry")"
+if [ -n "$record_implementer" ] && [ "$has_astra" = "yes" ]; then
+    astra_out="$("$record_implementer" validate --registry "$registry" \
+        --harness codex-cli --family gpt --model astra --version 6.3 --effort high)" ||
+        fail "record-implementer refuses gpt/astra 6.3 against $registry"
+    grep -Fqx 'model-version:6.3' <<<"$astra_out" ||
+        fail "record-implementer did not emit model-version:6.3 for gpt/astra"
+    echo "PASS: gpt/astra 6.3 is a recordable implementer version"
+else
+    echo "SKIP: implement skill is not vendored or the registry has no gpt/astra line"
+fi
 
 # --- Label provenance: tier:<role>:<tier> resolution (#635) ----------------
 # specs/dev-flow-v2.md 'Labels resolve role names through the registry':
