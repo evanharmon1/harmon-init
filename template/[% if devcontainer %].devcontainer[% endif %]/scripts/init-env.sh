@@ -12,12 +12,68 @@ set -euo pipefail
 # parameters, so they flow into the env-file on every rebuild.
 
 # Keep devcontainer config up to date on rebuilds.
-# Only fast-forward main — don't touch feature branches or dirty trees.
-if git rev-parse --is-inside-work-tree &>/dev/null &&
-    [ "$(git rev-parse --abbrev-ref HEAD)" = "main" ] &&
-    git diff --quiet 2>/dev/null; then
-    git pull --ff-only origin main 2>/dev/null || true
-fi
+# Only fast-forward main — don't touch feature branches or dirty trees
+# (unstaged or staged). Never fail initializeCommand on a pull error, and
+# never persist or echo GH_TOKEN into .git/config, remote URLs, or logs.
+sync_clean_main() {
+    git rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+    [ "$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)" = "main" ] || return 0
+    git diff --quiet 2>/dev/null || return 0
+    git diff --cached --quiet 2>/dev/null || return 0
+
+    local origin_url pull_err pull_rc cred_helper sanitized_err
+    origin_url="$(git remote get-url origin 2>/dev/null || true)"
+    [ -n "$origin_url" ] || return 0
+
+    pull_rc=0
+    pull_err="$(GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never \
+        git pull --ff-only origin main 2>&1 >/dev/null)" || pull_rc=$?
+
+    if [ "$pull_rc" -ne 0 ] && [ -z "${GIT_ASKPASS:-}" ] && [ -n "${GH_TOKEN:-}" ]; then
+        case "$origin_url" in
+        [Hh][Tt][Tt][Pp][Ss]://[Gg][Ii][Tt][Hh][Uu][Bb].[Cc][Oo][Mm]/*)
+            # Scope GH_TOKEN strictly to https://github.com via git's stdin
+            # credential protocol so cross-host redirects or HTTP downgrades
+            # never receive it, and read GH_TOKEN from env rather than argv.
+            # shellcheck disable=SC2016
+            cred_helper='!f() {
+                [ "${1:-}" = "get" ] || exit 0
+                proto=""
+                host=""
+                while IFS= read -r line; do
+                    case "$line" in
+                    protocol=*) proto="${line#protocol=}" ;;
+                    host=*) host="${line#host=}" ;;
+                    "") break ;;
+                    esac
+                done
+                if [ "$proto" = "https" ] && [ "$host" = "github.com" ]; then
+                    printf "username=x-access-token\npassword=%s\n\n" "$GH_TOKEN"
+                fi
+            }; f'
+            pull_rc=0
+            pull_err="$(GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never \
+                git -c credential.helper= -c "credential.helper=${cred_helper}" \
+                pull --ff-only origin main 2>&1 >/dev/null)" || pull_rc=$?
+            ;;
+        esac
+    fi
+
+    if [ "$pull_rc" -ne 0 ]; then
+        sanitized_err="$pull_err"
+        if [ -n "${GH_TOKEN:-}" ]; then
+            sanitized_err="${sanitized_err//"$GH_TOKEN"/[REDACTED]}"
+        fi
+        if [ -n "${AGENT_GH_TOKEN:-}" ]; then
+            sanitized_err="${sanitized_err//"$AGENT_GH_TOKEN"/[REDACTED]}"
+        fi
+        sanitized_err="$(printf '%s\n' "$sanitized_err" | sed -E 's#(https?://)[^/@[:space:]]+@#\1[REDACTED]@#g')"
+        echo "init-env.sh: warning: git pull --ff-only origin main failed (exit ${pull_rc}); continuing with local HEAD:" >&2
+        if [ -n "$sanitized_err" ]; then
+            printf '%s\n' "$sanitized_err" | sed 's/^/init-env.sh:   /' >&2
+        fi
+    fi
+}
 
 # `--profile agent` (first arguments) selects the AGENT posture's closed,
 # fail-closed allow-list — see "Agent posture" below. It is an explicit flag,
@@ -44,6 +100,8 @@ if [ "$PROFILE" = "agent" ] && [ -z "${1:-}" ]; then
 fi
 ENV_FILE="${1:-.devcontainer/devcontainer.env}"
 shift || true
+
+sync_clean_main
 
 # This script controls two things about the env-file: which vars it INJECTS
 # (from the host env, per the profile's allow-list) and which it EVICTS (strips

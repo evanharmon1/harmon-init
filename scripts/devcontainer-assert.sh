@@ -642,6 +642,165 @@ SENTINEL_SCRIPT
     [ "$mtime_before" = "$mtime_after" ] ||
         fail "init-env.sh churned mtime while fixing permissions on an unchanged env-file"
 
+    # 6d. Clean-main fast-forward pull, dirty/staged/feature-branch skips,
+    #     GH_TOKEN HTTPS github.com credential-helper fallback, and sanitized
+    #     non-fatal warning diagnostics on pull failure (#2223).
+    local git_test_dir real_git remote_bare clone_repo head_before head_after pull_warn pull_rc shim_dir
+    real_git="$(command -v git)"
+    git_test_dir="$(mktemp -d "${work_dir}/git-pull.XXXXXX")"
+    remote_bare="${git_test_dir}/origin.git"
+    clone_repo="${git_test_dir}/clone"
+    "$real_git" init --bare --initial-branch=main "$remote_bare" >/dev/null 2>&1
+    "$real_git" clone "$remote_bare" "$clone_repo" >/dev/null 2>&1
+    (
+        cd "$clone_repo"
+        "$real_git" config user.name "Test"
+        "$real_git" config user.email "test@example.com"
+        printf 'v1\n' >tracked.txt
+        "$real_git" add tracked.txt
+        "$real_git" commit -m "initial" >/dev/null 2>&1
+        "$real_git" push -u origin main >/dev/null 2>&1
+    )
+    # Advance origin/main from a second checkout so clone_repo is 1 commit behind.
+    "$real_git" clone "$remote_bare" "${git_test_dir}/pusher" >/dev/null 2>&1
+    (
+        cd "${git_test_dir}/pusher"
+        "$real_git" config user.name "Test"
+        "$real_git" config user.email "test@example.com"
+        printf 'v2\n' >tracked.txt
+        "$real_git" commit -am "second" >/dev/null 2>&1
+        "$real_git" push origin main >/dev/null 2>&1
+    )
+    head_before="$("$real_git" -C "$clone_repo" rev-parse HEAD)"
+
+    #     Unstaged dirty edit on main -> skip pull silently.
+    printf 'dirty\n' >"${clone_repo}/tracked.txt"
+    pull_warn="$(cd "$clone_repo" && TS_AUTHKEY=ok CLAUDE_CODE_OAUTH_TOKEN=tok AGENT_DECK_TELEGRAM_KEY=key \
+        bash "$init_env" "${work_dir}/env-git-unstaged" "${dev_allow[@]}" 2>&1 >/dev/null)"
+    [ "$("$real_git" -C "$clone_repo" rev-parse HEAD)" = "$head_before" ] ||
+        fail "init-env.sh pulled over an unstaged dirty working tree"
+    [ -z "$pull_warn" ] || fail "init-env.sh emitted unexpected stderr when skipping unstaged dirty tree: ${pull_warn}"
+    "$real_git" -C "$clone_repo" checkout -- tracked.txt
+
+    #     Staged index edit on main -> skip pull silently.
+    printf 'staged\n' >"${clone_repo}/tracked.txt"
+    "$real_git" -C "$clone_repo" add tracked.txt
+    pull_warn="$(cd "$clone_repo" && TS_AUTHKEY=ok CLAUDE_CODE_OAUTH_TOKEN=tok AGENT_DECK_TELEGRAM_KEY=key \
+        bash "$init_env" "${work_dir}/env-git-staged" "${dev_allow[@]}" 2>&1 >/dev/null)"
+    [ "$("$real_git" -C "$clone_repo" rev-parse HEAD)" = "$head_before" ] ||
+        fail "init-env.sh pulled over a staged index change"
+    [ -z "$pull_warn" ] || fail "init-env.sh emitted unexpected stderr when skipping staged index: ${pull_warn}"
+    "$real_git" -C "$clone_repo" reset --hard HEAD >/dev/null 2>&1
+
+    #     Feature branch -> skip pull silently.
+    "$real_git" -C "$clone_repo" checkout -b feat/skip-pull >/dev/null 2>&1
+    pull_warn="$(cd "$clone_repo" && TS_AUTHKEY=ok CLAUDE_CODE_OAUTH_TOKEN=tok AGENT_DECK_TELEGRAM_KEY=key \
+        bash "$init_env" "${work_dir}/env-git-branch" "${dev_allow[@]}" 2>&1 >/dev/null)"
+    [ "$("$real_git" -C "$clone_repo" rev-parse HEAD)" = "$head_before" ] ||
+        fail "init-env.sh pulled while checked out on a feature branch"
+    [ -z "$pull_warn" ] || fail "init-env.sh emitted unexpected stderr on feature branch: ${pull_warn}"
+    "$real_git" -C "$clone_repo" checkout main >/dev/null 2>&1
+
+    #     Clean main -> fast-forwards HEAD to origin/main silently.
+    pull_warn="$(cd "$clone_repo" && TS_AUTHKEY=ok CLAUDE_CODE_OAUTH_TOKEN=tok AGENT_DECK_TELEGRAM_KEY=key \
+        bash "$init_env" "${work_dir}/env-git-clean" "${dev_allow[@]}" 2>&1 >/dev/null)"
+    head_after="$("$real_git" -C "$clone_repo" rev-parse HEAD)"
+    [ "$head_after" = "$("$real_git" -C "$remote_bare" rev-parse refs/heads/main)" ] ||
+        fail "init-env.sh did not fast-forward a clean main checkout"
+    [ -z "$pull_warn" ] || fail "init-env.sh emitted unexpected stderr on a clean fast-forward: ${pull_warn}"
+
+    #     GH_TOKEN HTTPS github.com fallback when GIT_ASKPASS is unset:
+    #     verify argv hygiene, github.com/https scoping, and untouched .git/config.
+    shim_dir="${git_test_dir}/shim"
+    mkdir -p "$shim_dir"
+    cat >"${shim_dir}/git" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+REAL_GIT="${real_git}"
+case " \$* " in
+*" pull --ff-only origin main "*)
+    case " \$* " in
+    *ghp_test_secret_2223*)
+        echo "LEAK: GH_TOKEN appeared in git argv" >&2
+        exit 99
+        ;;
+    esac
+    if [[ " \$* " != *"credential.helper="* ]]; then
+        echo "fatal: could not read Username for 'https://github.com': terminal prompts disabled" >&2
+        exit 128
+    fi
+    cfg_args=()
+    while [ "\$#" -gt 0 ]; do
+        if [ "\$1" = "-c" ]; then
+            cfg_args+=("-c" "\$2")
+            shift 2
+        else
+            shift
+        fi
+    done
+    # Prove the transient helper supplies GH_TOKEN for https://github.com.
+    good_fill="\$(printf 'protocol=https\nhost=github.com\n\n' | GIT_TERMINAL_PROMPT=0 "\$REAL_GIT" "\${cfg_args[@]}" credential fill)"
+    case "\$good_fill" in
+    *"username=x-access-token"*"password=ghp_test_secret_2223"*) ;;
+    *)
+        echo "helper did not supply expected github.com credentials" >&2
+        exit 98
+        ;;
+    esac
+    # Prove cross-host redirects and HTTP downgrades do NOT receive GH_TOKEN.
+    bad_host_out="\$(printf 'protocol=https\nhost=evil.example.com\n\n' | GIT_TERMINAL_PROMPT=0 "\$REAL_GIT" "\${cfg_args[@]}" credential fill 2>/dev/null || true)"
+    bad_proto_out="\$(printf 'protocol=http\nhost=github.com\n\n' | GIT_TERMINAL_PROMPT=0 "\$REAL_GIT" "\${cfg_args[@]}" credential fill 2>/dev/null || true)"
+    case "\${bad_host_out}\${bad_proto_out}" in
+    *ghp_test_secret_2223*)
+        echo "LEAK: helper emitted GH_TOKEN to non-github host or http protocol" >&2
+        exit 97
+        ;;
+    esac
+    exit 0
+    ;;
+esac
+exec "\$REAL_GIT" "\$@"
+EOF
+    chmod +x "${shim_dir}/git"
+    "$real_git" -C "$clone_repo" remote set-url origin "https://github.com/harmonops/private-test.git"
+    cp "${clone_repo}/.git/config" "${git_test_dir}/gitconfig.before"
+    pull_rc=0
+    pull_warn="$(cd "$clone_repo" && env -u GIT_ASKPASS PATH="${shim_dir}:${PATH}" \
+        GH_TOKEN=ghp_test_secret_2223 FOREMAN_AGENT_GH_TOKEN=ro CLAUDE_CODE_OAUTH_TOKEN=tok AGENT_DECK_TELEGRAM_KEY=key \
+        bash "$init_env" "${work_dir}/env-git-ghtoken" "${bot_allow[@]}" 2>&1 >/dev/null)" || pull_rc=$?
+    [ "$pull_rc" -eq 0 ] || fail "init-env.sh exited ${pull_rc} during GH_TOKEN HTTPS fallback"
+    [ -z "$pull_warn" ] || fail "init-env.sh warned even though GH_TOKEN fallback pull succeeded: ${pull_warn}"
+    cmp -s "${clone_repo}/.git/config" "${git_test_dir}/gitconfig.before" ||
+        fail "init-env.sh modified .git/config during GH_TOKEN fallback"
+
+    #     Failed pull remains non-fatal (exit 0), emits init-env.sh: warning:,
+    #     and redacts GH_TOKEN + URL userinfo from stderr.
+    cat >"${shim_dir}/git" <<EOF
+#!/usr/bin/env bash
+REAL_GIT="${real_git}"
+case " \$* " in
+*" pull --ff-only origin main "*)
+    echo "fatal: Authentication failed for 'https://x-access-token:ghp_test_secret_2223@github.com/harmonops/private-test.git/' (token ghp_test_secret_2223)" >&2
+    exit 128
+    ;;
+esac
+exec "\$REAL_GIT" "\$@"
+EOF
+    chmod +x "${shim_dir}/git"
+    pull_rc=0
+    pull_warn="$(cd "$clone_repo" && env -u GIT_ASKPASS PATH="${shim_dir}:${PATH}" \
+        GH_TOKEN=ghp_test_secret_2223 FOREMAN_AGENT_GH_TOKEN=ro CLAUDE_CODE_OAUTH_TOKEN=tok AGENT_DECK_TELEGRAM_KEY=key \
+        bash "$init_env" "${work_dir}/env-git-fail" "${bot_allow[@]}" 2>&1 >/dev/null)" || pull_rc=$?
+    [ "$pull_rc" -eq 0 ] || fail "init-env.sh exited ${pull_rc} on failed git pull — initializeCommand must stay non-fatal"
+    case "$pull_warn" in
+    *"init-env.sh: warning: git pull --ff-only origin main failed"*) ;;
+    *) fail "init-env.sh did not emit a warning on failed git pull: ${pull_warn}" ;;
+    esac
+    case "$pull_warn" in
+    *ghp_test_secret_2223*) fail "init-env.sh leaked GH_TOKEN in its git pull warning: ${pull_warn}" ;;
+    esac
+    cd "$work_dir"
+
     # 7. tailscale-connect.sh no-ops (exit 0, prints its "unavailable" message)
     #    when `tailscale` is not on PATH. Invoke with an absolute bash path so
     #    the unreachable PATH doesn't also hide the interpreter.
