@@ -557,19 +557,21 @@ if (errors.length === 0) {
         }
       }
       const current = model.versions.filter((version) => version.retired === false)
-      if (current.length !== 1) {
-        semanticError(
-          `${where} has ${current.length} current (non-retired) versions — exactly one is required (${current.map((version) => version.slug).join(', ') || 'none'})`
-        )
+      // A line may keep several versions current: work is done with more than
+      // one release of a line at a time, and each must stay recordable and
+      // usable (#2222). At least one is required, and the newest listed
+      // version is current, so a line never leads with a retired release.
+      if (current.length === 0) {
+        semanticError(`${where} has 0 current (non-retired) versions — at least one is required`)
       } else if (model.versions[0] !== current[0]) {
         semanticError(
-          `${where} lists current version ${current[0].slug} after ${model.versions[0].slug} — versions are newest first and the current one leads`
+          `${where} lists current version ${current[0].slug} after ${model.versions[0].slug} — versions are newest first and a current one leads`
         )
       }
       for (const version of current) {
         if (Object.hasOwn(version, 'tier')) {
           semanticError(
-            `${where} current version ${version.slug} overrides the line tier — only a retired version may carry its own tier; the line tier is the current version's`
+            `${where} current version ${version.slug} overrides the line tier — only a retired version may carry its own tier; every current version takes the line tier`
           )
         }
       }
