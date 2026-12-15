@@ -8,6 +8,14 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.22.7](https://github.com/evanharmon1/harmon-init/compare/v5.22.6...v5.22.7) (2026-12-15)
+
+
+### Bug Fixes
+
+* **agent-registry:** allow several current versions per model line and add Astra 6.3 ([#2225](https://github.com/evanharmon1/harmon-init/issues/2225)) ([b2d4d50](https://github.com/evanharmon1/harmon-init/commit/b2d4d50487339ddb7d3d047fbf9328e613ea1a2f))
+* **template:** sync harmon-devkit skills to v0.80.1 ([#2220](https://github.com/evanharmon1/harmon-init/issues/2220)) ([079db8d](https://github.com/evanharmon1/harmon-init/commit/079db8dc1c7361f4998200339c3e440e5a36ff5c))
+
 ## [5.22.6](https://github.com/evanharmon1/harmon-init/compare/v5.22.5...v5.22.6) (2026-12-14)
 
 
