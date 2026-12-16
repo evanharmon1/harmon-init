@@ -188,6 +188,67 @@ if (
 fi
 [ ! -e "$unverified_execution" ] || fail "executed a formatter before checksum verification"
 
+# A platform sha256sum without the GNU options (macOS ships one) still
+# verifies: the helper only asks a tool to hash the file. This stub rejects any
+# option and answers a plain invocation with the pinned Linux amd64 digest, so
+# a helper that passes --check fails here, and one that hashes and compares
+# accepts the download and runs it.
+cat >"$bin/curl" <<'EOF'
+#!/usr/bin/env bash
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+    --output) output="$2"; shift 2 ;;
+    *) shift ;;
+    esac
+done
+printf '%s\n' '#!/usr/bin/env bash' 'printf "producer %s\n" "$*" >>"${SKILLS_SHFMT_CALLS:?}"' >"${output:?}"
+EOF
+cat >"$bin/sha256sum" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+-*)
+    echo 'usage: sha256sum [-bctwz] [files ...]' >&2
+    exit 1
+    ;;
+esac
+printf '%s  %s\n' f2492d84c0608cccadabf7b1f94f0b669352f17c5d19ecac5f1418b6835f5e41 "$1"
+EOF
+chmod +x "$bin/curl" "$bin/sha256sum"
+: >"$calls"
+(
+    cd "$fixture"
+    PATH="$bin:$PATH" SKILLS_SHFMT_CALLS="$calls" "$helper" check .claude/skills/universal/assets/managed.sh
+) || fail "rejected a verified download when sha256sum lacks the GNU options"
+[ "$(cat "$calls")" = 'producer -d .claude/skills/universal/assets/managed.sh' ] ||
+    fail "did not run the verified formatter when sha256sum lacks the GNU options"
+
+# With no tool able to produce a digest, the helper stops with a clear message
+# and never runs the download.
+cat >"$bin/curl" <<'EOF'
+#!/usr/bin/env bash
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+    --output) output="$2"; shift 2 ;;
+    *) shift ;;
+    esac
+done
+printf '%s\n' '#!/usr/bin/env bash' 'touch "${UNVERIFIED_EXECUTION:?}"' >"${output:?}"
+EOF
+printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"$bin/sha256sum"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"$bin/shasum"
+chmod +x "$bin/curl" "$bin/sha256sum" "$bin/shasum"
+if (
+    cd "$fixture"
+    PATH="$bin:$PATH" SKILLS_SHFMT_CALLS="$calls" UNVERIFIED_EXECUTION="$unverified_execution" \
+        "$helper" check .claude/skills/universal/assets/managed.sh 2>"$fixture/no-digest"
+); then
+    fail "accepted a download that no tool could hash"
+fi
+grep -Fq 'no usable SHA-256 tool' "$fixture/no-digest" ||
+    fail "did not explain that no SHA-256 tool could hash the download"
+[ ! -e "$unverified_execution" ] || fail "executed a formatter that no tool could hash"
+rm "$bin/shasum"
+
 fresh="$fixture/fresh"
 mkdir -p "$fresh"
 printf '%s\n' 'source:' '  repo: https://github.com/evanharmon1/harmon-devkit.git' '  ref: v0.79.1' >"$fresh/.skills-sync.yaml"
