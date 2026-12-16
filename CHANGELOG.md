@@ -8,6 +8,14 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.22.9](https://github.com/evanharmon1/harmon-init/compare/v5.22.8...v5.22.9) (2026-12-16)
+
+
+### Bug Fixes
+
+* **devcontainer:** isolate stale Python interpreter fixtures in smoke test ([2f6c0d9](https://github.com/evanharmon1/harmon-init/commit/2f6c0d9ceed99d3d959e34ff270dbcd12ef66ae5)), closes [#2229](https://github.com/evanharmon1/harmon-init/issues/2229)
+* isolate stale Python interpreter fixtures in devcontainer smoke tests ([#2230](https://github.com/evanharmon1/harmon-init/issues/2230)) ([2f6c0d9](https://github.com/evanharmon1/harmon-init/commit/2f6c0d9ceed99d3d959e34ff270dbcd12ef66ae5))
+
 ## [5.22.8](https://github.com/evanharmon1/harmon-init/compare/v5.22.7...v5.22.8) (2026-12-16)
 
 
