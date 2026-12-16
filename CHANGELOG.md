@@ -8,6 +8,13 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.22.8](https://github.com/evanharmon1/harmon-init/compare/v5.22.7...v5.22.8) (2026-12-16)
+
+
+### Bug Fixes
+
+* **skills-shfmt:** verify the formatter checksum with any SHA-256 tool ([#2227](https://github.com/evanharmon1/harmon-init/issues/2227)) ([d7abf06](https://github.com/evanharmon1/harmon-init/commit/d7abf06470482f43cb3a57d73674456f00142741))
+
 ## [5.22.7](https://github.com/evanharmon1/harmon-init/compare/v5.22.6...v5.22.7) (2026-12-15)
 
 
