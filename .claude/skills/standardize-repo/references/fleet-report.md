@@ -141,7 +141,9 @@ There are no generated timestamps.
   The report summarizes pin, minimum, latest, lag, verdict, ruling, planned
   action and reason. The producer owns its preflight verdict.
 - `reconcile` and `devcontainer` are optional arrays. Absent or empty arrays
-  render **not run**. Every row has unique `item` text within its array and
+  render **not run**, except that an absent or empty `reconcile` array renders
+  the repository's `reconcile_reason` instead when present. `reconcile_reason`
+  is optional nonempty text. Every row has unique `item` text within its array and
   nonempty `probe`, `action`, `class` text. Include empirical evidence in
   `probe`, actual action or pending status in `action`, and the classified
   producer value in `class`. `human-only` also requires a nonempty `task`.
@@ -168,8 +170,9 @@ There are no generated timestamps.
   It reports pending/completed/failed metadata work without implying PR readiness.
 
 The epic's Reconcile column contains per-repository counts for pass, fail,
-manual, unknown, not run, and other outcomes when present. The linked tracking
-issue carries the full set of rows and evidence.
+manual, unknown, not run, and other outcomes when present. If there are no
+items and the row has `reconcile_reason`, it shows the reason instead of counts.
+The linked tracking issue carries the full set of rows and evidence.
 
 ## Reconcile probe
 
@@ -201,6 +204,139 @@ target catalog before running the audit task and reports a missing catalog as
 unknown. A missing audit task reports `not run`. If the probe cannot produce an
 array, report it as `not run`. The probe makes no GitHub write. The lane returns
 rows to the parent.
+
+## Parent reconcile writes
+
+Only the parent invokes `assets/reconcile-apply.sh`. Keep one parent writer for
+the fleet run: it processes repositories in owner/name order, one repository
+and one task at a time. Do not run multiple writers against the same owner.
+Lanes return probe rows and never receive the parent identity file.
+
+Prepare a parent-owned JSON file outside the target checkouts, bound to the
+report's release and epic. `checkouts` names exactly the report repositories
+and their trusted, clean default-branch checkout paths:
+
+```json
+{
+  "role": "parent",
+  "run_id": "fleet-v9",
+  "release": "v9.0.0",
+  "epic": {"repo": "example/fleet", "number": 10},
+  "checkouts": {"example/app": "/path/to/app"}
+}
+```
+
+The run ID is the parent's existing run identity. The file records the parent's
+authority; it is not a credential or a sandbox against a caller who can forge
+parent inputs. Keep it in parent-controlled run storage. Missing identity,
+`role: lane`, a mismatched run ID, release or epic refuses before any GitHub
+call. The helper supports github.com only and refuses a different `GH_HOST`.
+
+From this skill directory:
+
+```sh
+assets/reconcile-apply.sh --parent-run /path/to/parent.json --run-id fleet-v9 \
+  --input /path/to/run-report.json --decisions /path/to/fleet/decisions.yaml \
+  --output /path/to/reconciled-report.json
+```
+
+Use an output path outside every target checkout. The decisions file is the
+existing configurable fleet-home file, not shipped data. The writer uses
+`fleet-decisions.py` to validate it and select the release's active
+`reconcile_classes` ruling, including supersession; missing or conflicting
+approval refuses. No decisions or target catalog is changed.
+After the writer completes, the parent continues from the writer's `--output`
+snapshot so subsequent reports retain its observed outcomes. Targets need at
+least harmon-init v5.20.0 for `task audit:github -- --issue`.
+
+For each eligible repository, the writer requires the checkout's `origin` to
+match the target, its current branch and HEAD to match the live default branch,
+a clean tree and `_commit` equal to the selected release. When `_commit` records
+an immutable template SHA, supply `template_commit` in the parent file only
+after the parent has verified that SHA against the selected template release.
+For a merged lane PR it also reads the live merged state, default base branch
+and merge commit ancestry. A repository with `pr: null` must have
+`state: no-change`; a no-change repository may instead name a PR merged into
+the default branch, subject to the same PR proof. Blocked, open-PR, closed-unmerged, dirty, unproven-release
+and unavailable checkouts leave unapplied rows `pending: <reason>` and preserve
+previously recorded `applied:` actions. They hold no other repository back and
+run no target task, including status publication.
+If the repository has no reconcile items, the writer instead records the
+failure as `pending: <reason>` in the repository row's `reconcile_reason`;
+the fleet summary and repository report render that field. A later attempt
+replaces or clears the reason according to its current release proof.
+
+Executable commands come from the proven checkout's `checklist-classes.json`,
+never the returned lane row. An item/class mismatch, unapproved class, null
+task or task with shell syntax/arguments is `refused: <reason>`. Only a single
+`task NAME` from an approved agent-apply class can run. Human-only and
+unknown-when-unprivileged classes never run a write task. Passing items need
+no write; a passing unapproved or never-writable row records `none` unless it
+already records an `applied:` action. Manual/unknown observations do not authorize one.
+
+After the repository proof and class approval succeed, a fleet-approval row
+runs its task with `-- --repo <proven-repository> --yes`. Its child environment
+contains only PATH, HOME, GitHub credentials/configuration, TLS certificate
+settings and the writer's `HTTPS_PROXY`, `https_proxy`, `NO_PROXY` and `no_proxy`
+settings, plus the pinned GitHub host and repository; inherited target selectors
+are excluded. Its re-probes use the same environment. The row records the approved
+class set and decision ID, approver and date, and retains earlier approval evidence
+when a resumed snapshot changes its action, including a refusal or unexpected failure.
+Ordinary agent-apply tasks receive neither argument. Go-task silently
+drops both arguments if a task definition does not forward `{{.CLI_ARGS}}`; the
+writer cannot detect that. The shipped `setup-ruleset.sh` then refuses the
+non-interactive change without `--yes`, and the row is recorded failed. A
+diverged task that writes without `--yes` would not receive the explicit target.
+The parent must route a failed fleet-approval row to the human collector.
+
+Immediately before an eligible write the writer re-probes the item and skips a
+write that already passes. The write, each probe and the status audit have a
+300-second bound (override with `--timeout` in seconds); a timeout records a
+failure and later repositories continue. The writer uses the target's own
+Taskfile and refuses targets without one. It refuses an output inside any
+target checkout before creating the output. A missing Taskfile records a failed
+status row. On SIGINT, SIGTERM, SIGHUP or SIGQUIT, the writer terminates the
+running child process group and saves known outcomes in the snapshot when
+possible; completed rows are retained, the interrupted operation is marked
+failed, and later work remains pending. An interruption during report
+publication saves the snapshot without retrying an already-written report.
+
+After every attempted task, including a failed task, the writer invokes
+`reconcile-probe.sh` and records the same item's new probe evidence. Only a
+zero task exit followed by a passing same-class probe records `applied`.
+Contradictory, missing or unavailable re-probes record `failed`, with unknown
+evidence when the item cannot be observed. Each eligible repository then runs
+`task audit:github -- --issue` once. Its `audit:github:status` observation records
+the exit; 0 means the status issue was published. Exit 1 records `applied` only
+when every nonempty output line is a JSON row, at least one row reports `fail`,
+and stderr has no Python traceback. The audit has no completion marker, so an
+exit 1 after complete drift rows without a traceback can still read as published.
+Exits 2 (unavailable), 4 (refused target) and every other
+nonzero exit, including 127 when execution is unavailable, record failure.
+
+The output destination is checked before any write task; a missing or unwritable
+parent refuses with exit 2. Each snapshot is written to a sibling candidate,
+flushed and synced before atomic replacement, preserving the previous snapshot
+if the write fails. Atomic replacement replaces a destination symlink rather
+than its target, uses the candidate's mode (normally 0600), detaches hard links,
+and can leave a candidate behind if the process is killed before cleanup. The
+snapshot is saved after each repository completes, before `fleet-report.py`
+publishes it. A repository-local error is recorded as
+failed and later repositories still run. The existing
+report path routes human-only gaps and unknown-when-unprivileged access gaps
+to the epic's collector with probe evidence on the tracking issue. Provision
+that collector lazily through track-work before invoking the writer. An unknown
+item keeps its class; an unknown outcome asks to restore probe access, while a
+fail or manual outcome asks `Verify <item>`. Probe evidence stays on the tracking
+issue without changing the collector task's identity or a human's tick.
+Runtime repository administration and issue-write
+permissions remain the parent's responsibility; missing access is reported.
+
+Exit 0 means the batch and report publication completed (including explicit
+pending/refused rows); exit 1 means a write, re-probe or status publication
+failed; exit 2 means invalid parent/approval input or failed report publication.
+Keep the saved output after a publication failure and inspect/re-probe before
+retrying writes. The writer neither grants PR readiness nor changes lane state.
 
 ### Renovate health probe
 

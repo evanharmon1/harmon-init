@@ -446,6 +446,9 @@ is for findings, the coordinator settles them and runs a final clean checker
 the still-current head. The coordinator admits that pass with
 `run-record.mjs receipt` before invoking `update-branch.sh`. If the head already
 moved without the needed clean receipt, report it for owner recovery.
+When state attests the captured head or `--record` is given, previous-run state
+is accepted only if that run is terminal, passes strict validation, binds the
+same PR, and has its terminal review receipted; these checks do not apply otherwise.
 
 The owner persists state under the git directory so a resumed dispatch — this
 one retried, or a fresh one after this process died — finds what an earlier
@@ -494,7 +497,8 @@ When `reserve` refuses an unresolved reservation for a different head, the next
 dispatch follows this same wait-then-release path with
 `"$helper" release --state "$state" --note "PR changed before trigger"`, then
 runs `reserve` once more for its dispatched head. A refused release stays a
-blocker; never retry reserve after that refusal or post a trigger.
+blocker; never retry reserve or post a trigger after that refusal, except when
+the orchestrator or owning session settles a recorded POST intent after the head moves.
 
 Release succeeds only for an untriggered Codex reservation after a live comment
 scan with the 10-minute skew margin proves no trigger exists; a refusal remains a blocker. The next
@@ -695,8 +699,17 @@ Three cases, mutually exclusive:
   reservation and PR state still match. A failed trigger write with no
   returned id leaves the POST-intent marker set: a lost response may hide a
   successful POST, and release refuses that state. Reconcile or attach an
-  existing trigger, or escalate if the outcome cannot be established. Never
-  delete state. An unattempted reservation with a false marker may be released
+  existing trigger. If the PR head has moved, the orchestrator or owning session may run
+  `"$helper" settle-reservation --state "$state" --note "uncertain POST after head change"`
+  for an untriggered Codex reservation with a recorded POST intent. For a recorded
+  run, that session must capture the settlement with `integration-review-capture
+  --authority-kind settle` before reserving the new head, as the integrate guide
+  describes; settlement retains the charge and does not establish a review.
+  A dispatched integrator reports this state as a blocker and waits for that
+  session to run settlement; it does not run the command itself. A failed or
+  unreadable head check remains a blocker. Never delete state to
+  recover the failed trigger; the integrate guide describes the distinct
+  spent-head recovery. An unattempted reservation with a false marker may be released
   after the 10-minute age check and a clear live scan from `reserved_at` minus
   10 minutes; a missing marker or indeterminate scan refuses. The scan only
   adds a refusal: an outside POST still invisible beyond the margin is not

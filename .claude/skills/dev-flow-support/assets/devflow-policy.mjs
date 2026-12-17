@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // devflow-run-profiles-v1
+// devflow-schema-v3-scopes-v1
 // dev-flow-capability: merge-base-absent-v1
 // (The marker trusted callers select a governing copy by — dev-flow-support
 // SKILL.md, step 0, "First adoption". Keep the line exact.)
@@ -25,28 +26,39 @@
 // stage skills branch on them, so treat them as the contract):
 //
 //   detect --policy <file>
-//     0  the policy is schema_version 2
+//     0  the policy is schema_version 2 or 3 (shape `v2` or `v3`; a v3 file
+//        carrying an older-shape marker is `mixed`). Detection reads shape
+//        markers only; `resolve` decides whether the tables are valid.
 //     1  it is not — a legacy, v1, mixed, or unknown shape. With --json the
 //        `migration` field carries the one actionable refusal message
 //        (`copier update`, the release to run it against, and the pin
 //        guidance). `policy_schema_version` reports whatever version the
 //        POLICY declares, which is null only when it declares no positive
 //        integer `schema_version` at all — a shape this reader cannot
-//        operate under (say version 3) is still reported as that version,
+//        operate under (say version 4) is still reported as that version,
 //        so a caller can tell "no version" from "a version I refuse".
 //        Without --json the same message goes to stderr.
 //     2  usage error, or the file could not be read or parsed as TOML
 //
 //   resolve --policy <file> [...]
 //     0  resolved, with no cross-validation errors
-//     1  refused: a non-v2 operating shape, an undecodable merge base, an
-//        invalid v2 policy, or a hard cross-validation error
+//     1  refused: an operating shape that is neither v2 nor v3, an
+//        undecodable merge base, an invalid v2 or v3 policy, an option the
+//        governing shape does not take (--run against v3; --profile, --lanes
+//        or --max-in-flight against anything but v3), or a hard
+//        cross-validation error
 //     2  usage error (including a malformed tier input), or a file could not
 //        be read or parsed. A --policy path with no entry in an existing
 //        directory resolves the built-in fallback. A dangling symlink, or a
 //        parent that is missing, dangling or not a directory, exits 2.
 //     3  resolved, but cross-validation was indeterminate, or the issue's
-//        derived Tier could not be computed where it decides the implementer
+//        derived Tier could not be computed where it decides the implementer.
+//        A governing schema v3 policy always exits 3 (harmon-devkit#2261):
+//        its output is the `orchestration` and `run` scopes, every value a
+//        { value, source } pair, and v3 registry cross-validation, tier
+//        offsets, breadth and gates are not resolved yet (see resolveV3).
+//        A stage entry point (resolveStagePolicy) stops on that as
+//        indeterminate rather than refusing the file (harmon-devkit#2268).
 //
 //   The tier inputs (--rigor-source, --tier-overrides, --tier-labels, --risk,
 //   --complexity, --stored-tier, --pinned-tier, --pin-marker-trusted,
@@ -323,7 +335,7 @@ export function resolveAbsentPolicy({
 /**
  * Detect which `.devflow.toml` shape a parsed document is, from controlling
  * markers only (never [tier.*], which can occur in either older shape).
- * Returns { shape: "v2"|"v1"|"legacy"|"mixed"|"unknown", markers: string[] }.
+ * Returns { shape: "v3"|"v2"|"v1"|"legacy"|"mixed"|"unknown", markers: string[] }.
  */
 export function detectShape(doc) {
   const hasV2 = doc.schema_version === 2;
@@ -333,7 +345,8 @@ export function detectShape(doc) {
 
   const hasRigorOrder = Array.isArray(doc.rigor_order);
   const hasReviewTables = !!(doc.review && typeof doc.review === "object" && Object.keys(doc.review).length > 0);
-  const hasReviewPointer = rigorLevels.some((l) => typeof rigorTable[l]?.review === "string");
+  // A scalar [rigor] entry is malformed, never a marker: resolve refuses it.
+  const hasReviewPointer = rigorLevels.some((l) => isPlainTable(rigorTable[l]) && typeof rigorTable[l].review === "string");
   const v1Markers = [];
   if (hasRigorOrder) v1Markers.push("rigor_order");
   if (hasReviewTables) v1Markers.push("[review.*]");
@@ -343,7 +356,7 @@ export function detectShape(doc) {
   const directCapFields = ["challenge", "review", "shepherd", "min_rounds"];
   const hasDirectCaps = rigorLevels.some((l) => {
     const level = rigorTable[l];
-    return level && directCapFields.every((f) => typeof level[f] === "number");
+    return isPlainTable(level) && directCapFields.every((f) => typeof level[f] === "number");
   });
   // Any ONE direct-cap field — not only a complete four-field set — is
   // itself a legacy marker for the mixed-with-v2 check below. Shepherd-
@@ -364,7 +377,7 @@ export function detectShape(doc) {
   // whether the marker is present at all.
   const hasAnyDirectCapField = rigorLevels.some((l) => {
     const level = rigorTable[l];
-    return level && directCapFields.some((f) => f in level);
+    return isPlainTable(level) && directCapFields.some((f) => f in level);
   });
   const hasDefaultMethod = typeof doc.default_method === "string";
   const hasMethodTable = !!(doc.method && typeof doc.method === "object");
@@ -395,6 +408,15 @@ export function detectShape(doc) {
     return { shape: "mixed", markers: ["schema_version = 2", ...v1Markers, ...legacyMarkers] };
   }
   if (hasV2) return { shape: "v2", markers: ["schema_version = 2"] };
+  // Schema v3 under the same rule (harmon-devkit#2268): a stray older marker
+  // makes it mixed. Whether its tables are valid v3 is resolveV3's question,
+  // not a shape marker's — a v2 key moved in v3 is refused there by name.
+  if (doc.schema_version === V3_POLICY_SCHEMA_VERSION) {
+    if (hasV1ExclusiveMarker || legacyMarkers.length > 0) {
+      return { shape: "mixed", markers: ["schema_version = 3", ...v1Markers, ...legacyMarkers] };
+    }
+    return { shape: "v3", markers: ["schema_version = 3"] };
+  }
   if (hasV1 && hasLegacy) return { shape: "mixed", markers: [...v1Markers, ...legacyMarkers] };
   if (hasV1) return { shape: "v1", markers: v1Markers };
   if (hasLegacy) return { shape: "legacy", markers: legacyMarkers };
@@ -443,10 +465,46 @@ const AHEAD_MIGRATION_DIRECTION =
   "(and the vendored skills, whose contracts must declare the policy's version) " +
   "rather than migrating the policy backwards";
 
-export function shapeRefusalMessage(detection, { forOperating = true, declaredVersion = null } = {}) {
+// The exact older-shape (legacy or v1) keys a file carries, by the same
+// markers detectShape counts — rigor_order excepted, since v2 and v3 require
+// it. A mixed file's repair is removing these, so its refusal names them.
+export function strayShapeKeys(doc) {
+  const keys = [];
+  const rigorTable = isPlainTable(doc?.rigor) ? doc.rigor : {};
+  for (const [level, table] of Object.entries(rigorTable)) {
+    if (!isPlainTable(table)) continue;
+    for (const field of ["challenge", "review", "shepherd", "min_rounds"]) {
+      if (field in table) keys.push(`[rigor.${level}].${field}`);
+    }
+  }
+  // detectShape's [review.*] criterion is any non-empty object, an array too.
+  if (isPlainTable(doc?.review)) keys.push(...Object.keys(doc.review).map((name) => `[review.${name}]`));
+  else if (doc?.review && typeof doc.review === "object" && Object.keys(doc.review).length > 0) keys.push("review");
+  if (typeof doc?.default_method === "string") keys.push("default_method");
+  if (doc?.method && typeof doc.method === "object") keys.push("[method]");
+  return keys;
+}
+
+export function shapeRefusalMessage(detection, { forOperating = true, declaredVersion = null, doc = null } = {}) {
   const markers = detection.markers.length > 0 ? detection.markers.join(", ") : "none";
   const scope = forOperating ? "the operating .devflow.toml" : "the merge-base .devflow.toml";
-  const ahead = Number.isInteger(declaredVersion) && declaredVersion > POLICY_SCHEMA_VERSION;
+  // A mixed file that declares a version this reader reads is one repair away
+  // from that version: name the stray keys rather than a migration or a
+  // tooling upgrade (harmon-devkit#2268).
+  const mixedReadable = detection.shape === "mixed" &&
+    (declaredVersion === POLICY_SCHEMA_VERSION || declaredVersion === V3_POLICY_SCHEMA_VERSION);
+  if (mixedReadable) {
+    const stray = doc ? strayShapeKeys(doc) : [];
+    // Never name what the declared version requires (schema_version, rigor_order).
+    const removable = detection.markers.filter((m) => !m.startsWith("schema_version") && m !== "rigor_order");
+    const named = (stray.length > 0 ? stray : removable).join(", ") || "none identified";
+    const found = `it declares schema_version ${declaredVersion} but also carries older-shape (legacy or v1) keys: ${named}`;
+    // A merge-base copy is history: it is named, never told to change.
+    if (!forOperating) return `${scope} mixes shapes: ${found} (detected shape: mixed; markers found: ${markers})`;
+    return `${scope} mixes shapes: ${found} — ` +
+      `remove those keys to keep schema_version ${declaredVersion}; they mean nothing in it (detected shape: mixed; markers found: ${markers})`;
+  }
+  const ahead = !mixedReadable && Number.isInteger(declaredVersion) && declaredVersion > POLICY_SCHEMA_VERSION;
   const direction = ahead
     ? AHEAD_MIGRATION_DIRECTION
     : forOperating
@@ -465,10 +523,20 @@ export function requireOperatingV2(doc) {
   const detection = detectShape(doc);
   if (detection.shape !== "v2") {
     throw new PolicyError(
-      shapeRefusalMessage(detection, { forOperating: true, declaredVersion: declaredSchemaVersion(doc) }),
+      shapeRefusalMessage(detection, { forOperating: true, declaredVersion: declaredSchemaVersion(doc), doc }),
     );
   }
   return detection;
+}
+
+// A schema v3 file is refused when it carries an older-shape key, before any
+// resolution reads it — the same rule requireOperatingV2 applies to v2, so a
+// mixed v3 candidate cannot pass under a merge base that governs.
+function refuseMixedV3(doc, { forOperating = true } = {}) {
+  const detection = detectShape(doc);
+  if (detection.shape === "mixed") {
+    throw new PolicyError(shapeRefusalMessage(detection, { forOperating, declaredVersion: declaredSchemaVersion(doc), doc }));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -546,7 +614,13 @@ function resolveRounds(doc, profile, levelName) {
   // stage" — review round 3, confirmed: forensic accepted min_rounds 0 or
   // 1 like any other level, letting its first empty round exit through the
   // shortcut the ladder's strongest level is specifically meant to forbid.
-  if (levelName === "forensic" && rounds.min_rounds < 2) {
+  // The floor is waived only when every reviewed stage is off: a cap of 0
+  // never opens a stage (AGENTS.md "Loop cap and exit"), and harmon-init
+  // renders challenge = review = integration = min_rounds = 0 here when Codex
+  // review is off, so an unconditional floor would refuse selecting forensic
+  // rigor in such a repository (harmon-devkit#734, #2055).
+  const reviewedStageOn = rounds.challenge > 0 || rounds.review > 0 || rounds.integration > 0;
+  if (levelName === "forensic" && reviewedStageOn && rounds.min_rounds < 2) {
     throw new PolicyError(`[rounds.${policyName}]: forensic rigor requires min_rounds >= 2 (got ${rounds.min_rounds})`);
   }
   // harmon-init#1326. `integration` bounds cycles that review something new. A
@@ -591,10 +665,19 @@ function resolveBreadth(doc, profile, levelName, requestedBreadth) {
   return breadth;
 }
 
-function resolveSpend(doc, profile) {
-  const policyName = profile.spend;
-  if (typeof policyName !== "string") {
+function resolveSpend(doc, profile, levelName) {
+  // Only an absent pointer means "no spend policy". A present one that is not
+  // a non-empty string (`spend = 123`, `spend = true`) is malformed and is
+  // refused, matching .devflow.schema.json, rather than silently resolving to
+  // no ceilings at all (harmon-devkit#733).
+  if (!Object.hasOwn(profile, "spend")) {
     return { policy: null, max_tokens: null, max_usd: null, status: "UNENFORCED" };
+  }
+  const policyName = profile.spend;
+  if (typeof policyName !== "string" || policyName.length === 0) {
+    throw new PolicyError(
+      `[rigor.${levelName}]: "spend" must be a string naming an existing [spend.*] table, got ${JSON.stringify(policyName)}`,
+    );
   }
   const table = doc.spend?.[policyName];
   if (!table || typeof table !== "object") {
@@ -762,6 +845,14 @@ function validatePredicateExpr(expr, errorPath) {
   const kinds = Object.keys(expr).filter((k) => k === "all" || k === "any");
   if (kinds.length !== 1) throw new PolicyError(`${errorPath} must have exactly one of "all"/"any"`);
   const kind = kinds[0];
+  // A composition node is closed exactly like a leaf (PREDICATE_ALLOWED_KEYS):
+  // a sibling key such as `require_finder` beside `all` would otherwise be
+  // silently ignored and read as a condition it never enforces
+  // (harmon-devkit#734 gap 5).
+  const siblingKeys = Object.keys(expr).filter((k) => k !== kind);
+  if (siblingKeys.length > 0) {
+    throw new PolicyError(`${errorPath}: a composition node accepts only "${kind}", not ${siblingKeys.join(", ")}`);
+  }
   const list = expr[kind];
   if (!Array.isArray(list) || list.length === 0) throw new PolicyError(`${errorPath}.${kind} must be a non-empty array`);
   // A predicate name appearing twice in one composition list is rejected
@@ -915,8 +1006,14 @@ function resolveConvergence(doc, levelName) {
   const baseDiverging = validatePredicateExpr(base.diverging, "[convergence].diverging");
 
   const overrideTable = doc.rigor?.[levelName]?.convergence;
-  if (!overrideTable) {
+  if (overrideTable === undefined) {
     return { converged: baseConverged, diverging: baseDiverging, overridden: false };
+  }
+  // Present but not a table (e.g. `convergence = "stricter"`) exposes no
+  // converged/diverging and would otherwise report `overridden: true` while
+  // overriding nothing (harmon-devkit#734 gap 4).
+  if (overrideTable === null || typeof overrideTable !== "object" || Array.isArray(overrideTable)) {
+    throw new PolicyError(`[rigor.${levelName}].convergence must be a table, got ${JSON.stringify(overrideTable)}`);
   }
   const overConverged = overrideTable.converged
     ? validatePredicateExpr(overrideTable.converged, `[rigor.${levelName}.convergence].converged`)
@@ -931,8 +1028,16 @@ function resolveConvergence(doc, levelName) {
   return { converged: overConverged, diverging: overDiverging, overridden: true };
 }
 
-function resolveRoles(doc, profile, levelName, tierOrder) {
+// validateResolvedPolicy replays a retained projection whose role tables carry
+// the effective tier (after operator, pin, label or derived inputs) beside the
+// authored `profile_tier`. The cross-role floor governs authored configuration
+// only, so on replay it reads `profile_tier`. A module-private key keeps an
+// authored [role.*].profile_tier from ever lifting the floor at load.
+const REPLAY_AUTHORED_TIERS = Symbol("replay-authored-tiers");
+
+function resolveRoles(doc, profile, levelName, tierOrder, { replay = false } = {}) {
   const result = {};
+  const floorTier = {};
   for (const role of ROLES) {
     const profileKey = `${role}_tier`;
     const roleTable = doc.role?.[role] || {};
@@ -954,12 +1059,29 @@ function resolveRoles(doc, profile, levelName, tierOrder) {
     if (Array.isArray(tierOrder) && !tierOrder.includes(tier)) {
       throw new PolicyError(`role "${role}" tier "${tier}" is not in tier_order (${tierOrder.join(", ")})`);
     }
+    floorTier[role] = replay && fromProfile === undefined ? authoredTierOf(roleTable) : tier;
     result[role] = {
       tier,
       source: fromProfile !== undefined ? "rigor-profile" : "role-baseline",
-      families: Array.isArray(roleTable.families) ? roleTable.families : [],
-      harnesses: Array.isArray(roleTable.harnesses) ? roleTable.harnesses : [],
+      // A present scalar (`harnesses = "codex-cli"`) is rejected, never
+      // widened to [] — no restriction at all (harmon-devkit#734 gap 3).
+      families: resolveStageArray(roleTable.families, `[role.${role}].families`, []),
+      harnesses: resolveStageArray(roleTable.harnesses, `[role.${role}].harnesses`, []),
     };
+  }
+  // specs/dev-flow-v2.md: "Orchestrator, challenger, and reviewer are each at
+  // least as capable as implementer" (harmon-devkit#734 gap 2). This checks the
+  // configured tiers only; a runtime override that breaks the floor stays a
+  // `role-tier-floor` disclosure in applyTierInputs.
+  if (Array.isArray(tierOrder)) {
+    const implementerRank = tierOrder.indexOf(floorTier.implementer);
+    for (const role of FLOOR_ROLES) {
+      if (tierOrder.indexOf(floorTier[role]) < implementerRank) {
+        throw new PolicyError(
+          `[rigor.${levelName}]: role "${role}" tier "${floorTier[role]}" is below the implementer tier "${floorTier.implementer}"; ${FLOOR_ROLES.join(", ")} must each be at least as capable as the implementer`,
+        );
+      }
+    }
   }
   return result;
 }
@@ -1240,6 +1362,13 @@ function resolveStrategy(doc, requestedStrategy) {
  * passes `{ registryRequired: false }`, which the CLI does only when there is
  * no policy file and no registry was requested: the built-in fallback is then
  * the whole policy and there is nothing to cross-validate against.
+ * A registry of the wrong shape (registryShapeErrors) is reported the same
+ * way, as indeterminate entries naming what is malformed, and its
+ * registry-dependent checks are skipped rather than run against it.
+ * `{ registrySupplied }` says whether a registry was supplied at all; it
+ * defaults to "registryDoc is not null/undefined", and the CLI passes it
+ * explicitly so a supplied file whose JSON is `null` is refused as not an
+ * object instead of reported as absent.
  * `taskTargets` is a Set<string> of bare target names, or null.
  */
 // The tier a role's AUTHORED configuration resolves to, before any issue,
@@ -1299,11 +1428,48 @@ function hasExecutableTuple({
   });
 }
 
+const REGISTRY_COLLECTIONS = ["families", "harnesses", "finders"];
+
+// The registry shape every lookup below assumes: a JSON object whose
+// families/harnesses/finders, where present, are arrays of objects. A missing
+// collection stays an empty one. Anything else is reported indeterminate
+// (harmon-devkit#730): the registry cannot be checked against, and a lookup
+// over it would throw a TypeError or silently match nothing.
+export function registryShapeErrors(registryDoc) {
+  const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  const unchecked = "finders/pools/families/harnesses could not be checked";
+  if (!isObject(registryDoc)) return [`indeterminate: the registry is not a JSON object — ${unchecked}`];
+  const errors = [];
+  for (const key of REGISTRY_COLLECTIONS) {
+    const collection = registryDoc[key];
+    if (collection === undefined) continue;
+    if (!Array.isArray(collection)) {
+      errors.push(`indeterminate: registry ${key} is not an array — ${unchecked}`);
+      continue;
+    }
+    const index = collection.findIndex((entry) => !isObject(entry));
+    if (index !== -1) errors.push(`indeterminate: registry ${key}[${index}] is not an object — ${unchecked}`);
+  }
+  // A family's models list stays optional (no tier evidence when absent or
+  // not an array), but the entries of one that IS an array are read as
+  // objects (`m.tier`), so each must be one.
+  if (Array.isArray(registryDoc.families)) {
+    registryDoc.families.forEach((family, familyIndex) => {
+      if (!isObject(family) || !Array.isArray(family.models)) return;
+      const modelIndex = family.models.findIndex((model) => !isObject(model));
+      if (modelIndex !== -1) {
+        errors.push(`indeterminate: registry families[${familyIndex}].models[${modelIndex}] is not an object — ${unchecked}`);
+      }
+    });
+  }
+  return errors;
+}
+
 export function crossValidate(
   resolved,
   registryDoc,
   taskTargets,
-  { registryRequired = true } = {},
+  { registryRequired = true, registrySupplied = registryDoc !== null && registryDoc !== undefined } = {},
 ) {
   const errors = [];
 
@@ -1420,7 +1586,40 @@ export function crossValidate(
     }
   }
 
-  if (registryDoc) {
+  // Supplied-ness is tracked apart from the parsed value: a --registry file
+  // holding null, false, 0 or "" was supplied, and is refused as not an
+  // object rather than reported as absent (harmon-devkit#730).
+  const registryShape = registrySupplied ? registryShapeErrors(registryDoc) : [];
+  errors.push(...registryShape);
+  if (registrySupplied) {
+    // These two read only the resolved policy, so a malformed registry
+    // does not skip them: they ran whenever a registry was supplied before
+    // the shape check existed, and still do (harmon-devkit#730).
+    //
+    // Same historical-decode exemption as the stage-finders check above,
+    // for the same reason: builtinRolesDefault() always reports empty
+    // families on that path by construction (addendum 6's registry-
+    // sourced roles is deferred) — a documented, deferred limitation,
+    // not a genuine [role.*] misconfiguration on the operating path.
+    for (const [role, r] of Object.entries(resolved.roles)) {
+      if (r.families.length === 0 && resolved.decodedFrom === undefined) {
+        errors.push(`[role.${role}] has no resolvable family: "families" is empty`);
+      }
+    }
+    // Present-but-empty is not the documented "unrestricted" default
+    // (that's absent/null) — it is a narrower-than-anything allowlist
+    // admitting NO harness at all, so dispatch for this stage can never
+    // succeed. Shepherd-stage cloud finding (round 3), confirmed: `[]`
+    // is truthy in JS, so `if (s.pool)` entered the pool branch, but the
+    // loop over zero entries raised nothing — the stage's dispatch
+    // deadlock was never reported as a policy validation error.
+    for (const [stage, s] of Object.entries(resolved.stages)) {
+      if (s.pool && s.pool.length === 0) {
+        errors.push(`[stage.${stage}].pool is present but empty — no harness could ever implement this stage; omit it for "every eligible harness" or list at least one`);
+      }
+    }
+  }
+  if (registrySupplied && registryShape.length === 0) {
     const familySlugs = new Set((registryDoc.families || []).map((f) => f.slug));
     const familyBySlug = new Map((registryDoc.families || []).map((f) => [f.slug, f]));
     const harnessSlugs = new Set((registryDoc.harnesses || []).map((h) => h.slug));
@@ -1428,14 +1627,6 @@ export function crossValidate(
     const finderBySlug = new Map((registryDoc.finders || []).map((f) => [f.slug, f]));
 
     for (const [role, r] of Object.entries(resolved.roles)) {
-      // Same historical-decode exemption as the stage-finders check above,
-      // for the same reason: builtinRolesDefault() always reports empty
-      // families on that path by construction (addendum 6's registry-
-      // sourced roles is deferred) — a documented, deferred limitation,
-      // not a genuine [role.*] misconfiguration on the operating path.
-      if (r.families.length === 0 && resolved.decodedFrom === undefined) {
-        errors.push(`[role.${role}] has no resolvable family: "families" is empty`);
-      }
       for (const fam of r.families) {
         if (!familySlugs.has(fam)) errors.push(`[role.${role}].families references unknown family "${fam}"`);
       }
@@ -1538,20 +1729,22 @@ export function crossValidate(
         }
       }
       if (s.pool) {
-        // Present-but-empty is not the documented "unrestricted" default
-        // (that's absent/null) — it is a narrower-than-anything allowlist
-        // admitting NO harness at all, so dispatch for this stage can never
-        // succeed. Shepherd-stage cloud finding (round 3), confirmed: `[]`
-        // is truthy in JS, so `if (s.pool)` already entered this branch,
-        // but the loop below trivially passes over zero entries and raises
-        // nothing — the stage's dispatch deadlock was never reported as a
-        // policy validation error.
-        if (s.pool.length === 0) {
-          errors.push(`[stage.${stage}].pool is present but empty — no harness could ever implement this stage; omit it for "every eligible harness" or list at least one`);
-        }
+        // An empty pool is reported above, independent of the registry.
         for (const slug of s.pool) {
           if (!harnessSlugs.has(slug)) {
             errors.push(`[stage.${stage}].pool references unknown harness "${slug}"`);
+            continue;
+          }
+          // Role fitness, as for [role.*].harnesses above. Only an ABSENT
+          // roles field (a registry predating it) stays unrestricted; a
+          // present non-array is malformed (harmon-devkit#734 gap 6).
+          const harness = harnessBySlug.get(slug);
+          const role = STAGE_ROLES[stage];
+          if (harness.roles === undefined) continue;
+          if (!Array.isArray(harness.roles)) {
+            errors.push(`[stage.${stage}].pool includes "${slug}", whose registry roles field is not an array`);
+          } else if (!harness.roles.includes(role)) {
+            errors.push(`[stage.${stage}].pool includes "${slug}", whose registry entry permits only role(s) ${harness.roles.join(", ")}, not ${role}`);
           }
         }
       }
@@ -1588,7 +1781,7 @@ export function crossValidate(
         );
       }
     }
-  } else if (registryRequired) {
+  } else if (!registrySupplied && registryRequired) {
     errors.push("indeterminate: no registry was supplied — finders/pools/families/harnesses could not be checked");
   }
 
@@ -1608,6 +1801,7 @@ const RESOLUTION_AXES = ["rigor", "breadth", "strategy"];
 // merge-base resolution must carry the same provenance as the governing
 // resolution.
 function resolveV2WithSources(doc, opts = {}) {
+  refuseV3Options(opts);
   const selections = {};
   for (const axis of RESOLUTION_AXES) {
     const value = opts[axis];
@@ -1628,6 +1822,258 @@ function resolveV2WithSources(doc, opts = {}) {
 
 export function resolveV2(doc, opts = {}) {
   return resolveV2WithSources(doc, opts);
+}
+
+// ---------------------------------------------------------------------------
+// v3 resolution: the orchestration and run scopes (harmon-devkit#2261)
+// ---------------------------------------------------------------------------
+//
+// A schema v3 file resolves into two blocks (specs/dev-flow-v3.md § "Scopes"):
+// `orchestration` ([orchestration] and the selected [profile.*]) and `run`
+// (the rigor level, the [rounds.*], [breadth.*] and [gates.*] tables it
+// selects, and its checker tier keys). Every value is { value, source }, the
+// source being one of V3_SOURCES: operator, profile, label, derived (selected
+// by the rigor level) or default (the repository's own [orchestration] or
+// default_* value). An operator value records what it replaced under
+// `overrides`, so an operator instruction is always visible as one.
+//
+// Deliberately partial. Breadth, gates and the checker tier keys are reported
+// exactly as the file has them: Risk-derived rigor (#2262), tier offsets
+// (#2263), breadth (#2264) and gates (#2265) give them meaning. So a v3
+// resolution always carries an `indeterminate` entry, and the CLI exits 3 for
+// it, never 0.
+//
+// A stage accepts a v3 policy (harmon-devkit#2268): `detect` reports it as
+// shape `v3`, every vendored policy-contract.json lists version 3 beside 2,
+// and a stage entry point resolves through resolveStagePolicy, which stops a
+// v3 resolution as indeterminate — naming the entries above — rather than
+// refusing it as an older shape or handing a stage values it cannot read yet.
+export const V3_POLICY_SCHEMA_VERSION = 3;
+export const V3_SOURCES = Object.freeze(["operator", "profile", "label", "derived", "default"]);
+// The top-level keys .devflow.schema.json's policy_v3 allows.
+const V3_TOP_LEVEL_KEYS = new Set([
+  "schema_version", "default_rigor", "default_strategy", "rigor_order", "tier_order", "orchestration", "batch",
+  "profile", "rigor", "rounds", "breadth", "tiers", "review_guidelines", "spend", "tier", "gates", "convergence",
+  "role", "stage", "strategy", "findings",
+]);
+const V3_ORCHESTRATION_KEYS = ["tier", "lanes", "max_lanes", "max_in_flight", "max_filling_batches"];
+const V3_ORCHESTRATION_REQUIRED = ["tier", "lanes", "max_lanes", "max_in_flight"];
+const V3_PROFILE_RUN_KEYS = ["rigor", "breadth", "strategy", "gates"];
+const V3_ROUND_KEYS = ["challenge", "review", "integration", "fix_pushes", "min_rounds", "wall_clock_min"];
+const V3_RIGOR_KEYS = new Set([
+  "rounds", "breadth", "gates", "spend", "challenger_tier", "reviewer_tier", "integrator_tier", "effort",
+  "implementer_tier_bump", "tier_escalation", "description", "convergence",
+]);
+const V3_RIGOR_REPORTED_KEYS = ["challenger_tier", "reviewer_tier", "integrator_tier", "effort", "implementer_tier_bump"];
+const V3_GATE_SETTING_TABLES = new Set(["cost", "reuse"]);
+// Keys whose meaning moved in v3 (the spec's "What moves from schema v2"
+// table): refused with the new name rather than silently ignored.
+const V3_MOVED_KEYS = {
+  "top:run": "[run.*] is not a schema v3 table: v3 names its profiles [profile.*]",
+  "rigor:orchestrator_tier": "orchestrator_tier moved to [orchestration].tier in schema v3",
+  "rigor:implementer_tier": "implementer_tier is not a schema v3 rigor key: the issue's Tier chooses the implementer, and implementer_tier_bump is the opt-in",
+  "rounds:remediation": "remediation is renamed fix_pushes in schema v3",
+};
+const V3_TIER_INPUT_OPTIONS = { tierOverrides: "--tier-overrides", tierLabels: "--tier-labels", issueTier: "--risk/--complexity/--stored-tier", pinnedTier: "--pinned-tier" };
+const V3_INDETERMINATE =
+  "indeterminate: schema v3 is resolved for its orchestration and run scopes only — registry cross-validation, " +
+  "tier offsets, breadth and gate semantics are not resolved yet (harmon-devkit#2263, #2264, #2265)";
+
+export function isV3Policy(doc) {
+  return doc !== null && typeof doc === "object" && doc.schema_version === V3_POLICY_SCHEMA_VERSION;
+}
+
+// The v3-only options mean nothing to a v2 (or built-in) policy; refuse them
+// rather than resolve as if they had not been given.
+function refuseV3Options(opts) {
+  const given = [["profile", "--profile"], ["lanes", "--lanes"], ["maxInFlight", "--max-in-flight"]]
+    .filter(([key]) => opts[key] !== undefined).map(([, flag]) => flag);
+  if (given.length > 0) {
+    throw new PolicyError(`${given.join(", ")} select schema v3 orchestration settings, but the governing policy is not schema_version 3`);
+  }
+}
+
+function isPlainTable(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function checkV3Keys(table, allowed, kind, errorPath) {
+  for (const key of Object.keys(table)) {
+    if (allowed.has(key)) continue;
+    const moved = V3_MOVED_KEYS[`${kind}:${key}`];
+    throw new PolicyError(moved ? `${errorPath}: ${moved}` : `${errorPath} has unknown key "${key}"`);
+  }
+}
+
+function checkOrchestrationValue(key, value, errorPath, tierOrder) {
+  const positive = Number.isSafeInteger(value) && value >= 1;
+  const ok = key === "tier" ? typeof value === "string" && tierOrder.includes(value)
+    : key === "lanes" ? value === "auto" || positive
+      : positive;
+  if (!ok) {
+    const want = key === "tier" ? `a tier in tier_order (${tierOrder.join(", ")})`
+      : key === "lanes" ? '"auto" or an integer >= 1' : "an integer >= 1";
+    throw new PolicyError(`${errorPath}.${key} must be ${want}, got ${JSON.stringify(value)}`);
+  }
+}
+
+function v3Entry(value, source, replaced = null) {
+  const entry = { value: structuredClone(value), source };
+  if (replaced !== null && !isDeepStrictEqual(replaced.value, value)) {
+    entry.overrides = { value: structuredClone(replaced.value), source: replaced.source };
+  }
+  return entry;
+}
+
+function v3TableEntries(table, source) {
+  return Object.fromEntries(Object.entries(table).map(([key, value]) => [key, v3Entry(value, source)]));
+}
+
+/**
+ * Resolve a schema v3 policy into its orchestration and run scopes.
+ * opts: profile (a [profile.*] name), lanes ("auto" or an integer),
+ * maxInFlight (an integer), rigor/strategy/breadth with rigorSource/
+ * strategySource ("operator" | "label"), as for v2. `run` (a v2 [run.*]
+ * profile) is refused. Tier inputs are not applied and are reported as such.
+ */
+export function resolveV3(doc, opts = {}) {
+  if (!isV3Policy(doc)) throw new PolicyError(`the policy is not schema_version ${V3_POLICY_SCHEMA_VERSION}`);
+  checkV3Keys(doc, V3_TOP_LEVEL_KEYS, "top", "schema v3 policy");
+  if (opts.run !== undefined) {
+    throw new PolicyError("--run selects a v2 [run.*] profile; a schema v3 policy names its profiles [profile.*] — select one with --profile");
+  }
+  const tierOrder = doc.tier_order;
+  if (!Array.isArray(tierOrder) || tierOrder.length !== BUILTIN_TIER_ORDER.length || tierOrder.some((v, i) => v !== BUILTIN_TIER_ORDER[i])) {
+    throw new PolicyError(`policy's tier_order must be exactly [${BUILTIN_TIER_ORDER.join(", ")}] (weakest to strongest)`);
+  }
+
+  // ── orchestration scope ─────────────────────────────────────────────────
+  const orch = doc.orchestration;
+  if (!isPlainTable(orch)) throw new PolicyError("schema v3 policy has no [orchestration] table");
+  checkV3Keys(orch, new Set(V3_ORCHESTRATION_KEYS), "orchestration", "[orchestration]");
+  for (const key of V3_ORCHESTRATION_REQUIRED) {
+    if (!Object.hasOwn(orch, key)) throw new PolicyError(`[orchestration] is missing "${key}"`);
+  }
+  let profile = null;
+  if (opts.profile !== undefined) {
+    if (typeof opts.profile !== "string" || !isPlainTable(doc.profile) || !Object.hasOwn(doc.profile, opts.profile)) {
+      throw new PolicyError(`profile ${JSON.stringify(opts.profile)} has no [profile.${opts.profile}] table`);
+    }
+    profile = doc.profile[opts.profile];
+    if (!isPlainTable(profile)) throw new PolicyError(`[profile.${opts.profile}] must be a table`);
+    checkV3Keys(profile, new Set([...V3_PROFILE_RUN_KEYS, ...V3_ORCHESTRATION_KEYS]), "profile", `[profile.${opts.profile}]`);
+    for (const key of V3_PROFILE_RUN_KEYS) {
+      if (Object.hasOwn(profile, key) && (typeof profile[key] !== "string" || profile[key].length === 0)) {
+        throw new PolicyError(`[profile.${opts.profile}].${key} must be a non-empty string`);
+      }
+    }
+  }
+  const orchestration = { profile: profile === null ? v3Entry(null, "default") : v3Entry(opts.profile, "operator") };
+  for (const key of V3_ORCHESTRATION_KEYS) {
+    let entry = Object.hasOwn(orch, key) ? v3Entry(orch[key], "default") : v3Entry(1, "default");
+    checkOrchestrationValue(key, entry.value, "[orchestration]", tierOrder);
+    if (profile !== null && Object.hasOwn(profile, key)) {
+      checkOrchestrationValue(key, profile[key], `[profile.${opts.profile}]`, tierOrder);
+      entry = v3Entry(profile[key], "profile");
+    }
+    orchestration[key] = entry;
+  }
+  for (const [key, value] of [["lanes", opts.lanes], ["max_in_flight", opts.maxInFlight]]) {
+    if (value === undefined) continue;
+    checkOrchestrationValue(key, value, "operator", tierOrder);
+    orchestration[key] = v3Entry(value, "operator", orchestration[key]);
+  }
+  // An operator lane count is this orchestration's ceiling too: eight lanes
+  // under max_lanes = 5 means eight (the spec's "an operator sets the lane
+  // count" scenario), so the ceiling rises with it, reported as an override.
+  if (Number.isSafeInteger(opts.lanes) && opts.lanes > orchestration.max_lanes.value) {
+    orchestration.max_lanes = v3Entry(opts.lanes, "operator", orchestration.max_lanes);
+  }
+
+  // ── run scope ───────────────────────────────────────────────────────────
+  const warnings = [];
+  const select = (axis, fallback) => {
+    const value = opts[axis];
+    const source = opts[`${axis}Source`];
+    if (source !== undefined && !["operator", "label"].includes(source)) {
+      throw new PolicyError(`${axis}Source must be "operator" or "label", got ${JSON.stringify(source)}`);
+    }
+    if (value === undefined && source !== undefined) throw new PolicyError(`${axis}Source was given without a ${axis} selection`);
+    // An explicitly empty selection is refused, never read as "no selection".
+    if (value !== undefined && (typeof value !== "string" || value.length === 0)) {
+      throw new PolicyError(`${axis} selection must be a non-empty name, got ${JSON.stringify(value)}`);
+    }
+    const fromProfile = profile !== null && Object.hasOwn(profile, axis) ? { value: profile[axis], source: "profile" } : null;
+    const lower = fromProfile ?? fallback;
+    if (value === undefined) return v3Entry(lower.value, lower.source);
+    if ((source ?? "operator") === "operator") return v3Entry(value, "operator", lower);
+    if (fromProfile !== null) {
+      if (fromProfile.value !== value) {
+        warnings.push({ code: "profile-override", message: `profile ${JSON.stringify(opts.profile)} overrides ${axis} ${JSON.stringify(value)} from label with ${JSON.stringify(fromProfile.value)}` });
+      }
+      return v3Entry(fromProfile.value, "profile");
+    }
+    return v3Entry(value, "label", fallback);
+  };
+  const rigor = select("rigor", { value: doc.default_rigor, source: "default" });
+  const { level, profile: rigorTable } = resolveRigorLevel(doc, rigor.value);
+  checkV3Keys(rigorTable, V3_RIGOR_KEYS, "rigor", `[rigor.${level}]`);
+  const strategy = select("strategy", { value: doc.default_strategy, source: "default" });
+  resolveStrategy(doc, strategy.value);
+
+  const roundsName = rigorTable.rounds;
+  if (typeof roundsName !== "string") throw new PolicyError(`[rigor.${level}] has no "rounds" pointer`);
+  const roundsTable = doc.rounds?.[roundsName];
+  if (!isPlainTable(roundsTable)) throw new PolicyError(`[rounds.${roundsName}] is missing (pointed to by [rigor.${level}])`);
+  checkV3Keys(roundsTable, new Set(V3_ROUND_KEYS), "rounds", `[rounds.${roundsName}]`);
+  for (const key of V3_ROUND_KEYS) {
+    if (!Object.hasOwn(roundsTable, key)) throw new PolicyError(`[rounds.${roundsName}] is missing numeric "${key}"`);
+    requireNonNegativeInt(roundsTable[key], key, `[rounds.${roundsName}]`);
+  }
+  // The same forensic floor v2 enforces (resolveRounds).
+  const reviewedStageOn = roundsTable.challenge > 0 || roundsTable.review > 0 || roundsTable.integration > 0;
+  if (level === "forensic" && reviewedStageOn && roundsTable.min_rounds < 2) {
+    throw new PolicyError(`[rounds.${roundsName}]: forensic rigor requires min_rounds >= 2 (got ${roundsTable.min_rounds})`);
+  }
+
+  const pointer = (key, entry) => {
+    if (typeof entry.value !== "string" || entry.value.length === 0) {
+      throw new PolicyError(`[rigor.${level}] has no "${key}" pointer`);
+    }
+    const table = doc[key]?.[entry.value];
+    if (!isPlainTable(table) || (key === "gates" && V3_GATE_SETTING_TABLES.has(entry.value))) {
+      throw new PolicyError(`[${key}.${entry.value}] is missing (selected by ${entry.source === "derived" ? `[rigor.${level}]` : entry.source})`);
+    }
+    return table;
+  };
+  const breadthPick = select("breadth", { value: rigorTable.breadth, source: "derived" });
+  const breadthTable = pointer("breadth", breadthPick);
+  const gatesPick = profile !== null && Object.hasOwn(profile, "gates")
+    ? v3Entry(profile.gates, "profile")
+    : v3Entry(rigorTable.gates, "derived");
+  const gatesTable = pointer("gates", gatesPick);
+
+  const indeterminate = [V3_INDETERMINATE];
+  const tierInputs = Object.entries(V3_TIER_INPUT_OPTIONS).filter(([key]) => opts[key] !== undefined).map(([, flag]) => flag);
+  if (tierInputs.length > 0) {
+    indeterminate.push(`indeterminate: tier inputs (${tierInputs.join(", ")}) are not applied to a schema v3 policy until harmon-devkit#2262 and #2263`);
+  }
+  const rigorDerived = (key) => [key, v3Entry(rigorTable[key], "derived")];
+  return {
+    policy_schema_version: V3_POLICY_SCHEMA_VERSION,
+    source: "operating",
+    orchestration,
+    run: {
+      rigor,
+      strategy,
+      rounds: { table: v3Entry(roundsName, "derived"), ...v3TableEntries(Object.fromEntries(V3_ROUND_KEYS.map((key) => [key, roundsTable[key]])), "derived") },
+      breadth: { table: breadthPick, ...v3TableEntries(breadthTable, breadthPick.source) },
+      gates: { table: gatesPick, ...v3TableEntries(gatesTable, gatesPick.source) },
+      roles: Object.fromEntries(V3_RIGOR_REPORTED_KEYS.filter((key) => Object.hasOwn(rigorTable, key)).map(rigorDerived)),
+    },
+    warnings,
+    indeterminate,
+  };
 }
 
 function resolveV2Core(doc, opts = {}) {
@@ -1685,7 +2131,7 @@ function resolveV2Core(doc, opts = {}) {
   const { level, profile, order } = resolveRigorLevel(doc, requestedRigor);
   const rounds = resolveRounds(doc, profile, level);
   const breadth = resolveBreadth(doc, profile, level, requestedBreadth);
-  const spend = resolveSpend(doc, profile);
+  const spend = resolveSpend(doc, profile, level);
   const gates = resolveGates(doc, { overrides: selectedRun?.gates ?? null });
   const convergence = resolveConvergence(doc, level);
   const tierOrder = doc.tier_order;
@@ -1702,7 +2148,8 @@ function resolveV2Core(doc, opts = {}) {
   if (tierOrder.length !== BUILTIN_TIER_ORDER.length || tierOrder.some((v, i) => v !== BUILTIN_TIER_ORDER[i])) {
     throw new PolicyError(`policy's tier_order must be exactly [${BUILTIN_TIER_ORDER.join(", ")}] (weakest to strongest), got [${tierOrder.join(", ")}]`);
   }
-  const roles = resolveRoles(doc, profile, level, tierOrder);
+  const replay = opts[REPLAY_AUTHORED_TIERS] === true;
+  const roles = resolveRoles(doc, profile, level, tierOrder, { replay });
   const stages = resolveStages(doc);
   const strategy = resolveStrategy(doc, requestedStrategy);
 
@@ -1716,9 +2163,11 @@ function resolveV2Core(doc, opts = {}) {
   // mechanical ripple to every fixture relying on the absent-defaults-
   // false convention); rejecting only a present non-boolean carries no
   // such ripple, since an omitted field is untouched by this check.
-  if (Object.hasOwn(profile, "tier_escalation") && typeof profile.tier_escalation !== "boolean") {
-    throw new PolicyError(`[rigor.${level}].tier_escalation must be a boolean, got ${JSON.stringify(profile.tier_escalation)}`);
-  }
+  checkTierEscalation(profile, level);
+  // A --breadth or run-profile override replaced the selected profile's
+  // authored breadth pointer above; validate that pointer too, so the
+  // override cannot mask a broken one (harmon-devkit#734).
+  if (requestedBreadth !== undefined) resolveBreadth(doc, profile, level);
   const tierMatrix = resolveTierMatrix(doc, tierOrder);
   return {
     source: "operating",
@@ -1742,6 +2191,12 @@ function resolveV2Core(doc, opts = {}) {
       },
     } : {}),
   };
+}
+
+function checkTierEscalation(profile, level) {
+  if (Object.hasOwn(profile, "tier_escalation") && typeof profile.tier_escalation !== "boolean") {
+    throw new PolicyError(`[rigor.${level}].tier_escalation must be a boolean, got ${JSON.stringify(profile.tier_escalation)}`);
+  }
 }
 
 // A TOML table with exactly `keys` — no more, no fewer. [tier.matrix] is a
@@ -2244,7 +2699,8 @@ function applyTierInputs(resolved, opts = {}) {
  * escalated on failure where tier_escalation allows or stopped with a report.
  */
 export function tierAchievabilityWarnings(resolved, registryDoc) {
-  if (!registryDoc) return [];
+  // A malformed registry is already indeterminate in crossValidate.
+  if (!registryDoc || registryShapeErrors(registryDoc).length > 0) return [];
   const familyBySlug = new Map((registryDoc.families || []).map((f) => [f.slug, f]));
   const harnessBySlug = new Map((registryDoc.harnesses || []).map((h) => [h.slug, h]));
   const warnings = [];
@@ -2322,7 +2778,11 @@ export function tierAchievabilityWarnings(resolved, registryDoc) {
  *     the candidate independently, then govern with the built-in fallback.
  */
 export function resolvePolicy(doc, opts = {}) {
-  const resolved = applyTierInputs(resolveGoverningPolicy(doc, opts), opts);
+  const governing = resolveGoverningPolicy(doc, opts);
+  // A v3 resolution is its own two-scope shape (resolveV3); the v2 tier and
+  // finder steps below do not apply to it.
+  if (governing.policy_schema_version === V3_POLICY_SCHEMA_VERSION) return governing;
+  const resolved = applyTierInputs(governing, opts);
   if (resolved.stages.integration.finder !== undefined) resolved.finder_repository = structuredClone(resolved.stages.integration.finder);
   return applyFinderOverrides(resolved, opts.finderOverrides, opts.runId);
 }
@@ -2391,7 +2851,7 @@ export function validateResolvedPolicy(policy) {
       }
     }
   }
-  const checked = resolveV2WithSources(doc, checkedOptions);
+  const checked = resolveV2WithSources(doc, { ...checkedOptions, [REPLAY_AUTHORED_TIERS]: true });
   // Defaults in authored TOML must not silently repair an incomplete resolved
   // document: the retained execution fields must already be the full output.
   const fields = {
@@ -2446,32 +2906,34 @@ function resolveGoverningPolicy(doc, opts) {
     if (doc === null || doc === undefined) {
       throw new PolicyError("an absent merge-base policy requires a branch policy (a branch that adds it)");
     }
-    requireOperatingV2(doc);
     // Validate the candidate exactly as the present-base path below does
-    // (resolveV2WithSources(doc, opts)), under the requested selections. This reader
+    // (validateBranchPolicy(doc, opts)), under the requested selections. This reader
     // later resolves the branch under those selections again for
     // branch_cross_validation, so a candidate checked only under its own
     // defaults let a broken selected table escape as an uncaught exception
     // instead of the usual invalid-policy exit. (harmon-init's reader
     // validates the whole catalog instead; harmon-init#1484 tracks the
     // convergence.)
-    resolveV2WithSources(doc, opts);
+    // The built-in fallback governs, and it is v2-shaped.
+    validateBranchPolicy(doc, candidateOptions(doc, null, opts));
+    refuseV3Options(opts);
     return resolveAbsentPolicy(opts);
   }
   if (doc === null || doc === undefined) {
-    if (!opts.mergeBaseDoc) return resolveAbsentPolicy(opts);
+    if (!opts.mergeBaseDoc) {
+      refuseV3Options(opts);
+      return resolveAbsentPolicy(opts);
+    }
     // The branch deleted .devflow.toml while the merge base still has one:
     // the merge-base rule governs exactly as it does for an edited file.
     return resolveMergeBase(opts);
   }
 
-  requireOperatingV2(doc);
-
   if (!opts.mergeBaseDoc) {
-    return resolveV2WithSources(doc, opts);
+    return validateBranchPolicy(doc, opts);
   }
 
-  // requireOperatingV2 above only checks doc's SHAPE MARKER, never that it
+  // requireOperatingV2 (in validateBranchPolicy) only checks doc's SHAPE MARKER, never that it
   // actually resolves — the merge-base rule protects which VALUES govern
   // review, not whether the branch's own v2 content is well-formed. A
   // branch doc carrying nothing but `schema_version = 2` would otherwise
@@ -2483,18 +2945,143 @@ function resolveGoverningPolicy(doc, opts) {
   // 2, about round 1's own fix), confirmed: this validation must run for
   // EVERY merge-base branch, not only the v2 one — a legacy/v1 merge-base
   // (the more common migration shape, since that is what this whole
-  // decoder exists for) skipped it entirely.
-  resolveV2WithSources(doc, opts);
+  // decoder exists for) skipped it entirely. A v3 branch is held to the same
+  // rule under its own shape (harmon-devkit#2261): validated by resolveV3,
+  // governed by whatever the merge base is.
+  validateBranchPolicy(doc, candidateOptions(doc, opts.mergeBaseDoc, opts));
 
   return resolveMergeBase(opts);
 }
 
+// The branch (or operating) policy resolved under its own shape: a v3 file by
+// resolveV3 (only for a caller that opted in, see acceptsV3), anything else
+// exactly as before — refused unless it is v2.
+function validateBranchPolicy(doc, opts) {
+  if (acceptsV3(doc, opts)) {
+    refuseMixedV3(doc);
+    return resolveV3(doc, opts);
+  }
+  requireOperatingV2(doc);
+  return resolveV2WithSources(doc, opts);
+}
+
+// A v3 resolution is a different shape from the v2 projection every stage
+// entry point reads (dev-flow-exit.mjs, record-pass.sh, dispatch-preflight.mjs
+// …), so a library caller receives one only by asking with
+// `acceptSchemaV3: true`; the CLI and resolveStagePolicy ask. Any other caller
+// keeps the v2 reader's refusal of a v3 file, byte for byte.
+function acceptsV3(doc, opts) {
+  return isV3Policy(doc) && opts.acceptSchemaV3 === true;
+}
+
+// ---------------------------------------------------------------------------
+// Stage entry (harmon-devkit#2268)
+// ---------------------------------------------------------------------------
+
+// A schema v3 policy a stage has accepted but cannot operate under yet. A
+// PolicyError, so a caller that only knows refusal still fails closed; a
+// caller with an indeterminate outcome checks for this first.
+export class PolicyIndeterminate extends PolicyError {}
+
+// The one place a stage turns a resolution into the round caps it reads, in
+// the names the stage gates expect: v3's [rounds.*].fix_pushes is the gates'
+// `remediation` cap (readiness-gate.sh --remediation-cap), and
+// integration_exempt is derived equal to integration exactly as resolveRounds
+// derives it for v2. No stage reads `fix_pushes` or a v3 `run` block itself.
+export function stageRounds(resolution) {
+  if (resolution?.policy_schema_version === V3_POLICY_SCHEMA_VERSION) {
+    const rounds = resolution.run?.rounds ?? {};
+    const value = (key) => rounds[key]?.value;
+    return {
+      challenge: value("challenge"),
+      review: value("review"),
+      integration: value("integration"),
+      integration_exempt: value("integration"),
+      remediation: value("fix_pushes"),
+      min_rounds: value("min_rounds"),
+      wall_clock_min: value("wall_clock_min"),
+    };
+  }
+  const rounds = resolution?.rounds ?? {};
+  return Object.fromEntries(["challenge", "review", "integration", "integration_exempt", "remediation", "min_rounds", "wall_clock_min"]
+    .map((key) => [key, rounds[key]]));
+}
+
+// A resolution a stage may operate under, or PolicyIndeterminate. A v3
+// resolution is accepted here but never operated: its finders, breadth, gates
+// and tiers are not resolved yet (V3_INDETERMINATE), and a stage reading the
+// v2 fields of a v3 object would fail open — no `stages.integration.finders`
+// reads as "no Codex review required".
+export function requireStageResolution(resolution) {
+  if (resolution?.policy_schema_version !== V3_POLICY_SCHEMA_VERSION) return resolution;
+  const entries = Array.isArray(resolution.indeterminate) && resolution.indeterminate.length > 0
+    ? resolution.indeterminate
+    : ["indeterminate: no stage reads a schema v3 resolution yet"];
+  throw new PolicyIndeterminate(`schema v3 policy accepted, but the stage cannot operate under it yet — ${entries.join("; ")}`);
+}
+
+// The stage entry point: resolvePolicy that accepts v3 and stops it as
+// indeterminate. An older or mixed shape is refused with the reader's own
+// message, exactly as resolvePolicy refuses it.
+export function resolveStagePolicy(doc, opts = {}) {
+  return requireStageResolution(resolvePolicy(doc, { ...opts, acceptSchemaV3: true }));
+}
+
+// The names a label or operator selection may name in a policy, for a caller
+// that checks selections before it resolves (tier-inputs.mjs), so no skill
+// reads a .devflow.toml table itself. It lists the [rigor.*] levels (in v3
+// only names on its rigor ladder: [rigor.by_risk] is a Risk mapping, not a
+// level), the [strategy.*] names, and the profiles ([profile.*] in v3, [run.*]
+// otherwise). A legacy or v1 file is listed too: a merge-base copy of either
+// governs during first adoption. Names only: resolve validates the tables
+// they point at, and refuses a mixed or unknown file.
+export function policyCatalog(doc) {
+  const detection = detectShape(doc);
+  const isV3 = detection.shape === "v3";
+  const table = (value) => (isPlainTable(value) ? value : {});
+  const order = Array.isArray(doc.rigor_order) ? doc.rigor_order.filter((v) => typeof v === "string") : [];
+  const ladder = order.length > 0 ? order : CANONICAL_RIGOR_ORDER;
+  const levels = Object.entries(table(doc.rigor)).filter(([name]) => !isV3 || ladder.includes(name));
+  const profiles = (value) => Object.fromEntries(Object.entries(table(value)).filter(([, p]) => isPlainTable(p))
+    .map(([name, p]) => [name, { rigor: p.rigor, breadth: p.breadth, strategy: p.strategy }]));
+  return {
+    schema_version: isV3 ? V3_POLICY_SCHEMA_VERSION : detection.shape === "v2" ? POLICY_SCHEMA_VERSION : null,
+    rigors: levels.map(([name]) => name),
+    strategies: Object.keys(table(doc.strategy)),
+    runs: isV3 ? {} : profiles(doc.run),
+    profiles: isV3 ? profiles(doc.profile) : {},
+    rigor_breadths: Object.fromEntries(levels.filter(([, level]) => isPlainTable(level) && typeof level.breadth === "string").map(([name, level]) => [name, level.breadth])),
+    default_rigor: typeof doc.default_rigor === "string" ? doc.default_rigor : null,
+    default_strategy: typeof doc.default_strategy === "string" ? doc.default_strategy : null,
+    rigor_order: order.length > 0 ? order : null,
+  };
+}
+
+// The options a candidate that does not govern is validated with. Operator
+// selections name tables in the GOVERNING document: a candidate of the same
+// shape is validated under them, exactly as before, but a candidate of the
+// other shape is validated with none of them, because nothing guarantees it
+// has the tables they name. The governing base always receives them all.
+const SELECTION_OPTIONS = ["rigor", "rigorSource", "strategy", "strategySource", "breadth", "run", "profile", "lanes", "maxInFlight"];
+function candidateOptions(doc, governingDoc, opts) {
+  if (isV3Policy(doc) === isV3Policy(governingDoc)) return opts;
+  const unselected = { ...opts };
+  for (const key of SELECTION_OPTIONS) delete unselected[key];
+  return unselected;
+}
+
 function resolveMergeBase(opts) {
+  // Checked first: an opted-in caller resolves a v3 merge base under v3.
+  if (acceptsV3(opts.mergeBaseDoc, opts)) {
+    refuseMixedV3(opts.mergeBaseDoc, { forOperating: false });
+    return { ...resolveV3(opts.mergeBaseDoc, opts), source: "merge-base" };
+  }
   const mbDetection = detectShape(opts.mergeBaseDoc);
   if (mbDetection.shape === "v2") {
     return { ...resolveV2WithSources(opts.mergeBaseDoc, opts), source: "merge-base" };
   }
   if (mbDetection.shape === "legacy" || mbDetection.shape === "v1") {
+    refuseV3Options(opts);
     return decodeHistoricalPolicy(opts.mergeBaseDoc, mbDetection, opts);
   }
   throw new PolicyError(
@@ -2516,8 +3103,16 @@ function resolveMergeBase(opts) {
 // gate-slug checking is indeterminate rather than silently cwd-scoped.
 function readTaskTargets(explicitFile, taskfileDir) {
   if (explicitFile) {
-    const list = JSON.parse(readFileSync(explicitFile, "utf8"));
-    return new Set(list);
+    // A truncated or wrong-shaped file resolves indeterminate, exactly like a
+    // failed --taskfile-dir below, never an uncaught exception
+    // (harmon-devkit#734 gap 8).
+    try {
+      const list = JSON.parse(readFileSync(explicitFile, "utf8"));
+      if (!Array.isArray(list) || list.some((name) => typeof name !== "string")) return null;
+      return new Set(list);
+    } catch {
+      return null;
+    }
   }
   if (taskfileDir) {
     try {
@@ -2591,9 +3186,12 @@ const LEGACY_OPTIONS = new Set(["policy", "registry", "merge-base-policy", "merg
 const BOOLEAN_OPTIONS = new Set(["json", "merge-base-policy-absent", "pin-marker-trusted", "pin-value-trusted"]);
 const TIER_VALUE_OPTIONS = new Set(["rigor-source", "strategy-source", "tier-overrides", "tier-labels", "risk", "complexity", "stored-tier", "pinned-tier"]);
 const TIER_BOOLEAN_OPTIONS = new Set(["pin-marker-trusted", "pin-value-trusted"]);
+// Schema v3 orchestration selections (harmon-devkit#2261); strict and once-only
+// like the tier inputs, and refused against a policy that is not v3.
+const V3_OPTIONS = ["profile", "lanes", "max-in-flight"];
 const COMMAND_OPTIONS = {
   detect: new Set(["policy", "json"]),
-  resolve: new Set([...LEGACY_OPTIONS, "breadth", "run", "run-id", "finder-overrides", "json", "merge-base-policy-absent", ...TIER_VALUE_OPTIONS, ...TIER_BOOLEAN_OPTIONS]),
+  resolve: new Set([...LEGACY_OPTIONS, "breadth", "run", "run-id", "finder-overrides", "json", "merge-base-policy-absent", ...TIER_VALUE_OPTIONS, ...TIER_BOOLEAN_OPTIONS, ...V3_OPTIONS]),
 };
 
 function parseArgs(argv, allowed) {
@@ -2804,11 +3402,18 @@ export function applyFinderSelection(resolved, addRequests, selectRequests) {
 // three rules crossValidate uses for a configured finder: it must exist, it
 // must not be pr-cloud on a pre-PR stage, and its own registry entry must
 // permit the stage it was added to.
-export function validateSelectedFinders(resolved, registryDoc, disclosures) {
+export function validateSelectedFinders(
+  resolved,
+  registryDoc,
+  disclosures,
+  { registrySupplied = registryDoc !== null && registryDoc !== undefined } = {},
+) {
   const errors = [];
-  if (!registryDoc) {
+  if (!registrySupplied || registryShapeErrors(registryDoc).length > 0) {
     if (disclosures.some((d) => d.requested.length > 0)) {
-      errors.push("indeterminate: no registry was supplied — per-run finder additions could not be checked");
+      errors.push(
+        `indeterminate: ${registrySupplied ? "the registry is malformed" : "no registry was supplied"} — per-run finder additions could not be checked`,
+      );
     }
     return errors;
   }
@@ -2864,16 +3469,17 @@ function cliDetect(args) {
     return 2;
   }
   const detection = detectShape(doc);
-  const isV2 = detection.shape === "v2";
+  // A shape a stage accepts: v2, or v3 (harmon-devkit#2268).
+  const accepted = detection.shape === "v2" || detection.shape === "v3";
   // The refusal message rides the detection result rather than being
   // rebuilt by each caller: `detect` is the shape oracle every non-Node
   // consumer (orchestrate/assets/consumer-pin-audit.sh, a vendored skill's shell
   // recipe) reaches for, and a caller that has to compose its own migration
   // wording is a second place for the release name and the pin guidance to
   // drift from this file's own (harmon-devkit#604).
-  const migration = isV2
+  const migration = accepted
     ? null
-    : shapeRefusalMessage(detection, { forOperating: true, declaredVersion: declaredSchemaVersion(doc) });
+    : shapeRefusalMessage(detection, { forOperating: true, declaredVersion: declaredSchemaVersion(doc), doc });
   // `policy_schema_version` describes THIS POLICY, not the reader: null only
   // where the policy declares no version at all. Emitting the reader's own
   // supported version unconditionally would be a field whose name says one
@@ -2883,21 +3489,21 @@ function cliDetect(args) {
   // confirmed.
   //
   // A version this reader cannot OPERATE under is still a version it can
-  // REPORT. Challenge round 3, confirmed: `schema_version = 3` detects as
-  // `unknown` and reported null, so the pin audit read a policy that had
-  // migrated past v2 as having no version at all and called pre-v2 skills
-  // over it compatible — defeating the equality comparison outright. Refusal
-  // is unaffected: `detect` still exits non-zero and `requireOperatingV2`
-  // still admits only 2.
-  const policySchemaVersion = isV2 ? POLICY_SCHEMA_VERSION : declaredSchemaVersion(doc);
+  // REPORT. Challenge round 3, confirmed: a version past the reader's then
+  // supported one detected as `unknown` and reported null, so the pin audit
+  // read a policy that had migrated ahead as having no version at all and
+  // called pre-v2 skills over it compatible — defeating the equality
+  // comparison outright. Refusal is unaffected: `detect` still exits non-zero
+  // for any version it does not accept (now above 3).
+  const policySchemaVersion = detection.shape === "v2" ? POLICY_SCHEMA_VERSION : declaredSchemaVersion(doc);
   if (args.json) {
     console.log(JSON.stringify({ ...detection, policy_schema_version: policySchemaVersion, migration }));
   } else {
     console.log(`shape: ${detection.shape}`);
     console.log(`markers: ${detection.markers.join(", ") || "none"}`);
   }
-  if (!isV2) console.error(`devflow-policy: ${migration}`);
-  return isV2 ? 0 : 1;
+  if (!accepted) console.error(`devflow-policy: ${migration}`);
+  return accepted ? 0 : 1;
 }
 
 // readBranchPolicy PATH — the one rule for a --policy file: its parsed
@@ -2931,6 +3537,48 @@ export function readBranchPolicy(policyPath) {
     }
     throw new PolicyError(`could not read/parse --policy: ${err.message}`);
   }
+}
+
+// Report a v3 resolution (resolveV3). It always carries an indeterminate
+// entry, so it exits 3: resolved, never fully validated, until #2263-#2265.
+function cliReportV3(resolved, args, { usesMergeBase, doc }) {
+  // The registry files a v2 resolution would read are read here too, so a
+  // supplied file that cannot be read exits 2 exactly as it does for v2,
+  // although v3 registry cross-validation does not exist yet.
+  const registryPaths = usesMergeBase ? [args["merge-base-registry"], doc !== null ? args.registry : undefined] : [args.registry];
+  for (const registryPath of registryPaths.filter(Boolean)) {
+    try {
+      JSON.parse(readFileSync(registryPath, "utf8"));
+    } catch (err) {
+      console.error(`devflow-policy: could not read/parse --registry: ${err.message}`);
+      return 2;
+    }
+  }
+  const finderInputs = [
+    ...(args.addFinders.length > 0 ? ["--add-finder"] : []),
+    ...(args.selectFinders.length > 0 ? ["--select-finder"] : []),
+    ...["finder-overrides", "run-id"].filter((key) => args[key] !== undefined).map((key) => `--${key}`),
+  ];
+  if (finderInputs.length > 0) {
+    console.error(`devflow-policy: ${finderInputs.join(", ")} are not supported for a schema v3 policy yet`);
+    return 2;
+  }
+  const { indeterminate, ...reported } = resolved;
+  const output = { ...reported, cross_validation: { errors: [], indeterminate }, branch_cross_validation: null };
+  if (args.json) {
+    console.log(JSON.stringify(output, null, 2));
+  } else {
+    const show = (entry) => `${JSON.stringify(entry.value)} (${entry.source}` +
+      `${entry.overrides ? `; overrides ${JSON.stringify(entry.overrides.value)} from ${entry.overrides.source}` : ""})`;
+    const line = (label, block) => console.log(`${label}: ${Object.entries(block).map(([k, e]) => `${k}=${show(e)}`).join(" ")}`);
+    console.log(`schema_version: 3 (source: ${resolved.source})`);
+    line("orchestration", resolved.orchestration);
+    line("run", { rigor: resolved.run.rigor, strategy: resolved.run.strategy });
+    for (const block of ["rounds", "breadth", "gates", "roles"]) line(`run.${block}`, resolved.run[block]);
+    for (const w of resolved.warnings) console.log(`warning: [${w.code}] ${w.message}`);
+    for (const e of indeterminate) console.log(`cross-validation ${e}`);
+  }
+  return 3;
 }
 
 function cliResolve(args) {
@@ -2982,6 +3630,10 @@ function cliResolve(args) {
       strategySource: args["strategy-source"],
       breadth: args.breadth,
       run: args.run,
+      profile: args.profile,
+      lanes: args.lanes === undefined || args.lanes === "auto" ? args.lanes : Number(args.lanes),
+      maxInFlight: args["max-in-flight"] === undefined ? undefined : Number(args["max-in-flight"]),
+      acceptSchemaV3: true,
       mergeBaseDoc,
       mergeBasePolicyAbsent,
       ...tierInputsFromArgs(args),
@@ -2993,6 +3645,9 @@ function cliResolve(args) {
       return 1;
     }
     throw err;
+  }
+  if (resolved.policy_schema_version === V3_POLICY_SCHEMA_VERSION) {
+    return cliReportV3(resolved, args, { usesMergeBase: mergeBaseDoc !== null || mergeBasePolicyAbsent, doc });
   }
 
   // Runs even against a historical-decode result: its roles/stages are the
@@ -3024,6 +3679,7 @@ function cliResolve(args) {
   const usesMergeBase = mergeBaseDoc !== null || mergeBasePolicyAbsent;
   const registryPath = usesMergeBase ? args["merge-base-registry"] : args.registry;
   let registryDoc = null;
+  const registrySupplied = Boolean(registryPath);
   if (registryPath) {
     try {
       registryDoc = JSON.parse(readFileSync(registryPath, "utf8"));
@@ -3046,7 +3702,7 @@ function cliResolve(args) {
     usesMergeBase ||
     args.registry !== undefined ||
     args["merge-base-registry"] !== undefined;
-  const crossErrors = crossValidate(resolved, registryDoc, taskTargets, { registryRequired });
+  const crossErrors = crossValidate(resolved, registryDoc, taskTargets, { registryRequired, registrySupplied });
   const selectionResult = applyFinderSelection(resolved, args.addFinders ?? [], args.selectFinders ?? []);
   if (selectionResult.error) {
     console.error(`devflow-policy: ${selectionResult.error}`);
@@ -3062,7 +3718,7 @@ function cliResolve(args) {
   // Added finders are checked against the registry — existence, surface,
   // and stage affinity — because an added slug the registry does not know
   // is exactly as unrunnable as a configured one.
-  crossErrors.push(...validateSelectedFinders(resolved, registryDoc, selectionResult.disclosures ?? []));
+  crossErrors.push(...validateSelectedFinders(resolved, registryDoc, selectionResult.disclosures ?? [], { registrySupplied }));
 
   // A derived Tier the governing policy cannot compute is indeterminate, not
   // an error and never a guess (applyTierInputs): it folds into exit 3.
@@ -3098,17 +3754,26 @@ function cliResolve(args) {
       console.error(`devflow-policy: could not read/parse --registry: ${err.message}`);
       return 2;
     }
-    try {
-      const branchResolved = resolveV2WithSources(doc, resolutionOptions);
-      const branchErrors = crossValidate(branchResolved, branchRegistryDoc, taskTargets);
+    if (isV3Policy(doc)) {
+      // Advisory, like every branch entry: a v3 branch was validated by
+      // resolveV3 above, but v3 registry cross-validation does not exist yet.
       branchCrossValidation = {
-        errors: branchErrors.filter((e) => !e.startsWith("indeterminate:")),
-        indeterminate: branchErrors.filter((e) => e.startsWith("indeterminate:")),
+        errors: [],
+        indeterminate: ["indeterminate: the branch policy is schema v3, whose registry cross-validation is not implemented yet"],
       };
-    } catch (err) {
-      if (!(err instanceof PolicyError || err instanceof TomlError)) throw err;
-      console.error(`devflow-policy: ${err.message}`);
-      return 1;
+    } else {
+      try {
+        const branchResolved = resolveV2WithSources(doc, resolutionOptions);
+        const branchErrors = crossValidate(branchResolved, branchRegistryDoc, taskTargets, { registrySupplied: true });
+        branchCrossValidation = {
+          errors: branchErrors.filter((e) => !e.startsWith("indeterminate:")),
+          indeterminate: branchErrors.filter((e) => e.startsWith("indeterminate:")),
+        };
+      } catch (err) {
+        if (!(err instanceof PolicyError || err instanceof TomlError)) throw err;
+        console.error(`devflow-policy: ${err.message}`);
+        return 1;
+      }
     }
   }
 
@@ -3181,6 +3846,12 @@ function cliResolve(args) {
     if (branchCrossValidation && branchCrossValidation.errors.length > 0) {
       console.log("branch cross-validation errors (branch copy, not the merge-base values this run operates under):");
       for (const e of branchCrossValidation.errors) console.log(`  - ${e}`);
+    }
+    // Advisory like the errors above: a malformed branch registry is
+    // reported, never folded into this command's exit (harmon-devkit#730).
+    if (branchCrossValidation && branchCrossValidation.indeterminate.length > 0) {
+      console.log("branch cross-validation indeterminate (branch copy, not the merge-base values this run operates under):");
+      for (const e of branchCrossValidation.indeterminate) console.log(`  - ${e}`);
     }
   }
 
@@ -3331,6 +4002,25 @@ function tryDelegateToClosure(argv) {
       return 1;
     }
   }
+  // The same hazard for the schema v3 orchestration options
+  // (harmon-devkit#2261): a reader written before them would drop --profile,
+  // --lanes or --max-in-flight, or reject them, and only the marker tells.
+  const wantsV3Options = passthrough.some((a) => V3_OPTIONS.some((flag) => a === `--${flag}` || a.startsWith(`--${flag}=`)));
+  if (wantsV3Options) {
+    let trustedSource = "";
+    try {
+      trustedSource = readFileSync(trustedScript, "utf8");
+    } catch (err) {
+      console.error(`devflow-policy: could not read the --closure reader to check its flag support: ${err.message}`);
+      return 1;
+    }
+    if (!trustedSource.includes("devflow-schema-v3-scopes-v1")) {
+      console.error(
+        `devflow-policy: the --closure reader (${trustedScript}) predates --profile/--lanes/--max-in-flight and would drop them — refusing`,
+      );
+      return 1;
+    }
+  }
   // The same hazard for the explicit absent merge-base policy: a reader
   // written before it (one that accepts any flag) would ignore
   // --merge-base-policy-absent and let the branch's own policy govern, the
@@ -3402,7 +4092,8 @@ function main() {
     "       [--finder-overrides <recorded-operator-instruction.json> --run-id <run-id>]\n" +
     "       [--tier-overrides role=tier,...] [--tier-labels role=tier,...]\n" +
     "       [--risk <risk>] [--complexity <complexity>] [--stored-tier <tier>]\n" +
-    "       [--pinned-tier <tier> [--pin-marker-trusted] [--pin-value-trusted]] [--json]";
+    "       [--pinned-tier <tier> [--pin-marker-trusted] [--pin-value-trusted]]\n" +
+    "       [--profile <name>] [--lanes <auto|n>] [--max-in-flight <n>]  (schema v3 only) [--json]";
   if (!Object.hasOwn(COMMAND_OPTIONS, cmd ?? "")) {
     console.error(usage);
     return 2;
@@ -3419,6 +4110,19 @@ function main() {
     // usage error (exit 2) rather than a policy refusal (exit 1).
     if (cmd === "resolve") {
       tierInputsFromArgs(args);
+      // A legacy option with no value parses as `true`; for --task-targets that,
+      // and an explicit empty path, must be a usage error before any read, not
+      // an indeterminate result or a silent fall-back to --taskfile-dir.
+      if (args["task-targets"] === true || args["task-targets"] === "") {
+        throw new PolicyError("option --task-targets requires a file path");
+      }
+      const count = (value) => /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value));
+      if (args.lanes !== undefined && args.lanes !== "auto" && !count(args.lanes)) {
+        throw new PolicyError('option --lanes must be "auto" or an integer >= 1');
+      }
+      if (args["max-in-flight"] !== undefined && !count(args["max-in-flight"])) {
+        throw new PolicyError("option --max-in-flight must be an integer >= 1");
+      }
     }
   } catch (err) {
     if (err instanceof PolicyError) {

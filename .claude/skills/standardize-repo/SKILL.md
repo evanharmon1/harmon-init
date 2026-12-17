@@ -138,7 +138,14 @@ The parent updates the complete snapshot and, from this skill directory, runs:
 python3 assets/fleet-report.py write --input /path/to/run-report.json
 ```
 
-The parent runs that same command **after its reconcile writes and re-probes**,
+For reconcile writes, the parent uses `assets/reconcile-apply.sh` with its
+run identity, trusted default-branch checkouts and release decisions as described
+in [Parent reconcile writes](references/fleet-report.md#parent-reconcile-writes).
+The helper runs approved catalog tasks serially, re-probes each affected item,
+updates each eligible repository's standing status issue and publishes the
+result through `assets/fleet-report.py`. Lanes never invoke the writer.
+
+The parent runs that same reporting command **after its reconcile writes and re-probes**,
 including post-merge metadata and image results. Serialize publication for the
 run; lanes return evidence rather than editing the shared epic. Preview with
 `python3 assets/fleet-report.py render --input /path/to/run-report.json`. Render
@@ -159,7 +166,8 @@ home's inventory, collect the existing questions once, and present the plan.
 The approval digest must come from the user's reply after they have seen that
 plan; the agent never supplies it from its own plan output. Use that reply's
 `--approve-plan` digest to publish the epic and tracking sub-issues. The tool
-prints per-target supervised classification commands and an informational
+prints advisory classification steps, including vendored read-only scans and
+supervised commands where the checkout provides them, plus an informational
 explicit issue list with `dispatch_ready: false`; classification is completed
 and verified by the operator's supervised steps, not by the builder. The parent
 uses those approved tracking issues with `/orchestrate` under its
@@ -272,10 +280,10 @@ These are load-bearing. Full rationale and edge cases in `references/copier-gotc
   itself and runs the template's `_tasks`, `guarded-update.sh present` prints
   the table, `present --confirm` records the approval, and `apply` runs
   `--check` immediately before each Copier run. In adopt-existing and new-repo
-  it is `copier copy --trust`. Claude Code auto-mode's classifier may deny that
+  it is `guarded-update.sh copy`. Claude Code auto-mode's classifier may deny that
   run outright (it also denies the `--skip-tasks` discovery renders): this
   checkpoint is where the user settles that, preferably by approving the
-  single run at the prompt. An allowlist such as `Bash(copier copy:*)`, or one
+  single run at the prompt. An allowlist such as `Bash(assets/guarded-update.sh copy:*)`, or one
   covering `guarded-update.sh apply`, is a standing grant that authorizes
   every later trusted run. **Agents never self-grant permissions**, and a
   parallel worker prints the set, stops, and returns it to the parent/human

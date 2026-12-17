@@ -8,6 +8,39 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.22.9](https://github.com/evanharmon1/harmon-init/compare/v5.22.8...v5.22.9) (2026-12-16)
+
+
+### Bug Fixes
+
+* **devcontainer:** isolate stale Python interpreter fixtures in smoke test ([2f6c0d9](https://github.com/evanharmon1/harmon-init/commit/2f6c0d9ceed99d3d959e34ff270dbcd12ef66ae5)), closes [#2229](https://github.com/evanharmon1/harmon-init/issues/2229)
+* isolate stale Python interpreter fixtures in devcontainer smoke tests ([#2230](https://github.com/evanharmon1/harmon-init/issues/2230)) ([2f6c0d9](https://github.com/evanharmon1/harmon-init/commit/2f6c0d9ceed99d3d959e34ff270dbcd12ef66ae5))
+
+## [5.22.8](https://github.com/evanharmon1/harmon-init/compare/v5.22.7...v5.22.8) (2026-12-16)
+
+
+### Bug Fixes
+
+* **skills-shfmt:** verify the formatter checksum with any SHA-256 tool ([#2227](https://github.com/evanharmon1/harmon-init/issues/2227)) ([d7abf06](https://github.com/evanharmon1/harmon-init/commit/d7abf06470482f43cb3a57d73674456f00142741))
+
+## [5.22.7](https://github.com/evanharmon1/harmon-init/compare/v5.22.6...v5.22.7) (2026-12-15)
+
+
+### Bug Fixes
+
+* **agent-registry:** allow several current versions per model line and add Astra 6.3 ([#2225](https://github.com/evanharmon1/harmon-init/issues/2225)) ([b2d4d50](https://github.com/evanharmon1/harmon-init/commit/b2d4d50487339ddb7d3d047fbf9328e613ea1a2f))
+* **template:** sync harmon-devkit skills to v0.80.1 ([#2220](https://github.com/evanharmon1/harmon-init/issues/2220)) ([079db8d](https://github.com/evanharmon1/harmon-init/commit/079db8dc1c7361f4998200339c3e440e5a36ff5c))
+
+## [5.22.6](https://github.com/evanharmon1/harmon-init/compare/v5.22.5...v5.22.6) (2026-12-14)
+
+
+### Bug Fixes
+
+* correct shared automation and agent instruction contracts ([#2187](https://github.com/evanharmon1/harmon-init/issues/2187)) ([bab5d8b](https://github.com/evanharmon1/harmon-init/commit/bab5d8b2d735922b8f8e945a2984909f9874d7df))
+* **devcontainer:** update shared image to 16fbccb2 ([#2216](https://github.com/evanharmon1/harmon-init/issues/2216)) ([b729fae](https://github.com/evanharmon1/harmon-init/commit/b729fae49ab363f3b5457ecc4aa97a632b9e9896))
+* **template:** preserve recovery state and validate automation contracts ([#2205](https://github.com/evanharmon1/harmon-init/issues/2205)) ([30200a2](https://github.com/evanharmon1/harmon-init/commit/30200a23345a465a199df7ad653c9edb714d1ff9))
+* verify skills sync candidates before publishing downstream PRs ([#2219](https://github.com/evanharmon1/harmon-init/issues/2219)) ([8e67fcb](https://github.com/evanharmon1/harmon-init/commit/8e67fcb7df7d5a91814fb67d2fff50d3607a6a07))
+
 ## [5.22.5](https://github.com/evanharmon1/harmon-init/compare/v5.22.4...v5.22.5) (2026-12-07)
 
 

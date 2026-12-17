@@ -5,6 +5,7 @@
 //
 // Usage:
 //   run-record.mjs transition   --slate ID --session ID --run-id ID --stage STAGE [--exit TEXT] [--at TS]
+//                               [--from-stage STAGE --record-digest sha256:HEX --generation N]
 //                               [--remediation-head SHA --remediation-findings ID,ID,...]
 //                               [--pre-cycle-finding-id ID --pre-cycle-original-priority P0|P1
 //                                --pre-cycle-adjudicated-priority P0|P1 --pre-cycle-source-head SHA
@@ -16,10 +17,11 @@
 //                                [--pre-cycle-batch FILE]]
 //                               [--finder-state SLUG=CANONICAL_PATH]...
 //   run-record.mjs authorize-cap --slate ID --session ID --run-id ID --stage challenge|review|integration --round N --actor ID --instruction TEXT [--at TS]
+//   run-record.mjs upward-override --slate ID --session ID --run-id ID --stage challenge|review --round N --actor ID --instruction TEXT [--at TS]
 //   run-record.mjs intervention --slate ID --session ID --run-id ID --kind asked|other|prompt --note TEXT [--ruling FILE] [--at TS]
 //                               [--decision approved|denied --command TEXT [--answered-by orchestrator|human]]
 //   run-record.mjs integration-review-capture --slate ID --session ID --run-id ID --state FILE
-//                               --authority-kind reserve|attach|carry [--parent-authority-digest SHA256] [--repo-dir DIR] [--at TS]
+//                               --authority-kind reserve|attach|carry|settle [--parent-authority-digest SHA256] [--repo-dir DIR] [--at TS]
 //   run-record.mjs bind-pr      --slate ID --session ID --run-id ID --number N --url URL [--at TS]
 //   run-record.mjs promote [--check] --slate ID --session ID --run-id ID --head SHA --fingerprint TEXT --gate FILE [--exit TEXT] [--at TS]
 //   run-record.mjs takeover --slate ID --session ID --owner-token TOKEN --run-id ID --actor TEXT --reason TEXT --number N --url URL [--at TS]
@@ -73,6 +75,31 @@
 // `prune` is the recovery path for terminal pointers left behind by a failed
 // retirement; it takes per-pointer monitor locks and can run as `--dry-run`.
 //
+// `--from-stage`/`--record-digest`/`--generation` bind a stage advance to the
+// record its verdict was computed from (harmon-devkit#958). They are required
+// for every transition that leaves `challenge` or `review` for a stage other
+// than `implement`, and checked whenever supplied. While the run.json mutex is
+// held the writer takes the active pointer's monitor lock (after the mutex, as
+// lane-init's activation does) and holds it through publication, so no
+// generation bump lands between the check and the rename (harmon-devkit#2437).
+// Under both it requires the run's active pointer to name this run at that
+// generation, the open last transition to be `--from-stage`, no outstanding
+// upward override of that stage, and the sha256 of
+// run.json's current bytes to equal `--record-digest` (the caller hashes the
+// file it read, e.g. `sha256sum run.json`). Any write since that read — a
+// concurrent advance, or an upward override — moves the digest
+// and refuses before replacement. A retry of an advance that already landed
+// (same stage, `--exit` and an explicitly supplied `--at`, applied to exactly
+// that record) is a no-op; the same retry without `--at` is refused.
+//
+// `upward-override` records an attributable operator's upward override of a
+// converged challenge or review stage: one extra pass, bound to the stage and
+// to its next unadjudicated round within the recorded cap (above the cap,
+// `authorize-cap` is the authority), never before the stage's first
+// adjudicated round. It also appends a `kind: other` intervention. The
+// override is spent once that round's adjudication exists, and outstanding
+// until then; no transition, bound or not, leaves its stage while it is.
+//
 // `--remediation-head`/`--remediation-findings` record an integration
 // remediation push on the transition that re-enters integration after it
 // (harmon-devkit#1386): the head the push put on the branch and the
@@ -103,6 +130,7 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
   linkSync,
@@ -117,7 +145,7 @@ import { AUTHORITY_NOTE_PREFIX, assertRemediationReviewSettled, unreceiptedRevie
 
 import { projectRecordBestEffort } from './stage-labels.mjs'
 
-import { checkerCycleHistory, terminalReviewHistory } from './lib/checker-cycle-history.mjs'
+import { checkerCycleHistory, terminalReviewHistory, settledCycleHistory, hasSettledCycleGap } from './lib/checker-cycle-history.mjs'
 
 const ASSET_DIR = dirname(realpathSync(fileURLToPath(import.meta.url)))
 const VALIDATOR = join(ASSET_DIR, 'validate-result-schemas.mjs')
@@ -277,6 +305,122 @@ export function withMutex(target, fn, { timeoutMs = 15000 } = {}) {
       if (readFileSync(lock, 'utf8') === stamp) unlinkSync(lock)
     } catch {
       // nothing to release
+    }
+  }
+}
+
+// The active pointer's lock (harmon-devkit#2437) is dev-flow-monitor.sh's own
+// `acquire_lock`, mirrored here so either language waits on, and breaks, the
+// other's: `<pointer>.lock` is linked from a claim file and stamped
+// `pid|host|uid|nonce|lstart`, where lstart is `LC_ALL=C TZ=UTC ps -o lstart=`
+// of the owner. An owner on another host or uid, or with a malformed stamp,
+// counts as live; one on this host whose start time is gone or differs is
+// dead, and is broken after 20 consecutive dead observations under a
+// `<lock>.break` directory guard. test-run-record.sh pins both directions
+// against the monitor itself, so the two copies cannot drift silently.
+function processStart(pid) {
+  try {
+    return execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+    }).trim()
+  } catch {
+    return ''
+  }
+}
+
+function readPointerLockOwner(lock) {
+  try {
+    return readFileSync(lock, 'utf8').replace(/\n+$/, '')
+  } catch {
+    return ''
+  }
+}
+
+function pointerLockOwnerAlive(owner) {
+  const [pid, host, uid, , ...start] = owner.split('|')
+  if (host !== hostname() || uid !== String(process.getuid()) || !/^[0-9]+$/.test(pid ?? '') || start.join('|') === '') return true
+  const current = processStart(pid)
+  return current !== '' && current === start.join('|')
+}
+
+function breakStalePointerLock(lock, expected) {
+  const guard = `${lock}.break`
+  try {
+    mkdirSync(guard)
+  } catch {
+    return
+  }
+  try {
+    const current = readPointerLockOwner(lock)
+    if (current !== expected || pointerLockOwnerAlive(current)) return
+    const dead = `${lock}.dead.${process.pid}.${randomBytes(4).toString('hex')}`
+    try {
+      renameSync(lock, dead)
+      unlinkSync(dead)
+    } catch {
+      // another contender moved it first
+    }
+  } finally {
+    try { rmdirSync(guard) } catch { /* already gone */ }
+  }
+}
+
+// Returns the release function; a lock still held after 600 polls refuses.
+export function acquirePointerLock(pointer) {
+  const lock = `${pointer}.lock`
+  const start = processStart(process.pid)
+  if (start === '') throw new Refusal('could not identify the pointer lock owner')
+  const owner = `${process.pid}|${hostname()}|${process.getuid()}|n${process.pid}.${randomBytes(6).toString('hex')}|${start}`
+  const claim = `${lock}.claim.${process.pid}.${randomBytes(4).toString('hex')}`
+  writeFileSync(claim, `${owner}\n`)
+  try {
+    let attempts = 0
+    let nonfile = 0
+    let deadOwner = ''
+    let deadObservations = 0
+    for (;;) {
+      try {
+        linkSync(claim, lock)
+        break
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error
+      }
+      let kind = 'absent'
+      try {
+        kind = statSync(lock).isFile() ? 'file' : 'other'
+      } catch {
+        // released between the link and this probe: retry at once
+      }
+      if (kind !== 'file') {
+        if (kind === 'other' && ++nonfile >= 3) throw new Refusal(`pointer lock is not a file: ${lock}`)
+        if (kind === 'other') sleepMs(100)
+        else nonfile = 0
+        continue
+      }
+      nonfile = 0
+      const observed = readPointerLockOwner(lock)
+      if (observed !== '' && !pointerLockOwnerAlive(observed)) {
+        deadObservations = observed === deadOwner ? deadObservations + 1 : 1
+        deadOwner = observed
+        if (deadObservations >= 20) {
+          breakStalePointerLock(lock, observed)
+          deadOwner = ''
+          deadObservations = 0
+          continue
+        }
+      } else {
+        deadOwner = ''
+        deadObservations = 0
+      }
+      if (++attempts >= 600) throw new Refusal(`pointer state remains locked; inspect ${lock} before retrying`)
+      sleepMs(100)
+    }
+  } finally {
+    try { unlinkSync(claim) } catch { /* already gone */ }
+  }
+  return () => {
+    if (readPointerLockOwner(lock) === owner) {
+      try { unlinkSync(lock) } catch { /* nothing to release */ }
     }
   }
 }
@@ -1042,11 +1186,96 @@ function preCycleRemediationRecord(record, stage, args, remediation, context) {
   return findings
 }
 
+// Stage advance compare-and-swap (harmon-devkit#958). Runs under the run.json
+// mutex, against the record and digest read inside it. Returns true when the
+// requested advance already landed on exactly the bound record (a retry).
+const ADVANCE_FLAGS = ['from-stage', 'record-digest', 'generation']
+const ADVANCE_FROM = new Set(['challenge', 'review'])
+
+function serializedDigest(document) {
+  return `sha256:${createHash('sha256').update(`${JSON.stringify(document, null, 2)}\n`).digest('hex')}`
+}
+
+// An upward override (harmon-devkit#2437) authorizes one extra pass of a
+// confidence stage's round. It is spent once that round is adjudicated, and
+// outstanding until then: no advance leaves the stage while one is.
+export function outstandingOverrides(record, runDir, stage) {
+  const adjudicated = new Set(adjudicatedRounds(runDir, stage))
+  return (record.upward_overrides ?? []).filter((entry) => entry.stage === stage && !adjudicated.has(entry.round))
+}
+
+function checkAdvanceBinding(record, args, { root, recordDigest, atExplicit, holdPointerLock }) {
+  const transitions = record.stage_transitions
+  const last = transitions.at(-1)
+  // No transition leaves a stage while an upward override of it is
+  // outstanding, bound or not: an unbound fix dispatch to implement would
+  // otherwise let the run walk on past the owed pass (harmon-devkit#2437).
+  const [override] = outstandingOverrides(record, join(root, 'runs', record.run_id), last.stage)
+  if (override) {
+    throw new Refusal(`an upward override of ${last.stage} round ${override.round} (${override.actor}) is outstanding; no transition leaves ${last.stage} until that round is adjudicated`)
+  }
+  const supplied = ADVANCE_FLAGS.filter((name) => args[name] !== undefined)
+  const required = ADVANCE_FROM.has(last.stage) && args.stage !== 'implement'
+  if (supplied.length === 0 && !required) return false
+  if (supplied.length !== ADVANCE_FLAGS.length) {
+    throw new UsageError(`a stage advance needs --from-stage, --record-digest and --generation together (run is in ${last.stage})`)
+  }
+  const expected = args['record-digest']
+  if (!/^sha256:[0-9a-f]{64}$/.test(expected)) throw new UsageError('--record-digest must be sha256:<64 lowercase hex>')
+  if (!/^[1-9][0-9]*$/.test(args.generation)) throw new UsageError('--generation must be a positive integer')
+
+  // Active-run generation: only the run the branch's pointer names, at the
+  // generation the caller was dispatched under, may advance.
+  const bindingFile = join(root, 'runs', record.run_id, 'branch.json')
+  if (!existsSync(bindingFile)) throw new Refusal(`${bindingFile} is missing; a stage advance cannot prove the active generation`)
+  const { branch } = readJson(bindingFile, 'run branch binding')
+  if (typeof branch !== 'string' || branch === '') throw new Refusal(`${bindingFile} names no branch`)
+  // Hold the monitor's pointer lock from this check through publication
+  // (harmon-devkit#2437): a generation bump cannot land in between.
+  holdPointerLock(activePointerPath(root, branch))
+  const pointer = readJson(activePointerPath(root, branch), 'active run pointer')
+  if (pointer?.run_id !== record.run_id) {
+    throw new Refusal(`branch ${branch} is active for run ${JSON.stringify(pointer?.run_id)}, not ${record.run_id}; a superseded run cannot advance`)
+  }
+  if (pointer.generation !== Number(args.generation)) {
+    throw new Refusal(`run ${record.run_id} is active at generation ${JSON.stringify(pointer.generation)}, not ${args.generation}; a stale generation cannot advance`)
+  }
+
+  // A retry of this exact advance: undoing it must reproduce the bound record.
+  // Only an explicit --at identifies the retry; a defaulted one is the current
+  // second, which a concurrent advance can share (harmon-devkit#2437).
+  const receipt = record.receipts?.at(-1)
+  const previous = transitions.at(-2)
+  if (recordDigest !== expected && last.stage === args.stage && last.exit === undefined &&
+      previous?.stage === args['from-stage'] && previous.exit === args.exit && args.exit !== undefined &&
+      receipt?.kind === 'transition' && receipt.stage === args.stage && receipt.entered_at === last.entered_at &&
+      Object.keys(last).length === 2 && Object.keys(receipt).length === 3) {
+    const before = structuredClone(record)
+    before.stage_transitions.pop()
+    delete before.stage_transitions.at(-1).exit
+    before.receipts.pop()
+    if (serializedDigest(before) === expected) {
+      if (!atExplicit) throw new Refusal(`this advance already landed at ${last.entered_at}; a retry adopts it only with the explicit --at it was written with`)
+      if (last.entered_at === args.at) return true
+    }
+  }
+
+  if (last.stage !== args['from-stage']) {
+    throw new Refusal(`run is in stage ${last.stage}, not ${args['from-stage']}; the advance was computed from a record that has since moved`)
+  }
+  if (last.exit !== undefined) throw new Refusal(`stage ${last.stage} already recorded exit ${JSON.stringify(last.exit)}; only an open stage can advance`)
+  if (recordDigest !== expected) {
+    throw new Refusal(`run.json is ${recordDigest}, not ${expected}; it changed since the advance was computed — re-read it, recompute the exit and retry`)
+  }
+  return false
+}
+
 const MUTATORS = {
   transition(record, args, context) {
     if (record.outcome !== null) throw new Refusal(`run already ended with outcome ${record.outcome}`)
     const stage = args.stage
     if (typeof stage !== 'string' || stage === '') throw new UsageError('--stage is required')
+    if (checkAdvanceBinding(record, args, context)) return null
     guardTimestamp(record, args.at)
     const remediation = remediationRecord(record, stage, args)
     const preCycle = preCycleRemediationRecord(record, stage, args, remediation, context)
@@ -1097,6 +1326,35 @@ const MUTATORS = {
       throw new Refusal(error.message)
     }
     return `cap authorization (${entry.stage} round ${entry.round})`
+  },
+  'upward-override'(record, args, { root }) {
+    const stage = args.stage
+    if (!CONFIDENCE_STAGES.has(stage)) throw new UsageError('--stage must be challenge or review')
+    if (!/^[1-9][0-9]*$/.test(args.round ?? '')) throw new UsageError('--round must be a positive integer')
+    for (const name of ['actor', 'instruction']) {
+      if (typeof args[name] !== 'string' || !/\S/.test(args[name])) throw new UsageError(`--${name} is required`)
+    }
+    guardTimestamp(record, args.at)
+    const last = record.stage_transitions.at(-1)
+    if (last.stage !== stage || last.exit !== undefined) throw new Refusal(`stage ${stage} is not the run's open stage (${last.stage})`)
+    const runDir = join(root, 'runs', record.run_id)
+    const round = Number(args.round)
+    const next = Math.max(0, ...adjudicatedRounds(runDir, stage)) + 1
+    // Only a stage that has converged on an adjudicated round can be
+    // overridden upward, so round 1 is never an extra pass.
+    if (next === 1) throw new Refusal(`${stage} has no adjudicated round; an upward override follows a converged round`)
+    if (round !== next) throw new Refusal(`an upward override authorizes the next unadjudicated ${stage} round, ${next}`)
+    const cap = readJson(join(runDir, 'policy.json'), 'run policy projection')?.rounds?.[stage]
+    if (!Number.isInteger(cap)) throw new Refusal(`policy.json records no ${stage} cap`)
+    if (round > cap) throw new Refusal(`${stage} round ${round} is above the cap of ${cap}; record a cap authorization (authorize-cap) instead`)
+    if ((record.upward_overrides ?? []).some((entry) => entry.stage === stage && entry.round === round)) {
+      throw new Refusal(`${stage} round ${round} already has an upward override`)
+    }
+    record.upward_overrides = [...(record.upward_overrides ?? []), { stage, round, actor: args.actor, instruction: args.instruction, at: args.at }]
+    // The override is also a human touchpoint: the retro and dev-flow stats
+    // count it from interventions, in the same candidate.
+    record.interventions.push({ kind: 'other', at: args.at, note: `upward override: ${stage} round ${round} (${args.actor}): ${args.instruction}` })
+    return `upward override (${stage} round ${round})`
   },
   intervention(record, args, context) {
     if (!['asked', 'other', 'prompt'].includes(args.kind)) throw new UsageError('--kind must be asked, other or prompt')
@@ -1218,11 +1476,20 @@ export function archiveOrchestratorFiles(root, slate, runId) {
   return entries
 }
 
+function releasingAfter(held, fn) {
+  try {
+    return fn()
+  } finally {
+    for (const release of held.reverse()) release()
+  }
+}
+
 function recordMutation(command, args, { check = false } = {}) {
   const { common, root } = stateRoot()
   const slate = requireId('slate', args.slate)
   const session = requireId('session', args.session)
   const runId = requireId('run-id', args['run-id'])
+  const atExplicit = args.at !== undefined
   args.at = resolveAt(args.at)
   assertRunOwner(root, slate, runId)
   if (check) {
@@ -1232,9 +1499,17 @@ function recordMutation(command, args, { check = false } = {}) {
     acquireSlateLock({ root, slate, session, ownerToken: args['owner-token'], milestone: args.milestone, issues: args.issues })
     bindRunToSlate(root, slate, runId)
   }
+  if (command !== 'transition' && ADVANCE_FLAGS.some((name) => args[name] !== undefined)) {
+    throw new UsageError('--from-stage, --record-digest and --generation apply only to transition')
+  }
   const canonical = join(root, 'runs', runId, 'run.json')
-  const summary = withMutex(canonical, () => {
+  // A lock a mutator takes (the active pointer's) is held through publication
+  // and released before the run.json mutex, the reverse of the order taken.
+  const held = []
+  const holdPointerLock = (pointer) => { held.push(acquirePointerLock(pointer)) }
+  const summary = withMutex(canonical, () => releasingAfter(held, () => {
     const record = readJson(canonical, 'run record')
+    const recordDigest = `sha256:${sha256File(canonical)}`
     if (record.run_id !== runId) throw new Refusal(`${canonical} records run_id ${JSON.stringify(record.run_id)}, not ${runId}`)
     if (!Array.isArray(record.stage_transitions) || record.stage_transitions.length === 0) {
       throw new Refusal(`${canonical} has no stage_transitions`)
@@ -1245,7 +1520,7 @@ function recordMutation(command, args, { check = false } = {}) {
       if (retained && retained.state !== 'working') throw new Refusal('retained lane must pass reactivation admission before a fix round')
     }
     const candidate = check ? structuredClone(record) : record
-    const mutation = MUTATORS[command](candidate, args, { common })
+    const mutation = MUTATORS[command](candidate, args, { common, root, recordDigest, atExplicit, holdPointerLock })
     if (mutation === null) return null
     const { summary: result, afterValidate = null } = typeof mutation === 'string'
       ? { summary: mutation }
@@ -1263,7 +1538,7 @@ function recordMutation(command, args, { check = false } = {}) {
       writeValidated('run', canonical, candidate)
     }
     return result
-  })
+  }))
   if (check) return `checked ${summary === null ? 'no change (already recorded)' : summary} (read-only)`
   if (summary !== null && ['transition', 'bind-pr', 'promote', 'close'].includes(command)) projectRecordBestEffort(dirname(canonical))
   const retirement = command === 'promote' || command === 'close' ? retireActivePointer(runId) : null
@@ -2408,17 +2683,12 @@ function admitPass(record, envelope, runDir) {
 // Check each finder's history independently, counting the Codex mirror once.
 export function assertFinderOrdinals(record, envelope, runDir) {
   const cycles = [...(envelope.payload?.finder_cycles ?? [])]
-  const mirror = envelope.payload?.codex_cycle
-  const namedCodex = cycles.find((cycle) => cycle.finder === 'codex-cloud')
-  if (mirror && namedCodex) {
-    const { finder: _finder, ...named } = namedCodex
-    if (canonicalJson(named) !== canonicalJson(mirror)) throw new Refusal('codex_cycle disagrees with finder_cycles codex-cloud mirror')
-  }
   if (envelope.payload?.codex_cycle && !cycles.some((cycle) => cycle.finder === 'codex-cloud')) {
     cycles.push({ finder: 'codex-cloud', ...envelope.payload.codex_cycle })
   }
   if (cycles.length === 0) return
   const history = terminalReviewHistory(record, runDir)
+  const spent = settledCycleHistory(record, runDir)
   for (const cycle of cycles) {
     const previous = history.flatMap((item) => item.cycles
       .filter((entry) => entry.finder === cycle.finder).map((entry) => entry.cycle))
@@ -2435,7 +2705,8 @@ export function assertFinderOrdinals(record, envelope, runDir) {
       }
     }
     const ordinal = Math.max(0, ...previous)
-    if (cycle.cycle !== ordinal && cycle.cycle !== ordinal + 1) {
+    if (cycle.cycle !== ordinal && cycle.cycle !== ordinal + 1 &&
+        !hasSettledCycleGap(spent, cycle.finder, ordinal, cycle.cycle, envelope.payload?.settled_at)) {
       const prefix = cycle.finder === 'codex-cloud' ? '' : `${cycle.finder} `
       throw new Refusal(`integration-history-incomplete: ${prefix}cycle ${cycle.cycle} follows receipted cycle ${ordinal}; capture and receipt each terminal integrator pass before moving its head. Restore original authenticated evidence through the owner recovery procedure; never fabricate a historical pass or renumber counters.`)
     }
@@ -2917,6 +3188,21 @@ function rederiveRetryReservation(source, record, context, parentDigest) {
       }
       retry.first_requested_at = origin.first_requested_at
     }
+    // Older captures have no live random identity. Keep their existing
+    // canonical retry path; they cannot authorize an exact-id settlement.
+    if (source.reservation_id == null) return retry
+    // Re-derive controls, but retain the live reservation's random identity
+    // and original clock boundary. A scratch reserve is not the paid request.
+    const controls = ['repo', 'pr', 'head', 'run_id', 'attempt', 'timeout_min',
+      'first_trigger_comment_id', 'charged_cycles', 'exempt_cycles', 'finder']
+    if (source.phase !== 'reserved' || source.trigger_comment_id != null ||
+        !/^[0-9a-f]{32}$/.test(source.reservation_id ?? '') || !TIMESTAMP.test(source.reserved_at ?? '') ||
+        !(Date.parse(source.reserved_at) >= Date.parse(origin.requested_at)) || Date.parse(source.reserved_at) > Date.now() ||
+        controls.some((key) => canonicalJson(source[key] ?? null) !== canonicalJson(retry[key] ?? null))) {
+      throw new Refusal('retry reservation live identity or controls differ from its canonical retained origin')
+    }
+    retry.reservation_id = source.reservation_id
+    retry.reserved_at = source.reserved_at
     return retry
   } catch (error) {
     throw new Refusal(`retry reservation did not complete the canonical retained-origin transition: ${(error.stderr || error.stdout || error.message).trim()}`)
@@ -2985,6 +3271,20 @@ function rederiveCarry(source, repoDir, record, context, parentDigest) {
 }
 
 function observeAuthority(kind, source, repoDir, record, context, parentDigest) {
+  if (kind === 'settle') {
+    const entries = retainedAuthorities(record, context)
+    const reserve = entries.find((entry) => entry.digest === parentDigest && entry.kind === 'reserve')
+    if (!reserve) throw new Refusal('settlement requires an exact retained reserve parent')
+    const state = reserve.authority.snapshot
+    const pr = ghJson(['pr', 'view', String(state.pr), '--repo', state.repo, '--json', 'state,isDraft,headRefOid'])
+    if (pr?.state !== 'OPEN' || pr.isDraft !== true || !/^[0-9a-f]{40}$/.test(pr.headRefOid ?? '') || pr.headRefOid === state.head) {
+      throw new Refusal('settlement capture requires an open draft whose head moved from the reservation')
+    }
+    const spent = Array.isArray(source.spent_reservations) ? source.spent_reservations.filter((item) => item.head === source.head &&
+      item.attempt === source.attempt && item.reserved_at === source.reserved_at) : null
+    // Retain just this settlement, not integrator-supplied historical entries.
+    return { ...source, settlement_head: pr.headRefOid, spent_reservations: spent }
+  }
   if (kind === 'reserve' && Number(source.attempt) === 2) source = rederiveRetryReservation(source, record, context, parentDigest)
   if (kind === 'attach') {
     let reservation
@@ -3100,7 +3400,7 @@ function captureIntegrationReviewAuthority(args) {
   const session = requireId('session', args.session)
   const runId = requireId('run-id', args['run-id'])
   const kind = args['authority-kind']
-  if (!['reserve', 'attach', 'carry'].includes(kind)) throw new UsageError('--authority-kind must be reserve, attach or carry')
+  if (!['reserve', 'attach', 'carry', 'settle'].includes(kind)) throw new UsageError('--authority-kind must be reserve, attach, carry or settle')
   let parentDigest = args['parent-authority-digest']
   if (parentDigest !== undefined && !/^[0-9a-f]{64}$/.test(parentDigest)) {
     throw new UsageError('--parent-authority-digest must be a 64-hex retained ruling digest')
@@ -3119,6 +3419,15 @@ function captureIntegrationReviewAuthority(args) {
   }
   const priorRecord = readJson(canonical, 'run record')
   const priorAuthorities = retainedAuthorities(priorRecord, { common, runId })
+  if (kind === 'settle') {
+    const matches = priorAuthorities.filter((entry) => entry.kind === 'reserve' &&
+      entry.authority.snapshot.reservation_id === source.reservation_id &&
+      entry.authority.snapshot.run_id === source.run_id)
+    if (matches.length !== 1 || (parentDigest !== undefined && parentDigest !== matches[0].digest)) {
+      throw new Refusal('settlement requires one exact retained reservation identity')
+    }
+    parentDigest = matches[0].digest
+  }
   if (kind === 'reserve' && Number(source.attempt) === 2) {
     try {
       // Persist the canonical selected parent even when this first retry did
@@ -3181,7 +3490,7 @@ const VALUE_FLAGS = new Set([
   'slate', 'session', 'owner-token', 'run-id', 'stage', 'exit', 'at', 'kind', 'note', 'ruling', 'number', 'url',
   'decision', 'command', 'answered-by',
   'head', 'fingerprint', 'gate', 'outcome', 'milestone', 'issues', 'reason',
-  'remediation-head', 'remediation-findings', 'finder-state',
+  'remediation-head', 'remediation-findings', 'finder-state', 'from-stage', 'record-digest', 'generation',
   'pre-cycle-finding-id', 'pre-cycle-original-priority', 'pre-cycle-adjudicated-priority',
   'pre-cycle-source-head', 'pre-cycle-source-comment-id', 'pre-cycle-source-actor-id',
   'pre-cycle-source-created-at', 'pre-cycle-source-updated-at', 'pre-cycle-source-digest', 'pre-cycle-verification-head',
@@ -3306,7 +3615,7 @@ function main(argv) {
   }
   if (Object.hasOwn(SIDE_EFFECTS, command ?? '')) return sideEffectWrite(command, parseFlags(rest))
   if (!Object.hasOwn(MUTATORS, command ?? '')) {
-    throw new UsageError('run-record.mjs transition|authorize-cap|intervention|bind-pr|promote|close|prune [--dry-run] [--repo-root DIR]|solo-init|lane-init|receipt|adjudicate|ledger|lock … (see the header)')
+    throw new UsageError('run-record.mjs transition|authorize-cap|upward-override|intervention|bind-pr|promote|close|prune [--dry-run] [--repo-root DIR]|solo-init|lane-init|receipt|adjudicate|ledger|lock … (see the header)')
   }
   return recordMutation(command, parseScopeFlags(parseFlags(rest, VALUE_FLAGS, BOOLEAN_FLAGS, new Set(['finder-state']))))
 }

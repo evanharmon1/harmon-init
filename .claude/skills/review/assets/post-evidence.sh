@@ -17,8 +17,7 @@ for ((i = 0; i + 1 < ${#arguments[@]}; i++)); do
 done
 # Evaluate the embedded module with a real asset path as argv[1], so sibling
 # modules can distinguish imports from direct CLI execution.
-js_source="$(
-    cat <<'JS'
+IFS= read -r -d '' js_source <<'JS' || :
 import { readFileSync, writeFileSync, renameSync, rmSync, mkdtempSync, realpathSync, existsSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -214,15 +213,27 @@ try {
   process.exitCode = 2;
 }
 JS
-)"
 runner=(node --input-type=module --eval "$js_source" "$asset_dir" "$@")
 if [ -n "$run_file" ]; then
     command -v python3 >/dev/null 2>&1 || {
         echo 'post-evidence: python3 is required for the publication lock' >&2
         exit 2
     }
+    # How long a second publisher waits for the first to finish its whole
+    # transaction. A caller on a loaded host (or a test) may raise it. Only an
+    # unset value takes the default; an empty one is refused like any other
+    # invalid bound, and so is anything above a day, before the lock is opened.
+    lock_wait="${POST_EVIDENCE_LOCK_WAIT_SECONDS-30}"
+    case "$lock_wait" in
+    '' | *[!0-9]* | 0* | ??????*) lock_wait=invalid ;;
+    esac
+    if [ "$lock_wait" = invalid ] || [ "$lock_wait" -gt 86400 ]; then
+        echo 'post-evidence: POST_EVIDENCE_LOCK_WAIT_SECONDS must be a positive integer no greater than 86400' >&2
+        exit 2
+    fi
     runner=(python3 -B -c '
 import fcntl, os, sys, time
+wait = int(sys.argv.pop(1))
 run = os.path.realpath(sys.argv[1])
 if not os.path.isfile(run):
     sys.exit("post-evidence: run file does not exist")
@@ -231,17 +242,19 @@ if fd != 9:
     os.dup2(fd, 9)
     os.close(fd)
 os.set_inheritable(9, True)
-deadline = time.monotonic() + 30
+deadline = time.monotonic() + wait
 while True:
     try:
         fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
         break
     except BlockingIOError:
-        if time.monotonic() >= deadline:
-            sys.stderr.write("post-evidence: publication lock unavailable after 30 seconds\n")
-            sys.exit(2)
         time.sleep(0.1)
+    # Checked before every retry: a contender that wakes past its deadline
+    # gives up even if the lock has since been released.
+    if time.monotonic() >= deadline:
+        sys.stderr.write("post-evidence: publication lock unavailable after %d seconds\n" % wait)
+        sys.exit(2)
 os.execvp(sys.argv[2], sys.argv[2:])
-' "$run_file" "${runner[@]}")
+' "$lock_wait" "$run_file" "${runner[@]}")
 fi
 exec "${runner[@]}"

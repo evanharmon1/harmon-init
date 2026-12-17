@@ -576,6 +576,13 @@ human merges the sync PR, then harmon-init's release PR
   gitleaks runs *before* the push, not just on the PR: this step vendors files
   from another repository, and a pushed secret needs rotating whether or not
   the PR ever merges.
+- **Generated consumers:** the scheduled downstream sync runs the consumer's
+  `task check`, both skills-drift checks, schema validation, and secret scan
+  against the committed candidate before it changes the bot branch or its PR.
+  The helper refuses a validation command that changes that candidate tree. A
+  failed gate writes the validated upstream tag and gate name to the Actions
+  step summary, so maintainers can repair the compatibility issue and retry
+  without chasing a red sync PR.
 - **One rolling PR:** a deterministic `bot/sync-harmon-devkit` branch, rebuilt
   from `main` every run, so a newer release supersedes an open sync PR instead
   of opening a second one. Replaying an event after the PR merged is a no-op;

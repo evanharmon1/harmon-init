@@ -26,7 +26,9 @@ running in **{{harness}}**. An orchestrator session supervises you and reads
 
 - Repository: `{{repository}}`. Qualify every non-conductor PR reference as `owner/repo#N`.
 - Run: `{{run-id}}` · Lane: `{{lane-name}}` · Branch: `{{branch}}` (already
-  created off `{{default-branch}}` @ `{{base-sha}}`; you are in its worktree).
+  provisioned on `{{default-branch}}`'s plan base `{{base-sha}}`; you are in its
+  worktree). Only a reactivated lane carries the envelope's `entry_head_sha`:
+  its entry HEAD, which contains the base and may be ahead of it.
   Worktree: `{{worktree-path}}`.
 - **Single writer:** commit and push only `{{branch}}`. Never create branches
   and never touch `{{default-branch}}`. Never set gate or approval environment
@@ -79,16 +81,16 @@ check and attributed re-brief must precede the edit.
 Live lanes and overlaps (shared files must name disjoint sections and their
 branch-update dependency): {{live-lane-overlaps}}
 
-## Wave release and dispatch ceilings
+## Ready set and dispatch ceilings
 
-A preference-ordered next wave releases after every issue of earlier waves is
-`done` or `handed-off` with a bound PR following the live handoff check
-(`parked` or `merge-ready`). A `blocked_by` or overlap merge prerequisite still
-requires `done` after merge. The orchestrator records the release and reason
-with `plan-revise.mjs wave-release`; a lane never releases its own wave.
+The orchestrator dispatches only issues that `plan-revise.mjs ready` lists as
+ready: every `blocked_by` or overlap merge prerequisite is `done` (any closed
+issue counts as done), and no live lane holds the issue's files. A handed-off
+prerequisite with an unmerged PR is not enough. A lane never computes or widens
+its own ready set.
 Dispatch must keep Working lanes within `max_parallel_agents` and issues with
 `claim:*` or an open delivery PR within `max_in_flight` **{{max-in-flight}}**,
-counting each issue once, including parked and promoted PRs. Release is
+counting each issue once, including parked and promoted PRs. Being ready is
 eligibility, not a slot reservation. `lane-init` admits a slate lane once against
 both ceilings and records the admission on the run; monitor `activate` refuses
 an unadmitted run.
@@ -188,8 +190,9 @@ an honest PR without it.
 
 The values those sections need for this lane:
 
-- Entry branch and HEAD: `{{branch}}` @ `{{base-sha}}`, re-read and compared
-  before you report.
+- Entry branch and HEAD: `{{branch}}` @ the envelope's `entry_head_sha` (or
+  `{{base-sha}}` when the envelope has none), re-read and compared before you
+  report.
 - Report file and sentinels: `{{report-path}}` and § "Reporting protocol" below.
   This lane is a PR-owning pane, so rule 5's report-and-sentinel half is the
   one that applies to you.
@@ -223,8 +226,20 @@ for another branch is drift, not a delegated claim.
 This lane's branch and worktree were provisioned before dispatch. Override
 `/implement` step 3: do not fetch-and-switch or create a branch. Verify that
 `git branch --show-current` is exactly `{{branch}}`, that the worktree root is
-exactly `{{worktree-path}}`, and that the recorded base is `{{base-sha}}`; report
-BLOCKED on any mismatch. Continue with the provisioned branch and worktree.
+exactly `{{worktree-path}}`, that the recorded base is `{{base-sha}}`, and that
+the entry `HEAD` is the envelope's `entry_head_sha` (or `{{base-sha}}` when the
+envelope has none) with the recorded base its ancestor; report BLOCKED on any
+mismatch. Continue with the provisioned branch and worktree.
+<!-- reactivated-lane -->
+
+**Reactivated lane: hold before `/implement`.** This envelope carries
+`entry_head_sha`, so this lane resumes work already bound to a PR. Do not
+invoke or read `/implement`. Set lane status `blocked`, write to
+`{{report-path}}` the bound PR and
+"reactivated lane: awaiting orchestrator instructions (#2399)", and end with the
+BLOCKED sentinel (§ "Reporting protocol"). Do not commit, push or publish until
+the orchestrator instructs you.
+<!-- /reactivated-lane -->
 
 ### Claude Code (Skill tool)
 

@@ -15,9 +15,12 @@ source_root="$(git -C "$asset_dir" rev-parse --show-toplevel)"
 tool_root="${tmp}/tool-root"
 mkdir -p "$tool_root"
 cp -R "${source_root}/ai" "$tool_root/ai"
-cp "${source_root}/.devflow.toml" "${source_root}/agent-registry.json" "$tool_root/"
+cp "${source_root}/.devflow.toml" "${source_root}/agent-registry.json" "${source_root}/.gitleaks.toml" "$tool_root/"
+# The round broker's closure needs the secret scanner (#2102 catch-up push).
+mkdir -p "$tool_root/scripts"
+cp "${source_root}/scripts/gitleaks-scan.sh" "${source_root}/scripts/summarize-gitleaks.mjs" "$tool_root/scripts/"
 git init -q -b main "$tool_root"
-git -C "$tool_root" add ai .devflow.toml agent-registry.json
+git -C "$tool_root" add ai scripts .devflow.toml .gitleaks.toml agent-registry.json
 git -C "$tool_root" -c user.name=test -c user.email=test@example.test commit -qm 'controlled executing tools'
 git -C "$tool_root" update-ref refs/remotes/origin/main HEAD
 git -C "$tool_root" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
@@ -28,6 +31,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { cpSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { createHash } from 'node:crypto'
 
 const [assets, temporary] = process.argv.slice(2)
 // Imported CLI guards expect argv[1] to name a real path, unlike stdin's '-'.
@@ -74,6 +78,8 @@ if (process.env.PROVISION_EVIDENCE_FIXTURE) {
   process.exit(0)
 }
 const [kind, operation, url] = process.argv.slice(2)
+// The round broker's forge-permission preflight (#2102 catch-up push).
+if (process.argv.includes('.permissions.push')) { console.log('true'); process.exit(0) }
 if (process.env.PROVISION_RELEASE_UNCLAIMED === '1' && process.argv[2] === 'api') {
   const endpoint = process.argv.slice(2).find((arg) => arg.startsWith('repos/owner/repo/issues/1'))
   if (endpoint === 'repos/owner/repo/issues/1') console.log(JSON.stringify({ state: 'open', labels: [], assignees: [] }))
@@ -106,6 +112,18 @@ function git(repo, ...args) {
 function upstreamMerge(repo, branch) {
   try { return git(repo, 'config', '--get', `branch.${branch}.merge`) } catch { return '' }
 }
+// The stage-advance binding (harmon-devkit#958) for a fixture walk's
+// transition out of an open confidence stage: the run.json digest and the
+// generation of the run branch's active pointer.
+const ADVANCE_FROM = { review: 'challenge', security: 'review' }
+function advanceBinding(repo, runId, from) {
+  if (from === undefined) return []
+  const runs = join(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'dev-flow-v2', 'runs', runId)
+  const { branch } = JSON.parse(readFileSync(join(runs, 'branch.json'), 'utf8'))
+  const pointer = JSON.parse(readFileSync(join(runs, '..', '..', 'active', `${createHash('sha256').update(branch, 'utf8').digest('hex')}.json`), 'utf8'))
+  return ['--from-stage', from, '--record-digest', `sha256:${createHash('sha256').update(readFileSync(join(runs, 'run.json'))).digest('hex')}`,
+    '--generation', String(pointer.generation)]
+}
 function node(repo, file, args) {
   return execFileSync(process.execPath, [file, ...args], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 }
@@ -123,7 +141,7 @@ function snapshot(root) {
   return entries
 }
 let serial = 0
-function fixture(maxInFlight, parallel = 4, conductor, extraFence = [], originalFence, issueOneUrl) {
+function fixture(maxInFlight, parallel = 4, conductor, extraFence = [], originalFence, issueOneUrl, waveless = false) {
   const selectedPolicy = structuredClone(policy)
   selectedPolicy.breadth.max_parallel_agents = parallel
   if (maxInFlight !== undefined) selectedPolicy.breadth.max_in_flight = maxInFlight
@@ -142,14 +160,14 @@ function fixture(maxInFlight, parallel = 4, conductor, extraFence = [], original
   git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
   const root = join(repo, '.git/dev-flow-v2')
   const token = node(repo, writer, ['lock', 'acquire', '--slate', 's', '--session', 'owner', '--issues', '1'])
-  const lane = { lane: 'l1', issue: 1, wave: 1, branch: 'lane-one', run_id: 'run-one',
+  const lane = { lane: 'l1', issue: 1, ...(waveless ? {} : { wave: 1 }), branch: 'lane-one', run_id: 'run-one',
     fence: originalFence ?? [{ path: 'src/one', note: 'owned section' }, ...extraFence], expansions: [] }
   const plan = {
     ...(conductor ? { repo: conductor } : {}), base_sha: base, policy: selectedPolicy,
     lane_profiles: [{ lane: 'l1', policy: { ...selectedPolicy, caps: { ...selectedPolicy.caps, wall_clock_min: 90 } } }],
     dispatcher: { kind: 'interactive', parallel_cap: parallel, foreman_max_parallel: null },
     issues: [{ number: 1, title: 'Support {{branch}} and `quotes`', url: issueOneUrl ?? (conductor ? `https://github.com/${conductor}/issues/1` : 'https://example.test/issues/1'), verdict: 'valid', candidate_files: ['src/one'], blocked_by: [] }],
-    overlaps: [], waves: [{ number: 1, issues: [1] }], lanes: [lane],
+    overlaps: [], ...(waveless ? {} : { waves: [{ number: 1, issues: [1] }] }), lanes: [lane],
   }
   const facts = {
     worktree_path: repo, harness: 'codex-cli', harness_text: 'Codex CLI', effort: 'high',
@@ -914,7 +932,7 @@ for (const outcome of ['ready-for-review', 'capped', 'escalated', 'abandoned']) 
   if (outcome === 'ready-for-review') {
     for (const stage of ['claim', 'implement', 'verify', 'challenge', 'review', 'security', 'integration']) {
       node(f.repo, writer, ['transition', '--slate', 's', '--session', 'owner', '--owner-token', f.token,
-        '--run-id', 'run-one', '--stage', stage, ...(stage === 'claim' ? [] : ['--exit', 'fixture gate passed']), '--at', at])
+        '--run-id', 'run-one', '--stage', stage, ...(stage === 'claim' ? [] : ['--exit', 'fixture gate passed']), '--at', at, ...advanceBinding(f.repo, 'run-one', ADVANCE_FROM[stage])])
     }
     node(f.repo, writer, ['bind-pr', '--slate', 's', '--session', 'owner', '--owner-token', f.token,
       '--run-id', 'run-one', '--number', '101', '--url', 'https://example.test/pull/101', '--at', at])
@@ -1067,7 +1085,7 @@ for (const binding of ['issue', 'queue', 'run']) {
   } else {
     for (const stage of ['claim', 'implement', 'verify', 'challenge', 'review', 'security', 'integration']) {
       node(f.repo, writer, ['transition', '--slate', 's', '--session', 'owner', '--owner-token', f.token,
-        '--run-id', 'run-one', '--stage', stage, ...(stage === 'claim' ? [] : ['--exit', 'fixture gate passed']), '--at', at])
+        '--run-id', 'run-one', '--stage', stage, ...(stage === 'claim' ? [] : ['--exit', 'fixture gate passed']), '--at', at, ...advanceBinding(f.repo, 'run-one', ADVANCE_FROM[stage])])
     }
     node(f.repo, writer, ['bind-pr', '--slate', 's', '--session', 'owner', '--owner-token', f.token,
       '--run-id', 'run-one', '--number', '101', '--url', 'https://example.test/pull/101', '--at', at])
@@ -1088,7 +1106,7 @@ addSecond(remediating)
 git(remediating.repo, 'worktree', 'add', '-q', join(temporary, 'remediation-lane-one'), 'lane-one')
 for (const stage of ['claim', 'implement', 'verify', 'challenge', 'review', 'security', 'integration']) {
   node(remediating.repo, writer, ['transition', '--slate', 's', '--session', 'owner', '--owner-token', remediating.token,
-    '--run-id', 'run-one', '--stage', stage, ...(stage === 'claim' ? [] : ['--exit', 'fixture gate passed']), '--at', at])
+    '--run-id', 'run-one', '--stage', stage, ...(stage === 'claim' ? [] : ['--exit', 'fixture gate passed']), '--at', at, ...advanceBinding(remediating.repo, 'run-one', ADVANCE_FROM[stage])])
 }
 // Remediation requires its original PR even when no reviewer was reserved.
 node(remediating.repo, writer, ['bind-pr', '--slate', 's', '--session', 'owner', '--owner-token', remediating.token,
@@ -1104,7 +1122,7 @@ node(handedOff.repo, command, handedOff.args())
 addSecond(handedOff)
 for (const stage of ['claim', 'implement', 'verify', 'challenge', 'review', 'security', 'integration']) {
   node(handedOff.repo, writer, ['transition', '--slate', 's', '--session', 'owner', '--owner-token', handedOff.token,
-    '--run-id', 'run-one', '--stage', stage, ...(stage === 'claim' ? [] : ['--exit', 'fixture gate passed']), '--at', at])
+    '--run-id', 'run-one', '--stage', stage, ...(stage === 'claim' ? [] : ['--exit', 'fixture gate passed']), '--at', at, ...advanceBinding(handedOff.repo, 'run-one', ADVANCE_FROM[stage])])
 }
 live(handedOff, { 'https://example.test/issues/1': { state: 'OPEN', labels: [{ name: 'claim:gpt' }] } })
 refusal(handedOff, /max_parallel_agents 1/, command, handedOff.args('l2'))
@@ -1120,7 +1138,7 @@ addSecond(equal)
 live(equal, { 'https://github.com/owner/repo/issues/1': { state: 'OPEN', labels: [] } })
 for (const stage of ['claim', 'implement', 'verify', 'challenge', 'review', 'security', 'integration']) {
   node(equal.repo, writer, ['transition', '--slate', 's', '--session', 'owner', '--owner-token', equal.token,
-    '--run-id', 'run-one', '--stage', stage, ...(stage === 'claim' ? [] : ['--exit', 'fixture gate passed']), '--at', at])
+    '--run-id', 'run-one', '--stage', stage, ...(stage === 'claim' ? [] : ['--exit', 'fixture gate passed']), '--at', at, ...advanceBinding(equal.repo, 'run-one', ADVANCE_FROM[stage])])
 }
 process.env.PROVISION_RELEASE_UNCLAIMED = '1'
 const equalGateFile = join(equal.repo, 'handoff-gate.json')
@@ -1329,7 +1347,8 @@ for (const mutate of [
 console.log('PASS: missing/reordered tier order and incomplete stages/gates are refused by lane-init and provisioning with no writes')
 const mismatched = f.args()
 const badPolicy = JSON.parse(readFileSync(f.policyFile))
-badPolicy.roles.challenger.tier = 'economy'
+// Differs from the profile's apex challenger, yet stays at or above the frontier implementer.
+badPolicy.roles.challenger.tier = 'frontier'
 writeFileSync(f.policyFile, JSON.stringify(badPolicy))
 refusal(f, /does not match the lane profile/, command, mismatched)
 f.facts.claim_handoff.branch = 'wrong-branch'; f.saveFacts()
@@ -1351,6 +1370,8 @@ assert.ok(brief.includes('An inserted {{branch}} remains literal.'))
 assert.ok(brief.includes('Support {{branch}} and'))
 assert.ok(brief.includes('2026-10-20T07:30:00Z'), 'lane profile must override slate profile')
 assert.ok(brief.includes('tests/one') && brief.includes('owned section'))
+assert.ok(!brief.includes('reactivated lane: awaiting orchestrator instructions (#2399)') && !brief.includes('reactivated-lane -->'),
+  'a fresh lane brief carries no reactivated-lane hold')
 const pointer = JSON.parse(readFileSync(first.active_state_path))
 assert.equal(pointer.run_id, 'run-one')
 const budget = JSON.parse(readFileSync(join(first.record_directory, 'monitor.json'))).agent_run_budget
@@ -1456,6 +1477,26 @@ const addedBrief = readFileSync(result.brief_path, 'utf8')
 assert.ok(addedBrief.includes('lane `l1`'))
 assert.ok(!JSON.parse(addedBrief.match(/```json\n([^\n]+)\n```/)[1]).live_lane_overlaps.some((line) => line.includes('lane `l2`')))
 console.log('PASS: nonempty slate, widen → fixture plan revision → added-lane provision → intervention')
+
+// A plan without waves (harmon-devkit#2273) provisions and briefs a lane with
+// no wave number anywhere, and its live-lane tuple still validates.
+{
+  const waveless = fixture(undefined, 4, undefined, [], undefined, undefined, true)
+  node(waveless.repo, command, waveless.args())
+  node(waveless.repo, writer, ['lock', 'acquire', '--slate', 's', '--session', 'owner', '--owner-token', waveless.token, '--issues', '1,2'])
+  waveless.plan.issues.push({ number: 2, title: 'ready issue', url: 'https://example.test/issues/2', verdict: 'valid', candidate_files: ['src/two'], blocked_by: [] })
+  waveless.plan.lanes.push({ lane: 'l2', issue: 2, branch: 'lane-two', run_id: 'run-two', fence: ['src/two'], expansions: [] })
+  waveless.plan.lane_profiles.push({ lane: 'l2', policy })
+  waveless.publish()
+  git(waveless.repo, 'switch', '-q', '-c', 'lane-two')
+  waveless.facts.claim_handoff.branch = 'lane-two'; waveless.saveFacts()
+  const provisioned = JSON.parse(node(waveless.repo, command, waveless.args('l2')))
+  const brief = readFileSync(provisioned.brief_path, 'utf8')
+  assert.deepEqual(JSON.parse(brief.match(/```json\n([^\n]+)\n```/)[1]).live_lane_overlaps,
+    ['lane `l1` (#1, branch `lane-one`) has a disjoint effective fence.'])
+  assert.ok(!/\bwave\b/i.test(brief), 'a wave-less lane brief names no wave')
+  console.log('PASS: a plan without waves provisions a lane whose brief names no wave')
+}
 
 function withOther(fence, expansion, recorded = false) {
   const overlap = fixture()
@@ -1712,4 +1753,213 @@ printf prepared > ".worktrees/$lane/prepared.fixture"
 }
 console.log('PASS: two-repository provisioning selects verified clone origins, refuses missing/wrong mappings, keeps state under conductor, and unsets a default-branch upstream')
 
+
+// #2102: a reactivated lane whose branch is ahead of the plan base provisions
+// under its fresh run id, through the real bind-pr/close/prune/reactivate path.
+const plansRevise = join(support, 'plan-revise.mjs')
+const commitAll = (repo, message, ...extra) => git(repo, '-c', 'user.name=test', '-c', 'user.email=test@example.test', 'commit', '-qam', message, ...extra)
+function reactivatedLane(name) {
+  const f = fixture()
+  node(f.repo, command, f.args())
+  // The conductor stands elsewhere; the lane keeps its own clean worktree.
+  git(f.repo, 'switch', '-q', '--detach')
+  const tree = join(temporary, `reactivated-${name}`)
+  git(f.repo, 'worktree', 'add', '-q', tree, f.lane.branch)
+  // reactivate folds the expansion into the fence, so the lane's own test exists.
+  writeFileSync(join(tree, 'src/one'), 'lane change\n')
+  mkdirSync(join(tree, 'tests'))
+  writeFileSync(join(tree, 'tests/one'), 'lane regression test\n')
+  git(tree, 'add', 'tests/one')
+  commitAll(tree, 'lane change')
+  const owner = ['--slate', 's', '--session', 'owner', '--owner-token', f.token]
+  for (const stage of ['claim', 'implement', 'verify', 'challenge', 'review', 'security', 'integration']) {
+    node(f.repo, writer, ['transition', ...owner, '--run-id', 'run-one', '--stage', stage, ...(stage === 'claim' ? [] : ['--exit', 'fixture gate passed']), '--at', at, ...advanceBinding(f.repo, 'run-one', ADVANCE_FROM[stage])])
+  }
+  node(f.repo, writer, ['bind-pr', ...owner, '--run-id', 'run-one', '--number', '101', '--url', 'https://example.test/pull/101', '--at', at])
+  node(f.repo, plansRevise, ['bind-pr', ...owner, '--issue', '1', '--pr', '101', '--reason', 'fixture draft', '--at', at])
+  node(f.repo, writer, ['close', ...owner, '--run-id', 'run-one', '--outcome', 'capped', '--exit', 'fixture cap', '--at', at])
+  node(f.repo, writer, ['prune', '--repo-root', f.repo])
+  node(f.repo, plansRevise, ['reactivate', ...owner, '--issue', '1', '--run-id', 'run-one-a2', '--reason', 'fixture catch-up', '--at', at])
+  Object.assign(f.plan, JSON.parse(readFileSync(f.planFile, 'utf8')).revisions.at(-1).plan)
+  f.facts.worktree_path = tree
+  f.saveFacts()
+  return { f, tree, head: git(tree, 'rev-parse', 'HEAD') }
+}
+{
+  const { f, tree, head } = reactivatedLane('provisioned')
+  assert.notEqual(head, f.plan.base_sha, 'fixture lane must be ahead of the plan base')
+  const result = JSON.parse(node(f.repo, command, f.args()))
+  assert.equal(result.run_id, 'run-one-a2')
+  node(f.repo, validator, ['brief', result.brief_path])
+  const envelope = JSON.parse(/```json\n(.*)\n```/.exec(readFileSync(result.brief_path, 'utf8'))[1])
+  assert.equal(envelope.base_sha, f.plan.base_sha, 'brief base fact stays the plan base')
+  assert.equal(envelope.entry_head_sha, head, 'brief entry HEAD fact is the lane HEAD')
+  const held = readFileSync(result.brief_path, 'utf8')
+  assert.ok(held.includes('reactivated lane: awaiting orchestrator instructions (#2399)') && !held.includes('reactivated-lane -->'),
+    'a reactivated lane brief holds before /implement until #2399')
+  assert.ok(held.indexOf('Reactivated lane: hold before') < held.indexOf('### Claude Code (Skill tool)'), 'the hold precedes /implement')
+  assert.ok(existsSync(result.active_state_path), 'reactivated lane gets an active pointer')
+  const state = execFileSync('bash', [join(assets, 'dev-flow-monitor.sh'), 'state-path', '--run-id', 'run-one-a2', '--repo-root', f.repo], { encoding: 'utf8' }).trim()
+  assert.ok(existsSync(state), 'reactivated lane gets a monitor')
+  console.log('PASS: a reactivated lane ahead of the plan base provisions with a brief, a monitor and an active pointer')
+
+  // The same lane catches up a moved default branch and pushes the merge
+  // through the existing round broker under its fresh run.
+  const gateFile = (name, body) => { mkdirSync(dirname(join(f.repo, name)), { recursive: true }); writeFileSync(join(f.repo, name), body) }
+  git(f.repo, 'switch', '-q', '-c', 'next-main', f.plan.base_sha)
+  for (const file of ['ai/skills/universal/review/assets/round-push.sh', 'ai/skills/universal/dev-flow-support/assets/devflow-policy.mjs',
+    'ai/skills/universal/dev-flow-support/assets/lib/toml-lite.mjs', 'scripts/gitleaks-scan.sh', 'scripts/summarize-gitleaks.mjs', '.gitleaks.toml']) {
+    gateFile(file, readFileSync(resolve(assets, '../../../../..', file)))
+  }
+  chmodSync(join(f.repo, 'ai/skills/universal/review/assets/round-push.sh'), 0o755)
+  chmodSync(join(f.repo, 'scripts/gitleaks-scan.sh'), 0o755)
+  gateFile('Taskfile.yml', "version: '3'\ntasks:\n" + ['verify', 'check', 'security:secrets', 'security'].map((name) => `  ${name}:\n    cmds: ["true"]\n`).join(''))
+  gateFile('.devflow.toml', [
+    'schema_version = 2', 'default_rigor = "standard"', 'default_strategy = "solo"',
+    'rigor_order = ["cursory", "light", "standard", "thorough", "deep", "forensic"]', 'tier_order = ["local", "economy", "standard", "frontier", "apex"]',
+    '[strategy.solo]', 'topology = "single-agent"', 'planning = "inline"', 'delegation = "none"',
+    '[rigor.standard]', 'rounds = "test"', 'breadth = "test"',
+    '[rounds.test]', 'challenge = 0', 'review = 0', 'integration = 0', 'remediation = 0', 'min_rounds = 0', 'wall_clock_min = 60',
+    '[breadth.test]', 'max_agent_runs = 1', 'max_parallel_agents = 1',
+    '[gates]', 'round_code = "verify"', 'round_docs = "check"', 'secret_scan = "security:secrets"', 'pre_pr = "security"', 'docs_only_paths = ["docs/**"]',
+    '[convergence.converged]', 'all = [{ predicate = "no_gating_findings" }]', '[convergence.diverging]', 'any = [{ predicate = "repeat_after_fix" }]',
+    ...['orchestrator', 'implementer', 'challenger', 'reviewer', 'integrator'].flatMap((role) => [`[role.${role}]`, 'tier = "standard"', 'families = ["claude"]']),
+  ].join('\n') + '\n')
+  git(f.repo, 'add', '-A', 'ai', 'scripts', '.gitleaks.toml', 'Taskfile.yml', '.devflow.toml')
+  commitAll(f.repo, 'default branch moves')
+  git(f.repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+  git(tree, '-c', 'user.name=test', '-c', 'user.email=test@example.test', 'merge', '-q', '--no-edit', 'refs/remotes/origin/main')
+  const merged = git(tree, 'rev-parse', 'HEAD')
+  assert.equal(git(tree, 'rev-list', '--parents', '-n', '1', merged).split(' ').length, 3, 'catch-up is a merge commit')
+  const bare = join(temporary, 'reactivated-origin.git')
+  execFileSync('git', ['init', '-q', '--bare', bare])
+  git(f.repo, 'remote', 'add', 'origin', bare)
+  git(f.repo, 'config', 'remote.origin.pushurl', 'ssh://git@github.com/owner/repo.git')
+  const ssh = join(bin, 'fixture-ssh')
+  writeFileSync(ssh, '#!/bin/sh\nfor a do c=$a; done\ncase "$c" in "git-upload-pack "*) exec git-upload-pack "$FIXTURE_BARE";; "git-receive-pack "*) exec git-receive-pack "$FIXTURE_BARE";; esac\nexit 1\n')
+  chmodSync(ssh, 0o755)
+  // Ambient insteadOf rules would rewrite the fixture's SSH push URL.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_CONFIG_(COUNT|KEY_|VALUE_|PARAMETERS)/.test(key)))
+  Object.assign(env, { GIT_CONFIG_GLOBAL: join(temporary, 'reactivated-gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
+    GIT_SSH_COMMAND: ssh, GIT_SSH_VARIANT: 'ssh', FIXTURE_BARE: bare })
+  const pushed = spawnSync('bash', [resolve(assets, '../../review/assets/push-fix-round.sh'), '--run-id', 'run-one-a2',
+    '--active-state', result.active_state_path, '--generation', '1', '--event', 'catch-up-1', '--remote', 'origin',
+    '--branch', f.lane.branch, '--host', 'github.com', '--repo', 'owner/repo', '--against', 'refs/remotes/origin/main',
+    '--scratch-dir', join(temporary, 'reactivated-push')], { cwd: tree, encoding: 'utf8', env })
+  assert.equal(pushed.status, 0, pushed.stdout + pushed.stderr)
+  assert.equal(execFileSync('git', ['--git-dir', bare, 'rev-parse', `refs/heads/${f.lane.branch}`], { encoding: 'utf8' }).trim(), merged)
+  const actions = JSON.parse(readFileSync(state, 'utf8')).actions
+  assert.deepEqual(actions.map((entry) => [entry.event, entry.state, entry.expected_head]), [['catch-up-1', 'adopted', merged]])
+  console.log('PASS: the reactivated lane pushes a catch-up merge through the round broker under its fresh run')
+}
+// The plan base must be contained, and only a clean reactivated lane may be ahead of it.
+for (const [name, pattern, prepare] of [
+  ['branch lacks the plan base', /reactivated lane branch does not contain the validated plan base/, ({ tree }) => {
+    const orphan = execFileSync('git', ['commit-tree', git(tree, 'rev-parse', 'HEAD^{tree}'), '-m', 'unrelated history'], { cwd: tree, encoding: 'utf8',
+      env: { ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 'test@example.test', GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 'test@example.test' } }).trim()
+    git(tree, 'reset', '-q', '--hard', orphan)
+  }],
+  ['dirty worktree', /reactivated lane worktree must be clean/, ({ tree }) => writeFileSync(join(tree, 'stray'), 'untracked\n')],
+  // Every path an ahead lane changed since the base must be in its effective fence.
+  ['unfenced addition', /changes paths outside its effective fence since the plan base: scripts\/test-lane\.sh$/m, ({ tree }) => {
+    mkdirSync(join(tree, 'scripts'))
+    writeFileSync(join(tree, 'scripts/test-lane.sh'), 'src/one\n')
+    git(tree, 'add', 'scripts/test-lane.sh')
+    commitAll(tree, 'unpublished unfenced addition')
+  }],
+  ['unfenced modification', /changes paths outside its effective fence since the plan base: src\/two$/m, ({ tree }) => {
+    writeFileSync(join(tree, 'src/two'), 'unpublished lane edit\n')
+    commitAll(tree, 'unpublished unfenced modification')
+  }],
+  ['unfenced deletion', /changes paths outside its effective fence since the plan base: src\/two$/m, ({ tree }) => {
+    git(tree, 'rm', '-q', 'src/two')
+    commitAll(tree, 'unpublished unfenced deletion')
+  }],
+]) {
+  const lane = reactivatedLane(name.replace(/\W+/g, '-'))
+  prepare(lane)
+  refusal(lane.f, pattern, command, lane.f.args(), name)
+  console.log(`PASS: reactivated lane refused: ${name}`)
+}
+{
+  // A fresh lane keeps the exact-HEAD rule.
+  const f = fixture()
+  commitAll(f.repo, 'empty change', '--allow-empty')
+  refusal(f, /must be the prepared lane branch at the validated plan base/, command, f.args(), 'fresh lane ahead of base')
+  console.log('PASS: a fresh lane ahead of the plan base is still refused')
+}
+{
+  // Only a recorded reactivation admits an ahead lane. bind-pr followed by a
+  // run-id replacement of a never-provisioned lane is not one.
+  const f = fixture()
+  commitAll(f.repo, 'empty change', '--allow-empty')
+  f.plan.issues[0].pr = 101
+  f.publish('bind-pr')
+  // As replace-unprovisioned does: a new run starts with its expansions folded in.
+  f.lane.run_id = 'run-one-r2'
+  f.lane.fence = [...f.lane.fence, ...f.lane.expansions.map((entry) => ({ path: entry.path }))]
+  f.lane.expansions = []
+  f.publish('replace-unprovisioned')
+  refusal(f, /must be the prepared lane branch at the validated plan base/, command, f.args(), 'replaced unprovisioned lane ahead of base')
+  console.log('PASS: bind-pr then replace-unprovisioned without reactivate keeps the exact-HEAD rule')
+}
+// The fence scan reads the recorded base, from outside every checkout, with
+// no checkout module importable by the scanner's Python.
+const plant = (dir, marker) => writeFileSync(join(dir, 'fnmatch.py'), `open(${JSON.stringify(marker)}, 'w').write('imported')\n`)
+{
+  const f = fixture()
+  const marker = join(temporary, 'planted-fresh')
+  plant(f.repo, marker)
+  node(f.repo, command, f.args())
+  assert.equal(existsSync(marker), false, 'scanner imported a module from the fresh lane checkout')
+  console.log('PASS: a module planted in a fresh lane checkout is not imported by the fence scan')
+}
+{
+  const { f, tree } = reactivatedLane('base-scan')
+  const marker = join(temporary, 'planted-ahead')
+  // A module beside the conductor's cwd is never importable by the scanner.
+  plant(f.repo, marker)
+  // A fenced source the lane deleted: still present in the scanned base. Its
+  // fenced addition tests/one (a folded expansion) is scanned.
+  git(tree, 'rm', '-q', 'src/one')
+  commitAll(tree, 'fenced source deleted')
+  const result = JSON.parse(node(f.repo, command, f.args()))
+  assert.equal(result.run_id, 'run-one-a2')
+  assert.equal(existsSync(marker), false, 'scanner imported a module from the conductor checkout')
+  console.log('PASS: a reactivated lane changing only fenced paths is scanned at the recorded base plus its fenced additions')
+}
+{
+  // An inherited GIT_INDEX_FILE (as inside a Git hook) names another
+  // repository's index; materializing the base must never write it.
+  const { f, tree } = reactivatedLane('inherited-index')
+  const index = git(tree, 'rev-parse', '--path-format=absolute', '--git-path', 'index')
+  const before = readFileSync(index)
+  const listed = git(tree, 'ls-files', '-s')
+  const result = spawnSync(process.execPath, [command, ...f.args()], { cwd: f.repo, encoding: 'utf8', env: { ...process.env, GIT_INDEX_FILE: index } })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(git(tree, 'ls-files', '-s'), listed, 'the inherited index lost or gained entries')
+  assert.ok(readFileSync(index).equals(before), 'the inherited index was rewritten')
+  console.log('PASS: an exported GIT_INDEX_FILE is never touched by the scratch base materialization')
+}
+{
+  const { isReactivatedLane } = await import(command)
+  const { f } = reactivatedLane('shapes')
+  const document = JSON.parse(readFileSync(f.planFile, 'utf8'))
+  const current = document.revisions.at(-1).plan
+  assert.equal(isReactivatedLane(document, current, current.lanes[0], f.root, 's'), true, 'a real reactivate is recognized')
+  assert.equal(isReactivatedLane(document, current, current.lanes[0], f.root, 'other-slate'), false, 'another slate does not own the predecessor')
+  const lane = (runId, issue = 1, branch = 'lane-one') => ({ ...structuredClone(current.lanes[0]), run_id: runId, issue, branch })
+  const plan = (laneEntry, pr) => ({ ...structuredClone(current), lanes: [laneEntry],
+    issues: [{ ...current.issues[0], ...(pr === undefined ? { pr: undefined } : { pr }) }, { ...current.issues[0], number: 2, pr: undefined }] })
+  const shape = (...plans) => ({ revisions: plans.map((entry) => ({ plan: entry })) })
+  // Probe A: genesis -> bind-pr -> replace-unprovisioned; the replaced run never ran.
+  const replaced = plan(lane('run-one-a3'), 101)
+  assert.equal(isReactivatedLane(shape(plan(lane('run-never-ran')), plan(lane('run-never-ran'), 101), replaced), replaced, replaced.lanes[0], f.root, 's'), false,
+    'replace-unprovisioned after bind-pr is not a reactivation')
+  // Probe B: the lane name was used before for another issue and branch, by a terminal run.
+  const reused = plan(lane('run-one-a3'), 101)
+  assert.equal(isReactivatedLane(shape(plan(lane('run-one', 2, 'fix/2'), 101), reused), reused, reused.lanes[0], f.root, 's'), false,
+    'a lane name reused for another issue is not a reactivation')
+  console.log('PASS: a reactivation needs a recorded reactivate of the same lane, issue, branch and bound PR')
+}
 NODE

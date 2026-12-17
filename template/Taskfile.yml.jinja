@@ -693,7 +693,7 @@ tasks:
 [% if include_terraform %]
         *.tf | *.tfvars) terraform fmt "$f" ;;
 [% endif %]
-        *.sh | *.bash) shfmt -w "$f" ;;
+        *.sh | *.bash) ./scripts/skills-shfmt.sh format "$f" ;;
         *.md | *.mdx) ./scripts/markdownlint.sh fix "$f" ;;
         esac
 
