@@ -83,7 +83,7 @@
 #                   [--add LABEL]... [--native-type TYPE]
 #                   [--impact V] [--risk V] [--complexity V]
 #                   [--priority-ai V] [--remove needs-triage|human]
-#                   [--reconcile] [--manifest PATH] [--policy PATH]
+#                   [--reconcile] [--defer-triage-removal] [--manifest PATH] [--policy PATH]
 #                   [--execute]
 #
 # `native-type` is a read: it prints JSON with an explicit `state` (`set` or
@@ -190,7 +190,7 @@ usage() {
     echo "           [--native-type TYPE] [--impact V] [--risk V]" >&2
     echo "           [--complexity V] [--priority-ai V]" >&2
     echo "           [--remove needs-triage|human] [--reconcile] [--manifest PATH]" >&2
-    echo "           [--policy PATH] [--execute]" >&2
+    echo "           [--policy PATH] [--defer-triage-removal] [--execute]" >&2
     exit 2
 }
 
@@ -368,7 +368,7 @@ allowlist_compute() {
                 $2 !~ /^(impact|risk|complexity|priority-ai):/ &&
                 (($5 == "classification" && $7 == "true") ||
                  $5 == "work-type" ||
-                 ($5 == "workflow" && $2 == "needs-triage") ||
+                 ($5 == "workflow" && tolower($2) == "needs-triage") ||
                  ($3 == "human-work" && $2 == "human")) {
                     print $2
                 }' |
@@ -380,7 +380,8 @@ allowlist_compute() {
         live="$(live_labels "$repo")" ||
             die 2 "could not list the live labels of $repo"
         axis_values_recognized "$repo" "$manifest"
-        for wt in $FALLBACK_WORK_TYPES needs-triage human; do
+        grep -iqxF needs-triage <<<"$live" && printf '%s\n' needs-triage
+        for wt in $FALLBACK_WORK_TYPES human; do
             grep -qx "$wt" <<<"$live" && printf '%s\n' "$wt"
         done
         return 0
@@ -500,6 +501,19 @@ cmd_allowlist() {
 # in_list NEEDLE LINES — 0 when NEEDLE is one of the newline-separated LINES.
 in_list() {
     grep -qxF -- "$1" <<<"$2"
+}
+
+# Only this derived marker has case-insensitive request semantics.
+is_triage_marker() {
+    [[ "$1" == [Nn][Ee][Ee][Dd][Ss]-[Tt][Rr][Ii][Aa][Gg][Ee] ]]
+}
+
+request_allowed() {
+    if is_triage_marker "$1"; then
+        grep -iqxF needs-triage <<<"$2"
+    else
+        in_list "$1" "$2"
+    fi
 }
 
 # Print an unambiguous internal state: "unset" or "set:<name>". A prefix is
@@ -886,7 +900,7 @@ cmd_label() {
     local native_type="" native_type_seen=0
     local adds=() removes=()
     local req_impact="" req_risk="" req_complexity="" req_priority_ai=""
-    local reconcile=0
+    local reconcile=0 defer_removal=0
     # set_axis_request AXIS VALUE — one value per axis per call, whether it
     # came from --<axis> or from --add <axis>:<value>.
     set_axis_request() {
@@ -949,6 +963,7 @@ cmd_label() {
             shift 2
             ;;
         --reconcile) reconcile=1 && shift ;;
+        --defer-triage-removal) defer_removal=1 && shift ;;
         --execute) execute=1 && shift ;;
         *) usage ;;
         esac
@@ -986,6 +1001,10 @@ cmd_label() {
         fi
     done
     adds=("${label_adds[@]+"${label_adds[@]}"}")
+    if [ "$defer_removal" -eq 1 ]; then
+        [ "$req_priority_ai" = p3 ] && [ "$reconcile" -eq 0 ] && [ "${#removes[@]}" -eq 0 ] ||
+            die 2 "--defer-triage-removal requires P3 classification without removals or reconciliation"
+    fi
 
     [ "${#adds[@]}" -gt 0 ] || [ "${#removes[@]}" -gt 0 ] ||
         [ -n "$native_type" ] || [ -n "$req_impact$req_risk$req_complexity$req_priority_ai" ] ||
@@ -1000,8 +1019,7 @@ cmd_label() {
         case "$l" in
         *,*) die 4 "refused: '$l' contains a comma — gh would split its removal" ;;
         human) human_remove=1 ;;
-        needs-triage) ;;
-        *) die 2 "--remove accepts only needs-triage or human (got '$l')" ;;
+        *) is_triage_marker "$l" || die 2 "--remove accepts only needs-triage or human (got '$l')" ;;
         esac
     done
     if [ "$human_remove" -eq 1 ]; then
@@ -1042,12 +1060,12 @@ cmd_label() {
     local allowlist
     allowlist="$(allowlist_compute "$repo" "$manifest")"
     for l in "${adds[@]+"${adds[@]}"}"; do
-        in_list "$l" "$allowlist" ||
+        request_allowed "$l" "$allowlist" ||
             die 4 "refused: '$l' is not on the triage write-allowlist"
     done
     # Removal is a write too: effective writers must grant each requested label.
     for l in "${removes[@]+"${removes[@]}"}"; do
-        in_list "$l" "$allowlist" ||
+        request_allowed "$l" "$allowlist" ||
             die 4 "refused: this repo's manifest or live fallback does not grant" \
                 "agents '$l', so triage may not remove it either"
     done
@@ -1057,7 +1075,7 @@ cmd_label() {
     local nt_explicit_add=0 nt_explicit_remove=0
     label_adds=()
     for l in "${adds[@]+"${adds[@]}"}"; do
-        if [ "$l" = "needs-triage" ]; then
+        if is_triage_marker "$l"; then
             nt_explicit_add=1
         else
             label_adds+=("$l")
@@ -1065,7 +1083,7 @@ cmd_label() {
     done
     adds=("${label_adds[@]+"${label_adds[@]}"}")
     for l in "${removes[@]+"${removes[@]}"}"; do
-        [ "$l" != "needs-triage" ] || nt_explicit_remove=1
+        is_triage_marker "$l" && nt_explicit_remove=1
     done
     [ "$nt_explicit_add" -eq 0 ] || [ "$nt_explicit_remove" -eq 0 ] ||
         die 2 "needs-triage cannot be both added and removed"
@@ -1172,7 +1190,7 @@ cmd_label() {
     }
     # plan_call's results (it assigns these; they outlive each call).
     local effective_adds=() effective_native_type="" notes=() field_writes=()
-    local pai_replace=0 tier_add="" tier_removes=() nt_add=0 nt_remove=0
+    local pai_replace=0 tier_add="" tier_removes=() nt_add=0 nt_remove=0 nt_label=""
     local label_change_adds=() label_change_removes=() org_field_writes=()
     local marker_first=0
     plan_call() {
@@ -1490,8 +1508,10 @@ cmd_label() {
 
         local nt_present=0 nt_granted=0
         nt_add=0 nt_remove=0
-        in_list needs-triage "$current" && nt_present=1
-        in_list needs-triage "$allowlist" && nt_granted=1
+        # Keep the stored spelling for the CLI's removal lookup.
+        nt_label="$(grep -ixF needs-triage <<<"$current" || true)"
+        [ -z "$nt_label" ] || nt_present=1
+        grep -iqxF needs-triage <<<"$allowlist" && nt_granted=1
         local missing_text
         missing_text="$(printf '%s; ' "${missing[@]+"${missing[@]}"}")"
         missing_text="${missing_text%; }"
@@ -1524,7 +1544,10 @@ cmd_label() {
                 die 6 "refused: needs-triage is derived — every required axis is" \
                     "present, so it is not added"
             if [ "$nt_present" -eq 1 ]; then
-                if [ "$nt_granted" -eq 1 ]; then
+                if [ "$defer_removal" -eq 1 ]; then
+                    # file-review-finding verifies stored metadata before --reconcile.
+                    notes+=("needs-triage: keeping until collector verification")
+                elif [ "$nt_granted" -eq 1 ]; then
                     nt_remove=1
                     notes+=("needs-triage: derived — every required axis is present")
                 else
@@ -1717,7 +1740,7 @@ cmd_label() {
             echo "DRY-RUN would remove '$l' from $repo#$issue"
         done
         [ "$nt_remove" -eq 0 ] ||
-            echo "DRY-RUN would remove 'needs-triage' from $repo#$issue"
+            echo "DRY-RUN would remove '$nt_label' from $repo#$issue"
         return 0
     fi
 
@@ -2076,10 +2099,10 @@ cmd_label() {
     fi
     if [ "$nt_remove" -eq 1 ]; then
         before_mutation
-        gh issue edit "$issue" --repo "$repo" --remove-label needs-triage \
+        gh issue edit "$issue" --repo "$repo" --remove-label "$nt_label" \
             >/dev/null </dev/null ||
             die 1 "write failed: gh issue edit $repo#$issue"
-        echo "APPLIED remove 'needs-triage' from $repo#$issue"
+        echo "APPLIED remove '$nt_label' from $repo#$issue"
     fi
 }
 

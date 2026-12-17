@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // devflow-run-profiles-v1
 // devflow-schema-v3-scopes-v1
+// devflow-rigor-by-risk-v1
+// devflow-finder-evidence-v1
 // dev-flow-capability: merge-base-absent-v1
 // (The marker trusted callers select a governing copy by — dev-flow-support
 // SKILL.md, step 0, "First adoption". Keep the line exact.)
@@ -44,8 +46,10 @@
 //     0  resolved, with no cross-validation errors
 //     1  refused: an operating shape that is neither v2 nor v3, an
 //        undecodable merge base, an invalid v2 or v3 policy, an option the
-//        governing shape does not take (--run against v3; --profile, --lanes
-//        or --max-in-flight against anything but v3), or a hard
+//        governing shape does not take (--run against v3; --profile, --lanes,
+//        --max-in-flight, --orchestration-rigor, --risk-at-start,
+//        --risk-accepted, --risk-decrease-confirmed or --finder-evidence against anything but
+//        v3), or a hard
 //        cross-validation error
 //     2  usage error (including a malformed tier input), or a file could not
 //        be read or parsed. A --policy path with no entry in an existing
@@ -53,10 +57,12 @@
 //        parent that is missing, dangling or not a directory, exits 2.
 //     3  resolved, but cross-validation was indeterminate, or the issue's
 //        derived Tier could not be computed where it decides the implementer.
-//        A governing schema v3 policy always exits 3 (harmon-devkit#2261):
+//        A valid schema v3 policy still exits 3 (harmon-devkit#2261):
 //        its output is the `orchestration` and `run` scopes, every value a
-//        { value, source } pair, and v3 registry cross-validation, tier
-//        offsets, breadth and gates are not resolved yet (see resolveV3).
+//        { value, source } pair, and full registry cross-validation, tier
+//        offsets and gates are not resolved yet (see resolveV3).
+//        Its rigor follows the issue's Risk as of the orchestration's start
+//        (harmon-devkit#2262), reported under `run.risk` and `exceptions`.
 //        A stage entry point (resolveStagePolicy) stops on that as
 //        indeterminate rather than refusing the file (harmon-devkit#2268).
 //
@@ -1465,11 +1471,141 @@ export function registryShapeErrors(registryDoc) {
   return errors;
 }
 
+// Malformed registry objects can shadow toString and break implicit conversion.
+function formatFinderField(value) {
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+// Kind constrains the stage even when a registry's stages list is too broad.
+// Keep the surface check for older, kind-less registry snapshots. Availability
+// evidence chooses among candidates and cannot grant a new stage capability.
+function checkFinder(stage, slug, finder, errors, governingInputs, added = false) {
+  const action = added ? "per-run selection adds" : "finders/finder_fallbacks includes";
+  const label = `[stage.${stage}] ${action} "${slug}"`;
+  if (!finder) {
+    errors.push(`[stage.${stage}] ${added ? action : "references"} unknown finder "${slug}"`);
+    return;
+  }
+  if (PRE_PR_STAGES.has(stage) && finder.surface === "pr-cloud") {
+    errors.push(`${label}, whose surface is pr-cloud, on a pre-PR stage`);
+  }
+  // lane_pr is the v3 name for the registry's integration stage.
+  const slot = stage === "lane_pr" ? "integration" : stage;
+  if (finder.kind !== undefined) {
+    const compatible = finder.kind === "pr" ? slot === "integration"
+      : ["cli", "agent"].includes(finder.kind) && CONFIDENCE_STAGES.includes(slot) && finder.role === STAGE_ROLES[slot];
+    if (!compatible) errors.push(`${label}, whose kind "${formatFinderField(finder.kind)}" and role "${formatFinderField(finder.role)}" cannot run here`);
+  }
+  if (Array.isArray(finder.stages) && !finder.stages.includes(slot)) {
+    errors.push(`${label}, whose registry entry permits only stage(s) ${finder.stages.map(formatFinderField).join(", ")}`);
+  }
+  if (finder.kind === "agent") {
+    const prompt = finder.prompt_file;
+    if (typeof prompt !== "string" || !prompt.trim() || /[\\:\x00-\x1f]/.test(prompt) ||
+        prompt.split("/").some((part) => !part || part === "." || part === "..")) {
+      errors.push(`${label} without a repository-relative prompt_file`);
+    } else {
+      governingInputs?.add(prompt);
+    }
+  }
+}
+
+// v3 keeps the authored lists separate from its selected breadth. Check every
+// primary and fallback, including lane PR entries. Record eligibility by
+// stage so a rejection for one slot cannot exclude the same ID elsewhere.
+export function crossValidateV3Finders(doc, registryDoc, governingInputs, rejected = new Map()) {
+  // List syntax belongs to the policy. Only lookup needs a usable registry.
+  const errors = registryDoc === undefined ? [] : registryShapeErrors(registryDoc);
+  const bySlug = registryDoc !== undefined && !errors.length
+    ? new Map((registryDoc.finders ?? []).map((f) => [f.slug, f]))
+    : null;
+  for (const [stage, table] of Object.entries(doc.stage ?? {})) {
+    const slugs = new Set();
+    for (const key of ["finders", "finder_fallbacks", "finder"]) {
+      if (table?.[key] === undefined) continue;
+      if (!Array.isArray(table[key])) {
+        errors.push(`[stage.${stage}].${key} must be an array`);
+        continue;
+      }
+      for (const [index, entry] of table[key].entries()) {
+        const slug = key === "finder" ? entry?.id : entry;
+        if (typeof slug !== "string" || !slug.trim()) {
+          errors.push(`[stage.${stage}].${key}[${index}]${key === "finder" ? ".id" : ""} must be a non-empty string`);
+          continue;
+        }
+        slugs.add(slug);
+      }
+    }
+    if (bySlug) {
+      const invalid = new Set();
+      for (const slug of slugs) {
+        const before = errors.length;
+        checkFinder(stage, slug, bySlug.get(slug), errors, governingInputs);
+        if (errors.length > before) invalid.add(slug);
+      }
+      rejected.set(stage, invalid);
+    }
+  }
+  return errors;
+}
+
+// The optional fields of $defs.strategy_profile, checked against the schema
+// by the conformance suite. A strategy's table name never determines its shape.
+const TOPOLOGY_SPECIFIC_FIELDS = Object.freeze(["coordination", "selection", "synthesis", "min_agents", "distinct_families"]);
+export const TOPOLOGY_FIELDS = Object.freeze({
+  "single-agent": Object.freeze([]),
+  "lead-and-workers": Object.freeze(["coordination", "min_agents"]),
+  "independent-proposals": TOPOLOGY_SPECIFIC_FIELDS,
+  "human-directed": Object.freeze([]),
+});
+
+// V2 budgets include the lead. V3 budgets cover only the lane's sub-agents.
+function strategyBudgetErrors(strategy, breadth, breadthName, { countLead }) {
+  const { name, topology, min_agents: minAgents, synthesis, coordination } = strategy ?? {};
+  const topologies = Object.keys(TOPOLOGY_FIELDS);
+  if (!topologies.includes(topology)) {
+    const choices = `${topologies.slice(0, -1).join(", ")} or ${topologies.at(-1)}`;
+    return [`[strategy.${name}].topology must be ${choices}, got ${JSON.stringify(topology) ?? "missing"}`];
+  }
+  const allowed = TOPOLOGY_FIELDS[topology];
+  const errors = [];
+  for (const field of TOPOLOGY_SPECIFIC_FIELDS) {
+    if (strategy[field] !== undefined && !allowed.includes(field)) {
+      errors.push(`[strategy.${name}].${field} is not allowed with topology ${topology}`);
+    }
+  }
+  if (errors.length || !allowed.includes("min_agents")) return errors;
+  if (coordination !== undefined && coordination !== "parallel-when-independent") {
+    errors.push(`[strategy.${name}].coordination must be "parallel-when-independent" or absent, got ${JSON.stringify(coordination)}`);
+  }
+  if (synthesis !== undefined && typeof synthesis !== "boolean") {
+    errors.push(`[strategy.${name}].synthesis must be a boolean, got ${JSON.stringify(synthesis)}`);
+  }
+  if (!Number.isInteger(minAgents) || minAgents < 1) {
+    errors.push(`[strategy.${name}].min_agents must be a positive integer, got ${JSON.stringify(minAgents)}`);
+    return errors;
+  }
+  const agents = topology === "lead-and-workers" && !countLead ? minAgents - 1 : minAgents;
+  const requiredRuns = synthesis === true ? agents + 1 : agents;
+  const { max_parallel_agents: maxParallel, max_agent_runs: maxRuns } = breadth;
+  const unmet = [];
+  if (maxRuns < requiredRuns) unmet.push(`max_agent_runs >= ${requiredRuns}`);
+  if (coordination === "parallel-when-independent" && maxParallel < agents) unmet.push(`max_parallel_agents >= ${agents}`);
+  if (unmet.length) {
+    errors.push(
+      `strategy "${name}" (min_agents=${minAgents}, coordination=${coordination ?? "sequential"}` +
+        `${allowed.includes("synthesis") ? `, synthesis=${synthesis === true}` : ""}) is incompatible with ` +
+        `[breadth.${breadthName}] (max_parallel_agents=${maxParallel}, max_agent_runs=${maxRuns}): needs ${unmet.join(" and ")}`,
+    );
+  }
+  return errors;
+}
+
 export function crossValidate(
   resolved,
   registryDoc,
   taskTargets,
-  { registryRequired = true, registrySupplied = registryDoc !== null && registryDoc !== undefined } = {},
+  { registryRequired = true, registrySupplied = registryDoc !== null && registryDoc !== undefined, governingInputs } = {},
 ) {
   const errors = [];
 
@@ -1533,58 +1669,7 @@ export function crossValidate(
     errors.push(`[stage.integration] has no finders configured but [rounds.${resolved.rounds.policy}].integration is ${integrationCap} (> 0)`);
   }
 
-  // specs/dev-flow-v2.md § strategy (verbatim): "Orchestrate requires
-  // max_agent_runs >= min_agents and, only under parallel coordination,
-  // max_parallel_agents >= min_agents; sequential dispatch needs only the
-  // run coverage... A council requiring N distinct families likewise
-  // requires... max_agent_runs >= N, plus max_parallel_agents >= N only
-  // under parallel coordination. A council with synthesis = true requires
-  // max_agent_runs >= N + 1 for the fresh synthesis dispatch." Registry-
-  // independent (only resolved.strategy/resolved.breadth), so — like the
-  // checks above — this runs unconditionally. Shepherd-stage cloud finding
-  // (round 2, about round 1's own anchor-rule check), confirmed: the
-  // original formula — carrying a maintainer-relayed simplification, not
-  // this spec's own precise text — required max_parallel_agents >=
-  // min_agents and (for council) the +1 run UNCONDITIONALLY, rejecting a
-  // valid sequential orchestrate or a non-synthesizing council that the
-  // spec's own topology/synthesis-conditional rule permits. Other
-  // strategies (solo, plan, plan-approved, human-led) declare no
-  // min_agents and are unaffected.
-  if (resolved.strategy && (resolved.strategy.name === "orchestrate" || resolved.strategy.name === "council")) {
-    const { name, min_agents: minAgents, synthesis, coordination } = resolved.strategy;
-    // `coordination`/`synthesis` decide which anchor-rule constraints apply
-    // — a malformed value must be REJECTED, never silently read as the
-    // absent/default case. Shepherd-stage cloud finding (round 3),
-    // confirmed: resolveStrategy spreads a [strategy.*] table with zero
-    // validation, so a typo'd `coordination = "parallel-when-indpendent"`
-    // or a string `synthesis = "true"` compared with strict `===` silently
-    // fell through to "sequential"/"no extra run needed" — the SAFER-
-    // LOOKING branch, not the one the author's malformed value actually
-    // asked for — letting a required breadth check be bypassed by a typo.
-    if (coordination !== undefined && coordination !== "parallel-when-independent") {
-      errors.push(`[strategy.${name}].coordination must be "parallel-when-independent" or absent, got ${JSON.stringify(coordination)}`);
-    }
-    if (name === "council" && synthesis !== undefined && typeof synthesis !== "boolean") {
-      errors.push(`[strategy.council].synthesis must be a boolean, got ${JSON.stringify(synthesis)}`);
-    }
-    if (!Number.isInteger(minAgents) || minAgents < 1) {
-      errors.push(`[strategy.${name}].min_agents must be a positive integer, got ${JSON.stringify(minAgents)}`);
-    } else {
-      const isParallel = coordination === "parallel-when-independent";
-      const requiredRuns = name === "council" && synthesis === true ? minAgents + 1 : minAgents;
-      const { max_parallel_agents: maxParallel, max_agent_runs: maxRuns, policy: breadthPolicy } = resolved.breadth;
-      const unmet = [];
-      if (maxRuns < requiredRuns) unmet.push(`max_agent_runs >= ${requiredRuns}`);
-      if (isParallel && maxParallel < minAgents) unmet.push(`max_parallel_agents >= ${minAgents}`);
-      if (unmet.length > 0) {
-        errors.push(
-          `strategy "${name}" (min_agents=${minAgents}, coordination=${coordination ?? "sequential"}` +
-            `${name === "council" ? `, synthesis=${synthesis === true}` : ""}) is incompatible with ` +
-            `[breadth.${breadthPolicy}] (max_parallel_agents=${maxParallel}, max_agent_runs=${maxRuns}): needs ${unmet.join(" and ")}`,
-        );
-      }
-    }
-  }
+  errors.push(...strategyBudgetErrors(resolved.strategy, resolved.breadth, resolved.breadth.policy, { countLead: true }));
 
   // Supplied-ness is tracked apart from the parsed value: a --registry file
   // holding null, false, 0 or "" was supplied, and is refused as not an
@@ -1705,28 +1790,8 @@ export function crossValidate(
     }
 
     for (const [stage, s] of Object.entries(resolved.stages)) {
-      const allFinders = [...s.finders, ...s.finder_fallbacks];
-      for (const slug of allFinders) {
-        const finder = finderBySlug.get(slug);
-        if (!finder) {
-          errors.push(`[stage.${stage}] references unknown finder "${slug}"`);
-          continue;
-        }
-        if (PRE_PR_STAGES.has(stage) && finder.surface === "pr-cloud") {
-          errors.push(
-            `[stage.${stage}] finders/finder_fallbacks includes "${slug}", whose surface is pr-cloud, on a pre-PR stage`,
-          );
-        }
-        // A finder's own registry entry may restrict which stages it may
-        // serve (agent-registry.json #635/PR #713's finder.stages) — review
-        // round 2, confirmed: existence and the pr-cloud check alone let a
-        // finder configured for a DIFFERENT stage (e.g. challenge-only) be
-        // dispatched here anyway. Absent (registries predating this field)
-        // means unrestricted, matching every other additive field in this
-        // family.
-        if (Array.isArray(finder.stages) && !finder.stages.includes(stage)) {
-          errors.push(`[stage.${stage}] finders/finder_fallbacks includes "${slug}", whose registry entry permits only stage(s) ${finder.stages.join(", ")}`);
-        }
+      for (const slug of [...s.finders, ...s.finder_fallbacks]) {
+        checkFinder(stage, slug, finderBySlug.get(slug), errors, governingInputs);
       }
       if (s.pool) {
         // An empty pool is reported above, independent of the registry.
@@ -1763,7 +1828,7 @@ export function crossValidate(
     // be statically proven distinct from another broker's choice, so
     // counting it here would risk silently accepting an unsatisfiable
     // pool, the opposite of what this check exists to catch.
-    if (resolved.strategy?.name === "council" && resolved.strategy.distinct_families === true && Number.isInteger(resolved.strategy.min_agents)) {
+    if (resolved.strategy?.topology === "independent-proposals" && resolved.strategy.distinct_families === true && Number.isInteger(resolved.strategy.min_agents)) {
       const requiredFamilies = resolved.strategy.min_agents;
       const configuredPool = resolved.stages.implement.pool;
       const eligibleSlugs = Array.isArray(configuredPool)
@@ -1776,7 +1841,7 @@ export function crossValidate(
       }
       if (eligibleFamilies.size < requiredFamilies) {
         errors.push(
-          `[strategy.council].distinct_families requires ${requiredFamilies} distinct eligible families in the implement-stage pool, ` +
+          `[strategy.${resolved.strategy.name}].distinct_families requires ${requiredFamilies} distinct eligible families in the implement-stage pool, ` +
             `but only ${eligibleFamilies.size} (${[...eligibleFamilies].join(", ") || "none"}) are available from fixed-family harnesses`,
         );
       }
@@ -1837,11 +1902,23 @@ export function resolveV2(doc, opts = {}) {
 // default_* value). An operator value records what it replaced under
 // `overrides`, so an operator instruction is always visible as one.
 //
-// Deliberately partial. Breadth, gates and the checker tier keys are reported
-// exactly as the file has them: Risk-derived rigor (#2262), tier offsets
-// (#2263), breadth (#2264) and gates (#2265) give them meaning. So a v3
-// resolution always carries an `indeterminate` entry, and the CLI exits 3 for
-// it, never 0.
+// Deliberately partial. Gates and the checker tier keys are reported exactly
+// as the file has them until #2263 and #2265. A v3 resolution always carries an
+// `indeterminate` entry, and the CLI exits 3 for it, never 0.
+//
+// Rigor follows the issue's Risk (harmon-devkit#2262, spec § "Rigor
+// resolution"). First match wins: an operator instruction for the issue, one
+// for the orchestration, the selected profile's rigor, a trusted rigor:*
+// label, [rigor.by_risk] of the effective Risk, then default_rigor. The
+// effective Risk is the Risk the issue had when the orchestration started: a
+// later increase applies at once, a later decrease only when the maintainer
+// confirms that exact value. It is the one value every Risk-keyed safeguard
+// reads — the derived rigor, landing alone and the ultrareview
+// recommendation — so an orchestration cannot lower any of them by
+// reclassifying an issue it executes. `exceptions` lists what the opening
+// announcement and the exceptions report must show: every rigor that differs
+// from the derived level, every run below default_rigor, every ignored
+// decrease, and a start value that was never supplied.
 //
 // A stage accepts a v3 policy (harmon-devkit#2268): `detect` reports it as
 // shape `v3`, every vendored policy-contract.json lists version 3 beside 2,
@@ -1874,10 +1951,24 @@ const V3_MOVED_KEYS = {
   "rigor:implementer_tier": "implementer_tier is not a schema v3 rigor key: the issue's Tier chooses the implementer, and implementer_tier_bump is the opt-in",
   "rounds:remediation": "remediation is renamed fix_pushes in schema v3",
 };
-const V3_TIER_INPUT_OPTIONS = { tierOverrides: "--tier-overrides", tierLabels: "--tier-labels", issueTier: "--risk/--complexity/--stored-tier", pinnedTier: "--pinned-tier" };
+// The v3-only options, as library key → CLI flag. Each is refused against a
+// governing policy that is not v3, and never handed to a candidate of the
+// other shape (candidateOptions).
+const V3_ONLY_OPTIONS = [
+  ["profile", "--profile"], ["lanes", "--lanes"], ["maxInFlight", "--max-in-flight"],
+  ["orchestrationRigor", "--orchestration-rigor"], ["startRisk", "--risk-at-start"],
+  ["riskDecreaseConfirmed", "--risk-decrease-confirmed"], ["riskAccepted", "--risk-accepted"],
+  ["finderEvidence", "--finder-evidence"],
+];
+// How an unset Risk is spelled where a Risk is an input value: the start
+// value and the confirmed value. Off RISK_SCALE, so it never names a level.
+export const RISK_UNSET = "none";
+// What the effective Risk governs. #2262 resolves the value; the batch work
+// (#2266) and the batch PR resolve the two thresholds it is compared with.
+const RISK_SAFEGUARDS = Object.freeze(["rigor", "alone_at_risk", "recommend_ultrareview_at_risk"]);
 const V3_INDETERMINATE =
-  "indeterminate: schema v3 is resolved for its orchestration and run scopes only — registry cross-validation, " +
-  "tier offsets, breadth and gate semantics are not resolved yet (harmon-devkit#2263, #2264, #2265)";
+  "indeterminate: schema v3 is resolved for its orchestration and run scopes only — full registry cross-validation, " +
+  "tier offsets and gate semantics are not resolved yet (harmon-devkit#2263, #2265)";
 
 export function isV3Policy(doc) {
   return doc !== null && typeof doc === "object" && doc.schema_version === V3_POLICY_SCHEMA_VERSION;
@@ -1886,8 +1977,7 @@ export function isV3Policy(doc) {
 // The v3-only options mean nothing to a v2 (or built-in) policy; refuse them
 // rather than resolve as if they had not been given.
 function refuseV3Options(opts) {
-  const given = [["profile", "--profile"], ["lanes", "--lanes"], ["maxInFlight", "--max-in-flight"]]
-    .filter(([key]) => opts[key] !== undefined).map(([, flag]) => flag);
+  const given = V3_ONLY_OPTIONS.filter(([key]) => opts[key] !== undefined).map(([, flag]) => flag);
   if (given.length > 0) {
     throw new PolicyError(`${given.join(", ")} select schema v3 orchestration settings, but the governing policy is not schema_version 3`);
   }
@@ -1929,12 +2019,380 @@ function v3TableEntries(table, source) {
   return Object.fromEntries(Object.entries(table).map(([key, value]) => [key, v3Entry(value, source)]));
 }
 
+// The caller supplies a snapshot of usable finders, keyed by slug with their
+// actual family as the value. A configured name alone proves neither fact.
+// Keep the first finder of each other family, then fill from the remaining
+// families in preference order, using the implementer's family last on ties.
+function selectV3Finders(list, count, { implementer_family: implementer, available }) {
+  const seen = new Set();
+  const distinct = [], repeated = [], own = [];
+  for (const id of list) {
+    if (!Object.hasOwn(available, id)) continue;
+    const family = available[id];
+    if (family === implementer) own.push(id);
+    else if (seen.has(family)) repeated.push(id);
+    else {
+      distinct.push(id);
+      seen.add(family);
+    }
+  }
+  // The first own-family finder still adds a distinct family.
+  return [...distinct, ...own.slice(0, 1), ...repeated, ...own.slice(1)].slice(0, count);
+}
+
+// Only these internal reporting paths collect errors that ordinary library
+// callers must receive as PolicyError. Candidate diagnostics never govern.
+const V3_REPORT = Symbol("v3-report");
+
+function resolveV3Breadth(doc, pick, table, rounds, evidence, { warnings, exceptions, indeterminate, rejected, validation, report }) {
+  const keys = ["challenge_finders", "review_finders", "max_parallel_agents", "max_agent_runs"];
+  const mode = Object.hasOwn(doc.breadth, "on_shortfall") ? doc.breadth.on_shortfall : "disclose";
+  if (!["disclose", "refuse"].includes(mode)) throw new PolicyError('[breadth].on_shortfall must be "disclose" or "refuse"');
+  const lists = {};
+  for (const stage of CONFIDENCE_STAGES) {
+    const path = `[stage.${stage}].finders`;
+    const list = resolveStageArray(doc.stage?.[stage]?.finders, path, []);
+    if (new Set(list).size !== list.length || list.some((id) => typeof id !== "string" || !id.trim())) {
+      throw new PolicyError(`${path} must contain distinct nonempty finder names`);
+    }
+    lists[stage] = list;
+  }
+  // Configuration warnings cover every level, independent of this machine
+  // and of the level selected for this run.
+  for (const [name, level] of Object.entries(doc.breadth)) {
+    if (name === "on_shortfall") continue;
+    const path = `[breadth.${name}]`;
+    requireExactTable(level, keys, path);
+    for (const key of keys) {
+      if (!Number.isSafeInteger(level[key]) || level[key] < 1) throw new PolicyError(`${path}.${key} must be a positive integer`);
+    }
+    for (const stage of CONFIDENCE_STAGES) {
+      const requested = level[`${stage}_finders`];
+      const configured = lists[stage].length;
+      if (configured < requested) warnings.push({
+        code: "finder-list-short", stage, breadth: name, configured, requested,
+        message: `[stage.${stage}] lists ${configured} finders but ${path} requests ${requested}`,
+      });
+    }
+  }
+  if (evidence !== undefined) {
+    requireExactTable(evidence, ["implementer_family", "available"], "finderEvidence");
+    if (!isPlainTable(evidence.available) || [evidence.implementer_family, ...Object.values(evidence.available)]
+      .some((family) => typeof family !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(family))) {
+      throw new PolicyError("finderEvidence requires an implementer_family slug and an available map of finder IDs to family slugs");
+    }
+  }
+  const breadth = {
+    table: pick, ...v3TableEntries(table, pick.source),
+    on_shortfall: v3Entry(mode, "default"),
+    budget_scope: v3Entry("Only sub-agents started for the lane's own work, excluding flow-dispatched passes", "derived"),
+  };
+  // Report both stages even when the first one already refuses a shortfall.
+  const errors = [];
+  for (const stage of CONFIDENCE_STAGES) {
+    if (rounds[stage] === 0) continue;
+    const requested = table[`${stage}_finders`];
+    const configured = lists[stage].length;
+    if (evidence === undefined && configured > 0) {
+      if (mode === "refuse" && configured < requested) {
+        errors.push(`[stage.${stage}] finder shortfall: ${configured} configured of ${requested} requested`);
+      } else {
+        indeterminate.push(`indeterminate: [stage.${stage}] finder availability unknown without finder evidence`);
+      }
+      continue;
+    }
+    // Only primaries define slots. Fallbacks substitute after a runtime retry.
+    const eligible = lists[stage].filter((id) => !rejected.get(stage)?.has(id));
+    const selected = evidence === undefined ? [] : selectV3Finders(eligible, requested, evidence);
+    if (!selected.length) {
+      errors.push(`[stage.${stage}] finder unavailable: no usable finder for a positive cap`);
+      continue;
+    }
+    // With a malformed registry no IDs have been rejected yet. The evidence
+    // is an upper bound: it can prove a shortage but cannot prove eligibility.
+    const shortfall = selected.length < requested
+      ? `[stage.${stage}] finder shortfall: ${selected.length} usable of ${requested} requested` : null;
+    if (!validation.indeterminate.length) breadth[`${stage}_selected`] = v3Entry(selected, "derived");
+    if (shortfall && mode === "refuse") {
+      errors.push(shortfall);
+    } else if (validation.indeterminate.length) {
+      indeterminate.push(`indeterminate: [stage.${stage}] finder availability unknown with a malformed registry`);
+    } else if (shortfall) {
+      exceptions.push({ code: "finder-shortfall", stage, requested, selected, message: shortfall });
+    }
+  }
+  // Preserve structured registry diagnostics on invalid configurations,
+  // even when excluding a rejected primary leaves no usable finder.
+  if (errors.length && (report !== "cli" || evidence === undefined || !validation.errors.length)) throw new PolicyError(errors.join("; "));
+  validation.errors.push(...errors);
+  return breadth;
+}
+
+// The values a Risk input (the start value, a confirmed decrease) may take.
+export const RISK_INPUT_VALUES = Object.freeze([...RISK_SCALE, RISK_UNSET]);
+
+function checkRiskInput(value, what) {
+  if (RISK_INPUT_VALUES.includes(value)) return value;
+  throw new PolicyError(`${what} must be one of [${RISK_INPUT_VALUES.join(", ")}], got ${JSON.stringify(value)}`);
+}
+
+// [rigor.by_risk]: every Risk, each naming a level on rigor_order that has its
+// own [rigor.<level>] table. Checked on every resolution, not only when a
+// Risk selects the entry, so a broken map never waits for the issue that
+// reaches it.
+function validateByRisk(doc) {
+  const byRisk = doc.rigor?.by_risk;
+  if (byRisk === undefined) throw new PolicyError("schema v3 policy has no [rigor.by_risk] table");
+  requireExactTable(byRisk, RISK_SCALE, "[rigor.by_risk]");
+  for (const risk of RISK_SCALE) {
+    const level = byRisk[risk];
+    if (typeof level !== "string" || !doc.rigor_order.includes(level)) {
+      throw new PolicyError(`[rigor.by_risk].${risk} must name a level on rigor_order (${doc.rigor_order.join(", ")}), got ${JSON.stringify(level)}`);
+    }
+    if (!isPlainTable(doc.rigor[level])) {
+      throw new PolicyError(`[rigor.by_risk].${risk} names "${level}", which has no [rigor.${level}] table`);
+    }
+  }
+  return byRisk;
+}
+
+// The effective Risk (spec § "Rigor resolution"): the Risk as of the
+// orchestration's start, raised at once by a later increase and lowered only
+// by a decrease the maintainer confirmed to exactly the current value. Raise
+// and decrease are decided by RISK_SCALE rank alone, an unset Risk ranking
+// below every value. A decrease is measured from the higher of the start Risk
+// and the accepted Risk (the high-water of raises this orchestration already
+// applied), so falling back from an applied raise is a decrease too. Without
+// a start value the current Risk is used and the gap is reported, because a
+// decrease cannot be detected.
+//
+// One rigor-only hold sits beside it: an issue with no Risk at the start ran
+// at default_rigor, so a first Risk that derives a lower level holds the rigor
+// at default_rigor until the maintainer confirms that Risk. The effective Risk
+// itself still rises, for landing alone and the ultrareview recommendation.
+function resolveEffectiveRisk(doc, byRisk, opts) {
+  const exceptions = [];
+  const warnings = [];
+  const indeterminate = [];
+  // The current Risk is --risk: absent means unset, and any value off
+  // RISK_SCALE (the `conflict` sentinel, a literal "none") is unknowable, as
+  // it is for the derived Tier.
+  const rawCurrent = opts.issueTier?.risk;
+  const currentUnset = rawCurrent === undefined || rawCurrent === null;
+  const current = currentUnset ? RISK_UNSET : rawCurrent;
+  const currentKnown = currentUnset || RISK_SCALE.includes(current);
+  let start = null;
+  if (opts.startRisk !== undefined) {
+    const input = opts.startRisk;
+    if (!isPlainTable(input)) throw new PolicyError("startRisk must be { value, actor, trusted }");
+    const unknown = Object.keys(input).filter((key) => !["value", "actor", "trusted"].includes(key));
+    if (unknown.length > 0) throw new PolicyError(`startRisk has unknown key(s) ${unknown.join(", ")}`);
+    checkRiskInput(input.value, "the Risk at the orchestration's start");
+    if (input.actor !== undefined && input.actor !== null && (typeof input.actor !== "string" || input.actor.length === 0)) {
+      throw new PolicyError(`the actor that set the start Risk must be a non-empty login, got ${JSON.stringify(input.actor)}`);
+    }
+    if (input.trusted !== undefined && typeof input.trusted !== "boolean") {
+      throw new PolicyError(`whether the start Risk's actor is trusted must be a boolean, got ${JSON.stringify(input.trusted)}`);
+    }
+    start = { value: input.value, actor: input.actor ?? null, trusted: input.trusted === true };
+  }
+  const confirmed = opts.riskDecreaseConfirmed === undefined ? null : checkRiskInput(opts.riskDecreaseConfirmed, "the confirmed Risk decrease");
+  // The accepted Risk: the highest Risk a raise during this orchestration
+  // already applied. It is always a Risk value, and only meaningful beside a
+  // start value.
+  let accepted = null;
+  if (opts.riskAccepted !== undefined) {
+    if (!RISK_SCALE.includes(opts.riskAccepted)) {
+      throw new PolicyError(`the accepted Risk must be one of [${RISK_SCALE.join(", ")}], got ${JSON.stringify(opts.riskAccepted)}`);
+    }
+    if (start === null) throw new PolicyError("the accepted Risk needs the Risk at the orchestration's start");
+    accepted = opts.riskAccepted;
+  }
+  const rank = (risk) => (risk === RISK_UNSET ? -1 : RISK_SCALE.indexOf(risk));
+  const levelRank = (level) => doc.rigor_order.indexOf(level);
+  const shown = (risk) => (risk === RISK_UNSET ? null : risk);
+  const named = (risk) => (risk === RISK_UNSET ? "unset" : risk);
+  // The Risk a decrease is measured from, and where it came from.
+  const [base, baseSource] = start === null ? [null, null]
+    : accepted !== null && rank(accepted) > rank(start.value) ? [accepted, "accepted"] : [start.value, "start"];
+
+  let effective;
+  let source;
+  let ignored = null;
+  let confirmedDecrease = null;
+  let heldAtDefault = null;
+  let confirmationUsed = false;
+  if (!currentKnown) {
+    indeterminate.push(
+      `indeterminate: the current Risk ${JSON.stringify(rawCurrent)} is not one of [${RISK_SCALE.join(", ")}]; ` +
+        (start === null ? "no Risk can be derived, so default_rigor applies"
+          : `${baseSource === "accepted" ? `the accepted Risk ${named(base)}, raised during the orchestration,` : `the Risk at the orchestration's start, ${named(base)},`} ` +
+            "governs, and an increase since then cannot be applied"),
+    );
+  }
+  if (start === null) {
+    exceptions.push({
+      code: "risk-start-missing",
+      message: "the Risk at the orchestration's start was not supplied (--risk-at-start); the current Risk governs, so a decrease since the start cannot be detected",
+    });
+    indeterminate.push("indeterminate: the Risk at the orchestration's start was not supplied (--risk-at-start), so a decrease since the start cannot be detected");
+    [effective, source] = currentKnown ? [current, "current"] : [RISK_UNSET, "indeterminate"];
+  } else if (!currentKnown) {
+    [effective, source] = [base, baseSource];
+  } else if (rank(current) >= rank(base)) {
+    [effective, source] = [current, current === base ? baseSource : "current"];
+  } else if (confirmed === current) {
+    [effective, source] = [current, "confirmed"];
+    confirmationUsed = true;
+    confirmedDecrease = { from: shown(base), to: shown(current) };
+    warnings.push({
+      code: "risk-decrease-confirmed",
+      message: `the maintainer confirmed the Risk decrease from ${named(base)} to ${named(current)} since the orchestration's start; ${named(current)} governs`,
+    });
+  } else {
+    [effective, source] = [base, baseSource];
+    ignored = { from: shown(base), to: shown(current) };
+    const from = baseSource === "accepted"
+      ? `Risk was raised to ${named(base)} during the orchestration`
+      : `Risk was ${named(base)} when the orchestration started${start.actor ? ` (set by ${start.actor})` : ""}`;
+    exceptions.push({
+      code: "risk-decrease-ignored",
+      from: ignored.from,
+      to: ignored.to,
+      message: `${from} and is now ${named(current)}; ` +
+        `the decrease is ignored until the maintainer confirms it, so ${named(base)} still governs the rigor, landing alone and the ultrareview recommendation`,
+    });
+  }
+  // The default_rigor hold: the issue ran at default_rigor at the start.
+  if (start !== null && start.value === RISK_UNSET && effective !== RISK_UNSET &&
+      levelRank(byRisk[effective]) < levelRank(doc.default_rigor)) {
+    if (confirmed === effective) {
+      confirmationUsed = true;
+      warnings.push({
+        code: "rigor-hold-released",
+        message: `the maintainer confirmed the first Risk ${effective}, so its level ${byRisk[effective]} applies below default_rigor ${doc.default_rigor}`,
+      });
+    } else {
+      heldAtDefault = { risk: effective, level: byRisk[effective], default_rigor: doc.default_rigor };
+      exceptions.push({
+        code: "rigor-held-at-default",
+        risk: effective,
+        level: byRisk[effective],
+        default_rigor: doc.default_rigor,
+        message: `the issue had no Risk when the orchestration started, so it ran at default_rigor ${doc.default_rigor}; its Risk ${effective} derives ${byRisk[effective]}, ` +
+          `below that, so the rigor holds at ${doc.default_rigor} until the maintainer confirms ${effective}`,
+      });
+    }
+  }
+  if (confirmed !== null && !confirmationUsed) {
+    warnings.push({
+      code: "risk-confirmation-unused",
+      message: `the confirmed Risk decrease to ${named(confirmed)} does not match a decrease since the orchestration's start, so it changes nothing`,
+    });
+  }
+  const risk = {
+    current: currentKnown ? shown(current) : rawCurrent,
+    start: start === null ? null : { value: shown(start.value), actor: start.actor, trusted: start.trusted },
+    accepted,
+    effective: { value: shown(effective), source },
+    ignored_decrease: ignored,
+    confirmed_decrease: confirmedDecrease,
+    held_at_default: heldAtDefault,
+    governs: [...RISK_SAFEGUARDS],
+  };
+  const derived = effective === RISK_UNSET || heldAtDefault !== null
+    ? v3Entry(doc.default_rigor, "default")
+    : v3Entry(byRisk[effective], "derived");
+  return { risk, derived, exceptions, warnings, indeterminate };
+}
+
+// The rigor ladder, first match wins: an operator instruction for the issue,
+// one for the orchestration, the profile's rigor, a trusted label, then the
+// derived level (from [rigor.by_risk], or default_rigor without a Risk).
+// Each rung records the one beneath it under `overrides`; an operator entry
+// names its scope.
+function selectV3Rigor(doc, opts, profile, warnings, derived) {
+  const value = opts.rigor;
+  const source = opts.rigorSource;
+  if (source !== undefined && !["operator", "label"].includes(source)) {
+    throw new PolicyError(`rigorSource must be "operator" or "label", got ${JSON.stringify(source)}`);
+  }
+  if (value === undefined && source !== undefined) throw new PolicyError("rigorSource was given without a rigor selection");
+  for (const [what, given] of [["rigor", value], ["orchestration rigor", opts.orchestrationRigor]]) {
+    if (given !== undefined && (typeof given !== "string" || given.length === 0)) {
+      throw new PolicyError(`${what} selection must be a non-empty name, got ${JSON.stringify(given)}`);
+    }
+  }
+  const fromIssueOperator = value !== undefined && (source ?? "operator") === "operator";
+  let entry = derived;
+  if (value !== undefined && !fromIssueOperator) entry = v3Entry(value, "label", entry);
+  if (profile !== null && Object.hasOwn(profile, "rigor")) {
+    if (value !== undefined && !fromIssueOperator && profile.rigor !== value) {
+      warnings.push({ code: "profile-override", message: `profile ${JSON.stringify(opts.profile)} overrides rigor ${JSON.stringify(value)} from label with ${JSON.stringify(profile.rigor)}` });
+    }
+    entry = v3Entry(profile.rigor, "profile", entry);
+  }
+  if (opts.orchestrationRigor !== undefined) {
+    // Validated even when an issue instruction outranks it: an operator typo
+    // fails loudly rather than waiting for the issue it would govern.
+    resolveRigorLevel(doc, opts.orchestrationRigor);
+    entry = { ...v3Entry(opts.orchestrationRigor, "operator", entry), scope: "orchestration" };
+  }
+  if (fromIssueOperator) entry = { ...v3Entry(value, "operator", entry), scope: "issue" };
+  return entry;
+}
+
+// What the opening announcement and the exceptions report list about a
+// lane's rigor: a level other than the derived one, in either direction, and
+// a level below default_rigor, whatever chose it.
+function v3RigorExceptions(doc, rigor, derived, risk) {
+  const exceptions = [];
+  const rank = (level) => doc.rigor_order.indexOf(level);
+  const basis = derived.source === "derived" ? `[rigor.by_risk].${risk.effective.value}`
+    : risk.held_at_default !== null ? `default_rigor, held until the maintainer confirms Risk ${risk.held_at_default.risk}`
+      : "default_rigor, the issue having no Risk";
+  if (rigor.source !== "derived" && rigor.source !== "default" && rigor.value !== derived.value) {
+    const direction = rank(rigor.value) > rank(derived.value) ? "above" : "below";
+    const chosenBy = rigor.source === "operator" ? `an operator instruction for the ${rigor.scope}` : rigor.source === "profile" ? "the selected profile" : "a rigor:* label";
+    exceptions.push({
+      code: "rigor-off-default",
+      source: rigor.source,
+      ...(rigor.scope ? { scope: rigor.scope } : {}),
+      level: rigor.value,
+      derived_level: derived.value,
+      direction,
+      message: `rigor ${rigor.value}, from ${chosenBy}, is ${direction} the derived level ${derived.value} (${basis})`,
+    });
+  }
+  if (rank(rigor.value) < rank(doc.default_rigor)) {
+    exceptions.push({
+      code: "rigor-below-default",
+      source: rigor.source,
+      level: rigor.value,
+      default_rigor: doc.default_rigor,
+      message: `rigor ${rigor.value} (${rigor.source}) is below default_rigor ${doc.default_rigor}`,
+    });
+  }
+  return exceptions;
+}
+
 /**
- * Resolve a schema v3 policy into its orchestration and run scopes.
+ * Resolve exactly the supplied schema v3 document into its orchestration and run scopes.
  * opts: profile (a [profile.*] name), lanes ("auto" or an integer),
  * maxInFlight (an integer), rigor/strategy/breadth with rigorSource/
- * strategySource ("operator" | "label"), as for v2. `run` (a v2 [run.*]
- * profile) is refused. Tier inputs are not applied and are reported as such.
+ * strategySource ("operator" | "label"), as for v2: an operator rigor is the
+ * instruction for this issue. orchestrationRigor is the operator instruction
+ * for the orchestration. The Risk inputs: issueTier.risk (the current Risk),
+ * startRisk ({ value, actor, trusted }: the Risk when the orchestration
+ * started, `value` a Risk or RISK_UNSET), riskAccepted (the highest Risk a
+ * raise during this orchestration already applied) and riskDecreaseConfirmed
+ * (the value the maintainer confirmed a decrease to). `run` (a v2 [run.*] profile) is
+ * refused. The other tier inputs are not applied and are reported as such.
+ * finderEvidence (--finder-evidence JSON file) is a machine snapshot, e.g.
+ * { implementer_family: "gpt", available: { "review-a": "gemini" } }.
+ * Omission leaves availability indeterminate. An empty map means none usable.
+ * registryDoc constrains selection to finders eligible for the stage.
+ * resolveMergeBase supplies the governing document and registry for merge-base resolution.
  */
 export function resolveV3(doc, opts = {}) {
   if (!isV3Policy(doc)) throw new PolicyError(`the policy is not schema_version ${V3_POLICY_SCHEMA_VERSION}`);
@@ -2015,11 +2473,25 @@ export function resolveV3(doc, opts = {}) {
     }
     return v3Entry(value, "label", fallback);
   };
-  const rigor = select("rigor", { value: doc.default_rigor, source: "default" });
+  resolveRigorLevel(doc, doc.default_rigor); // rigor_order and default_rigor, before by_risk reads them
+  const byRisk = validateByRisk(doc);
+  const effectiveRisk = resolveEffectiveRisk(doc, byRisk, opts);
+  warnings.push(...effectiveRisk.warnings);
+  const rigor = selectV3Rigor(doc, opts, profile, warnings, effectiveRisk.derived);
   const { level, profile: rigorTable } = resolveRigorLevel(doc, rigor.value);
+  const exceptions = [
+    ...v3RigorExceptions(doc, rigor, effectiveRisk.derived, effectiveRisk.risk),
+    ...effectiveRisk.exceptions,
+  ];
+  // The default_rigor hold describes the rigor only when the Risk chose it:
+  // when an operator, profile or label level wins, nothing is held.
+  if (rigor.source !== "derived" && rigor.source !== "default" && effectiveRisk.risk.held_at_default !== null) {
+    exceptions.splice(exceptions.findIndex((e) => e.code === "rigor-held-at-default"), 1);
+    effectiveRisk.risk.held_at_default = null;
+  }
   checkV3Keys(rigorTable, V3_RIGOR_KEYS, "rigor", `[rigor.${level}]`);
   const strategy = select("strategy", { value: doc.default_strategy, source: "default" });
-  resolveStrategy(doc, strategy.value);
+  const strategyTable = resolveStrategy(doc, strategy.value);
 
   const roundsName = rigorTable.rounds;
   if (typeof roundsName !== "string") throw new PolicyError(`[rigor.${level}] has no "rounds" pointer`);
@@ -2041,7 +2513,7 @@ export function resolveV3(doc, opts = {}) {
       throw new PolicyError(`[rigor.${level}] has no "${key}" pointer`);
     }
     const table = doc[key]?.[entry.value];
-    if (!isPlainTable(table) || (key === "gates" && V3_GATE_SETTING_TABLES.has(entry.value))) {
+    if (!isPlainTable(table) || !Object.hasOwn(doc[key], entry.value) || (key === "gates" && V3_GATE_SETTING_TABLES.has(entry.value))) {
       throw new PolicyError(`[${key}.${entry.value}] is missing (selected by ${entry.source === "derived" ? `[rigor.${level}]` : entry.source})`);
     }
     return table;
@@ -2053,24 +2525,50 @@ export function resolveV3(doc, opts = {}) {
     : v3Entry(rigorTable.gates, "derived");
   const gatesTable = pointer("gates", gatesPick);
 
-  const indeterminate = [V3_INDETERMINATE];
-  const tierInputs = Object.entries(V3_TIER_INPUT_OPTIONS).filter(([key]) => opts[key] !== undefined).map(([, flag]) => flag);
+  const indeterminate = [
+    V3_INDETERMINATE,
+    ...effectiveRisk.indeterminate,
+  ];
+  const rejected = new Map();
+  const governingInputs = new Set();
+  const issues = crossValidateV3Finders(doc, opts.registryDoc, governingInputs, rejected);
+  const validation = {
+    errors: issues.filter((e) => !e.startsWith("indeterminate:")),
+    indeterminate: issues.filter((e) => e.startsWith("indeterminate:")),
+  };
+  const breadth = resolveV3Breadth(doc, breadthPick, breadthTable, roundsTable, opts.finderEvidence,
+    { warnings, exceptions, indeterminate, rejected, validation, report: opts[V3_REPORT] });
+  const budgetErrors = strategyBudgetErrors(strategyTable, breadthTable, breadthPick.value, { countLead: false });
+  if (opts[V3_REPORT] === "candidate") validation.errors.push(...budgetErrors);
+  else if (budgetErrors.length) throw new PolicyError(budgetErrors.join("; "));
+  // --risk is applied above, to the rigor; the inputs that choose the
+  // implementer's tier are not, until the v3 tier resolution exists.
+  const tierInputs = [
+    ...(opts.tierOverrides !== undefined ? ["--tier-overrides"] : []),
+    ...(opts.tierLabels !== undefined ? ["--tier-labels"] : []),
+    ...(opts.issueTier?.complexity != null || opts.issueTier?.tier != null ? ["--complexity/--stored-tier"] : []),
+    ...(opts.pinnedTier !== undefined ? ["--pinned-tier"] : []),
+  ];
   if (tierInputs.length > 0) {
-    indeterminate.push(`indeterminate: tier inputs (${tierInputs.join(", ")}) are not applied to a schema v3 policy until harmon-devkit#2262 and #2263`);
+    indeterminate.push(`indeterminate: tier inputs (${tierInputs.join(", ")}) are not applied to a schema v3 policy until harmon-devkit#2263`);
   }
   const rigorDerived = (key) => [key, v3Entry(rigorTable[key], "derived")];
   return {
     policy_schema_version: V3_POLICY_SCHEMA_VERSION,
     source: "operating",
+    cross_validation: validation,
+    ...(governingInputs.size ? { governing_inputs: [...governingInputs] } : {}),
     orchestration,
     run: {
       rigor,
       strategy,
       rounds: { table: v3Entry(roundsName, "derived"), ...v3TableEntries(Object.fromEntries(V3_ROUND_KEYS.map((key) => [key, roundsTable[key]])), "derived") },
-      breadth: { table: breadthPick, ...v3TableEntries(breadthTable, breadthPick.source) },
+      breadth,
       gates: { table: gatesPick, ...v3TableEntries(gatesTable, gatesPick.source) },
       roles: Object.fromEntries(V3_RIGOR_REPORTED_KEYS.filter((key) => Object.hasOwn(rigorTable, key)).map(rigorDerived)),
+      risk: effectiveRisk.risk,
     },
+    exceptions,
     warnings,
     indeterminate,
   };
@@ -2915,9 +3413,9 @@ function resolveGoverningPolicy(doc, opts) {
     // validates the whole catalog instead; harmon-init#1484 tracks the
     // convergence.)
     // The built-in fallback governs, and it is v2-shaped.
-    validateBranchPolicy(doc, candidateOptions(doc, null, opts));
+    const candidate = validateBranchPolicy(doc, candidateOptions(doc, null, opts));
     refuseV3Options(opts);
-    return resolveAbsentPolicy(opts);
+    return withCandidateFinders(resolveAbsentPolicy(opts), candidate, opts.registryDoc);
   }
   if (doc === null || doc === undefined) {
     if (!opts.mergeBaseDoc) {
@@ -2939,18 +3437,35 @@ function resolveGoverningPolicy(doc, opts) {
   // branch doc carrying nothing but `schema_version = 2` would otherwise
   // resolve successfully here (borrowing the merge-base's real values) and
   // then fail every future resolution the moment this PR merges and there
-  // is no more merge-base to fall back to. Resolve doc for its own sake —
-  // the result is discarded, this call exists only to throw if doc itself
-  // is not independently well-formed. Shepherd-stage cloud finding (round
+  // is no more merge-base to fall back to. Resolve doc independently and
+  // retain only advisory diagnostics. Shepherd-stage cloud finding (round
   // 2, about round 1's own fix), confirmed: this validation must run for
   // EVERY merge-base branch, not only the v2 one — a legacy/v1 merge-base
   // (the more common migration shape, since that is what this whole
   // decoder exists for) skipped it entirely. A v3 branch is held to the same
   // rule under its own shape (harmon-devkit#2261): validated by resolveV3,
   // governed by whatever the merge base is.
-  validateBranchPolicy(doc, candidateOptions(doc, opts.mergeBaseDoc, opts));
+  const candidate = validateBranchPolicy(doc, candidateOptions(doc, opts.mergeBaseDoc, opts));
+  return withCandidateFinders(resolveMergeBase(opts), candidate, opts.registryDoc);
+}
 
-  return resolveMergeBase(opts);
+// Candidate diagnostics are advisory. Never carry its prompt paths, machine
+// selection or other values into the governing result.
+function withCandidateFinders(governing, candidate, registryDoc) {
+  if (candidate.policy_schema_version !== V3_POLICY_SCHEMA_VERSION) return governing;
+  const { errors, indeterminate } = candidate.cross_validation;
+  return {
+    ...governing,
+    branch_cross_validation: {
+      errors,
+      indeterminate: [
+        "indeterminate: the branch policy is schema v3, whose registry checks cover only finders",
+        ...(registryDoc === undefined ? ["indeterminate: no candidate registry supplied — candidate finder references were not checked"] : []),
+        ...indeterminate,
+      ],
+      warnings: candidate.warnings.filter((w) => w.code === "finder-list-short"),
+    },
+  };
 }
 
 // The branch (or operating) policy resolved under its own shape: a v3 file by
@@ -3007,12 +3522,14 @@ export function stageRounds(resolution) {
     .map((key) => [key, rounds[key]]));
 }
 
-// A resolution a stage may operate under, or PolicyIndeterminate. A v3
+// Hard registry errors take precedence over stage indeterminacy. A v3
 // resolution is accepted here but never operated: its finders, breadth, gates
 // and tiers are not resolved yet (V3_INDETERMINATE), and a stage reading the
 // v2 fields of a v3 object would fail open — no `stages.integration.finders`
 // reads as "no Codex review required".
 export function requireStageResolution(resolution) {
+  const errors = resolution?.cross_validation?.errors;
+  if (errors?.length) throw new PolicyError(errors.join("; "));
   if (resolution?.policy_schema_version !== V3_POLICY_SCHEMA_VERSION) return resolution;
   const entries = Array.isArray(resolution.indeterminate) && resolution.indeterminate.length > 0
     ? resolution.indeterminate
@@ -3020,9 +3537,6 @@ export function requireStageResolution(resolution) {
   throw new PolicyIndeterminate(`schema v3 policy accepted, but the stage cannot operate under it yet — ${entries.join("; ")}`);
 }
 
-// The stage entry point: resolvePolicy that accepts v3 and stops it as
-// indeterminate. An older or mixed shape is refused with the reader's own
-// message, exactly as resolvePolicy refuses it.
 export function resolveStagePolicy(doc, opts = {}) {
   return requireStageResolution(resolvePolicy(doc, { ...opts, acceptSchemaV3: true }));
 }
@@ -3061,11 +3575,18 @@ export function policyCatalog(doc) {
 // selections name tables in the GOVERNING document: a candidate of the same
 // shape is validated under them, exactly as before, but a candidate of the
 // other shape is validated with none of them, because nothing guarantees it
-// has the tables they name. The governing base always receives them all.
-const SELECTION_OPTIONS = ["rigor", "rigorSource", "strategy", "strategySource", "breadth", "run", "profile", "lanes", "maxInFlight"];
+// has the tables they name. The governing base always receives them all. The
+// v3 Risk inputs ride with them: a v2 candidate would refuse them as v3-only.
+const SELECTION_OPTIONS = [
+  "rigor", "rigorSource", "strategy", "strategySource", "breadth", "run",
+  ...V3_ONLY_OPTIONS.map(([key]) => key),
+];
 function candidateOptions(doc, governingDoc, opts) {
-  if (isV3Policy(doc) === isV3Policy(governingDoc)) return opts;
-  const unselected = { ...opts };
+  const unselected = { ...opts, [V3_REPORT]: "candidate" };
+  // Machine availability applies only to the governing stage lists. A
+  // proposed replacement finder need not be installed to review that change.
+  delete unselected.finderEvidence;
+  if (isV3Policy(doc) === isV3Policy(governingDoc)) return unselected;
   for (const key of SELECTION_OPTIONS) delete unselected[key];
   return unselected;
 }
@@ -3074,7 +3595,7 @@ function resolveMergeBase(opts) {
   // Checked first: an opted-in caller resolves a v3 merge base under v3.
   if (acceptsV3(opts.mergeBaseDoc, opts)) {
     refuseMixedV3(opts.mergeBaseDoc, { forOperating: false });
-    return { ...resolveV3(opts.mergeBaseDoc, opts), source: "merge-base" };
+    return { ...resolveV3(opts.mergeBaseDoc, { ...opts, registryDoc: opts.mergeBaseRegistryDoc }), source: "merge-base" };
   }
   const mbDetection = detectShape(opts.mergeBaseDoc);
   if (mbDetection.shape === "v2") {
@@ -3183,15 +3704,19 @@ function extractRepeatable(argv, flag) {
 //     flags are pure booleans that never take a value (challenge round 1,
 //     C1-1: `--pin-marker-trusted false` must not read as trusted).
 const LEGACY_OPTIONS = new Set(["policy", "registry", "merge-base-policy", "merge-base-registry", "task-targets", "taskfile-dir", "rigor", "strategy"]);
-const BOOLEAN_OPTIONS = new Set(["json", "merge-base-policy-absent", "pin-marker-trusted", "pin-value-trusted"]);
+const BOOLEAN_OPTIONS = new Set(["json", "merge-base-policy-absent", "pin-marker-trusted", "pin-value-trusted", "risk-at-start-trusted"]);
 const TIER_VALUE_OPTIONS = new Set(["rigor-source", "strategy-source", "tier-overrides", "tier-labels", "risk", "complexity", "stored-tier", "pinned-tier"]);
 const TIER_BOOLEAN_OPTIONS = new Set(["pin-marker-trusted", "pin-value-trusted"]);
 // Schema v3 orchestration selections (harmon-devkit#2261); strict and once-only
 // like the tier inputs, and refused against a policy that is not v3.
 const V3_OPTIONS = ["profile", "lanes", "max-in-flight"];
+// The schema v3 rigor inputs (harmon-devkit#2262): the orchestration-scope
+// operator instruction, the Risk at the orchestration's start with its setter
+// and trust, and a maintainer-confirmed decrease. Strict and once-only.
+const V3_RIGOR_OPTIONS = ["orchestration-rigor", "risk-at-start", "risk-at-start-actor", "risk-at-start-trusted", "risk-accepted", "risk-decrease-confirmed"];
 const COMMAND_OPTIONS = {
   detect: new Set(["policy", "json"]),
-  resolve: new Set([...LEGACY_OPTIONS, "breadth", "run", "run-id", "finder-overrides", "json", "merge-base-policy-absent", ...TIER_VALUE_OPTIONS, ...TIER_BOOLEAN_OPTIONS, ...V3_OPTIONS]),
+  resolve: new Set([...LEGACY_OPTIONS, "breadth", "run", "run-id", "finder-overrides", "finder-evidence", "json", "merge-base-policy-absent", ...TIER_VALUE_OPTIONS, ...TIER_BOOLEAN_OPTIONS, ...V3_OPTIONS, ...V3_RIGOR_OPTIONS]),
 };
 
 function parseArgs(argv, allowed) {
@@ -3319,6 +3844,37 @@ function tierInputsFromArgs(args) {
   return inputs;
 }
 
+// The schema v3 rigor inputs, checked here so a malformed one is a usage
+// error (exit 2). The library refuses them against a policy that is not v3.
+function v3RigorInputsFromArgs(args) {
+  const inputs = {};
+  if (args["orchestration-rigor"] !== undefined) inputs.orchestrationRigor = args["orchestration-rigor"];
+  const riskValue = (option) => {
+    const value = args[option];
+    if (!RISK_INPUT_VALUES.includes(value)) {
+      throw new PolicyError(`--${option} must be one of [${RISK_INPUT_VALUES.join(", ")}], got ${JSON.stringify(value)}`);
+    }
+    return value;
+  };
+  if (args["risk-at-start"] !== undefined) {
+    inputs.startRisk = {
+      value: riskValue("risk-at-start"),
+      actor: args["risk-at-start-actor"] ?? null,
+      trusted: args["risk-at-start-trusted"] === true,
+    };
+  } else if (args["risk-at-start-actor"] !== undefined || args["risk-at-start-trusted"] || args["risk-accepted"] !== undefined) {
+    throw new PolicyError("--risk-at-start-actor/--risk-at-start-trusted/--risk-accepted require --risk-at-start");
+  }
+  if (args["risk-accepted"] !== undefined) {
+    if (!RISK_SCALE.includes(args["risk-accepted"])) {
+      throw new PolicyError(`--risk-accepted must be one of [${RISK_SCALE.join(", ")}], got ${JSON.stringify(args["risk-accepted"])}`);
+    }
+    inputs.riskAccepted = args["risk-accepted"];
+  }
+  if (args["risk-decrease-confirmed"] !== undefined) inputs.riskDecreaseConfirmed = riskValue("risk-decrease-confirmed");
+  return inputs;
+}
+
 // Union the configured finders for a stage with the ones this run asked for.
 // Never removes: `configured` always comes first and always survives, which
 // is what makes an operator request incapable of reducing coverage.
@@ -3398,15 +3954,12 @@ export function applyFinderSelection(resolved, addRequests, selectRequests) {
   return { disclosures };
 }
 
-// Registry checks for finders a per-run selection ADDED. Mirrors the same
-// three rules crossValidate uses for a configured finder: it must exist, it
-// must not be pr-cloud on a pre-PR stage, and its own registry entry must
-// permit the stage it was added to.
+// The same registry checks apply to per-run additions.
 export function validateSelectedFinders(
   resolved,
   registryDoc,
   disclosures,
-  { registrySupplied = registryDoc !== null && registryDoc !== undefined } = {},
+  { registrySupplied = registryDoc !== null && registryDoc !== undefined, governingInputs } = {},
 ) {
   const errors = [];
   if (!registrySupplied || registryShapeErrors(registryDoc).length > 0) {
@@ -3421,21 +3974,7 @@ export function validateSelectedFinders(
   for (const disclosure of disclosures) {
     const added = disclosure.effective.filter((slug) => !disclosure.configured.includes(slug));
     for (const slug of added) {
-      const finder = finderBySlug.get(slug);
-      if (!finder) {
-        errors.push(`[stage.${disclosure.stage}] per-run selection adds unknown finder "${slug}"`);
-        continue;
-      }
-      if (PRE_PR_STAGES.has(disclosure.stage) && finder.surface === "pr-cloud") {
-        errors.push(
-          `[stage.${disclosure.stage}] per-run selection adds "${slug}", whose surface is pr-cloud, on a pre-PR stage`,
-        );
-      }
-      if (Array.isArray(finder.stages) && !finder.stages.includes(disclosure.stage)) {
-        errors.push(
-          `[stage.${disclosure.stage}] per-run selection adds "${slug}", whose registry entry permits only stage(s) ${finder.stages.join(", ")}`,
-        );
-      }
+      checkFinder(disclosure.stage, slug, finderBySlug.get(slug), errors, governingInputs, true);
     }
   }
   return errors;
@@ -3540,20 +4079,8 @@ export function readBranchPolicy(policyPath) {
 }
 
 // Report a v3 resolution (resolveV3). It always carries an indeterminate
-// entry, so it exits 3: resolved, never fully validated, until #2263-#2265.
-function cliReportV3(resolved, args, { usesMergeBase, doc }) {
-  // The registry files a v2 resolution would read are read here too, so a
-  // supplied file that cannot be read exits 2 exactly as it does for v2,
-  // although v3 registry cross-validation does not exist yet.
-  const registryPaths = usesMergeBase ? [args["merge-base-registry"], doc !== null ? args.registry : undefined] : [args.registry];
-  for (const registryPath of registryPaths.filter(Boolean)) {
-    try {
-      JSON.parse(readFileSync(registryPath, "utf8"));
-    } catch (err) {
-      console.error(`devflow-policy: could not read/parse --registry: ${err.message}`);
-      return 2;
-    }
-  }
+// entry, so it exits 3 until registry validation, tier offsets and gates land.
+function cliReportV3(resolved, args, branchCrossValidation) {
   const finderInputs = [
     ...(args.addFinders.length > 0 ? ["--add-finder"] : []),
     ...(args.selectFinders.length > 0 ? ["--select-finder"] : []),
@@ -3564,21 +4091,44 @@ function cliReportV3(resolved, args, { usesMergeBase, doc }) {
     return 2;
   }
   const { indeterminate, ...reported } = resolved;
-  const output = { ...reported, cross_validation: { errors: [], indeterminate }, branch_cross_validation: null };
+  const { errors, indeterminate: registryPending } = resolved.cross_validation;
+  const pending = [...indeterminate, ...registryPending];
+  const output = { ...reported, cross_validation: { errors, indeterminate: pending }, branch_cross_validation: branchCrossValidation };
   if (args.json) {
     console.log(JSON.stringify(output, null, 2));
   } else {
-    const show = (entry) => `${JSON.stringify(entry.value)} (${entry.source}` +
+    const show = (entry) => `${JSON.stringify(entry.value)} (${entry.source}${entry.scope ? ` for the ${entry.scope}` : ""}` +
       `${entry.overrides ? `; overrides ${JSON.stringify(entry.overrides.value)} from ${entry.overrides.source}` : ""})`;
     const line = (label, block) => console.log(`${label}: ${Object.entries(block).map(([k, e]) => `${k}=${show(e)}`).join(" ")}`);
     console.log(`schema_version: 3 (source: ${resolved.source})`);
     line("orchestration", resolved.orchestration);
     line("run", { rigor: resolved.run.rigor, strategy: resolved.run.strategy });
     for (const block of ["rounds", "breadth", "gates", "roles"]) line(`run.${block}`, resolved.run[block]);
+    const risk = resolved.run.risk;
+    const start = risk.start === null ? "not supplied" : `${JSON.stringify(risk.start.value)}${risk.start.actor ? ` by ${risk.start.actor}` : ""}${risk.start.trusted ? " (trusted)" : ""}`;
+    console.log(`risk: effective=${JSON.stringify(risk.effective.value)} (${risk.effective.source}) current=${JSON.stringify(risk.current)} start=${start}` +
+      `${risk.accepted !== null ? ` accepted=${JSON.stringify(risk.accepted)}` : ""}`);
+    for (const e of resolved.exceptions) console.log(`exception: [${e.code}] ${e.message}`);
     for (const w of resolved.warnings) console.log(`warning: [${w.code}] ${w.message}`);
-    for (const e of indeterminate) console.log(`cross-validation ${e}`);
+    for (const prompt of resolved.governing_inputs ?? []) console.log(`governing input: ${prompt}`);
+    for (const e of [...errors, ...pending]) console.log(`cross-validation ${e}`);
+    printBranchValidation(branchCrossValidation);
   }
-  return 3;
+  return errors.length ? 1 : 3;
+}
+
+function printBranchValidation(branchCrossValidation) {
+  for (const w of branchCrossValidation?.warnings ?? []) console.log(`branch warning: [${w.code}] ${w.message}`);
+  if (branchCrossValidation && branchCrossValidation.errors.length > 0) {
+    console.log("branch cross-validation errors (branch copy, not the merge-base values this run operates under):");
+    for (const e of branchCrossValidation.errors) console.log(`  - ${e}`);
+  }
+  // Advisory like the errors above: a malformed branch registry is
+  // reported, never folded into this command's exit (harmon-devkit#730).
+  if (branchCrossValidation && branchCrossValidation.indeterminate.length > 0) {
+    console.log("branch cross-validation indeterminate (branch copy, not the merge-base values this run operates under):");
+    for (const e of branchCrossValidation.indeterminate) console.log(`  - ${e}`);
+  }
 }
 
 function cliResolve(args) {
@@ -3620,10 +4170,35 @@ function cliResolve(args) {
       return 2;
     }
   }
+  let finderEvidence;
+  if (args["finder-evidence"] !== undefined) {
+    try {
+      finderEvidence = JSON.parse(readFileSync(args["finder-evidence"], "utf8"));
+    } catch (err) {
+      console.error(`devflow-policy: could not read/parse --finder-evidence: ${err.message}`);
+      return 2;
+    }
+  }
+  // Keep candidate and governing registries separate even when the base
+  // registry is missing. A branch cannot grant its own finders eligibility.
+  const usesMergeBase = mergeBaseDoc !== null || mergeBasePolicyAbsent;
+  let branchRegistryDoc, mergeBaseRegistryDoc;
+  try {
+    if (args.registry && (!usesMergeBase || doc)) branchRegistryDoc = JSON.parse(readFileSync(args.registry, "utf8"));
+    if (usesMergeBase && args["merge-base-registry"]) {
+      mergeBaseRegistryDoc = JSON.parse(readFileSync(args["merge-base-registry"], "utf8"));
+    }
+  } catch (err) {
+    console.error(`devflow-policy: could not read/parse --registry: ${err.message}`);
+    return 2;
+  }
+  const registryDoc = usesMergeBase ? mergeBaseRegistryDoc : branchRegistryDoc;
+  const registrySupplied = registryDoc !== undefined;
   let resolved;
   let resolutionOptions;
   try {
     resolutionOptions = {
+      [V3_REPORT]: "cli",
       rigor: args.rigor,
       rigorSource: args["rigor-source"],
       strategy: args.strategy,
@@ -3634,9 +4209,13 @@ function cliResolve(args) {
       lanes: args.lanes === undefined || args.lanes === "auto" ? args.lanes : Number(args.lanes),
       maxInFlight: args["max-in-flight"] === undefined ? undefined : Number(args["max-in-flight"]),
       acceptSchemaV3: true,
+      finderEvidence,
+      registryDoc: branchRegistryDoc,
+      mergeBaseRegistryDoc,
       mergeBaseDoc,
       mergeBasePolicyAbsent,
       ...tierInputsFromArgs(args),
+      ...v3RigorInputsFromArgs(args),
     };
     resolved = resolvePolicy(doc, resolutionOptions);
   } catch (err) {
@@ -3646,23 +4225,27 @@ function cliResolve(args) {
     }
     throw err;
   }
-  if (resolved.policy_schema_version === V3_POLICY_SCHEMA_VERSION) {
-    return cliReportV3(resolved, args, { usesMergeBase: mergeBaseDoc !== null || mergeBasePolicyAbsent, doc });
+  // Candidate diagnostics never affect the governing exit or prompt paths.
+  // The v3 candidate has already been checked during resolution.
+  let branchCrossValidation = resolved.branch_cross_validation ?? null;
+  const v3 = resolved.policy_schema_version === V3_POLICY_SCHEMA_VERSION;
+  const checkV2Branch = usesMergeBase && doc && !isV3Policy(doc) && args.registry;
+  const taskTargets = !v3 || checkV2Branch ? readTaskTargets(args["task-targets"], args["taskfile-dir"]) : null;
+  if (checkV2Branch) {
+    try {
+      const candidate = resolveV2WithSources(doc, candidateOptions(doc, mergeBaseDoc, resolutionOptions));
+      const issues = crossValidate(candidate, branchRegistryDoc, taskTargets, { registrySupplied: true });
+      branchCrossValidation = {
+        errors: issues.filter((e) => !e.startsWith("indeterminate:")),
+        indeterminate: issues.filter((e) => e.startsWith("indeterminate:")),
+      };
+    } catch (err) {
+      if (!(err instanceof PolicyError || err instanceof TomlError)) throw err;
+      console.error(`devflow-policy: ${err.message}`);
+      return 1;
+    }
   }
-
-  // Runs even against a historical-decode result: its roles/stages are the
-  // built-in defaults (empty families, empty finders), so cross-validation
-  // honestly reports them as unresolvable rather than skipping the check.
-  // When a merge-base policy is in play, ONLY --merge-base-registry may
-  // supply the registry — never fall back to the branch's own --registry.
-  // Shepherd-stage cloud finding (round 3), confirmed: silently validating
-  // merge-base-resolved values against the BRANCH's registry mixes trust
-  // revisions exactly the way the merge-base rule exists to prevent — a
-  // branch could change a finder's registry entry (e.g. surface from
-  // "pr-cloud" to "local") and have that change govern validation of the
-  // merge-base policy's own finder references, even though the merge-base
-  // rule's whole point is that branch-controlled data must never affect
-  // what a self-modifying diff resolves to.
+  if (v3) return cliReportV3(resolved, args, branchCrossValidation);
   // ── per-run finder selection (#796) ──────────────────────────────────────
   // An attributable operator may ask this RUN to use finders the config does
   // not name — a second reviewer family for one risky change, say. What it
@@ -3676,19 +4259,6 @@ function cliResolve(args) {
   // Applied before cross-validation on purpose: an added slug the registry
   // does not know, or one whose surface or stage affinity forbids it here,
   // must fail the same way a configured one would.
-  const usesMergeBase = mergeBaseDoc !== null || mergeBasePolicyAbsent;
-  const registryPath = usesMergeBase ? args["merge-base-registry"] : args.registry;
-  let registryDoc = null;
-  const registrySupplied = Boolean(registryPath);
-  if (registryPath) {
-    try {
-      registryDoc = JSON.parse(readFileSync(registryPath, "utf8"));
-    } catch (err) {
-      console.error(`devflow-policy: could not read/parse --registry: ${err.message}`);
-      return 2;
-    }
-  }
-  const taskTargets = readTaskTargets(args["task-targets"], args["taskfile-dir"]);
   // Cross-validate the CONFIGURED policy first, then apply the per-run
   // selection. Confidence finders never consume [breadth].max_agent_runs
   // (specs/dev-flow-v2.md, SKILL.md), so crossValidate does not size their
@@ -3702,7 +4272,8 @@ function cliResolve(args) {
     usesMergeBase ||
     args.registry !== undefined ||
     args["merge-base-registry"] !== undefined;
-  const crossErrors = crossValidate(resolved, registryDoc, taskTargets, { registryRequired, registrySupplied });
+  const governingInputs = new Set();
+  const crossErrors = crossValidate(resolved, registryDoc, taskTargets, { registryRequired, registrySupplied, governingInputs });
   const selectionResult = applyFinderSelection(resolved, args.addFinders ?? [], args.selectFinders ?? []);
   if (selectionResult.error) {
     console.error(`devflow-policy: ${selectionResult.error}`);
@@ -3718,7 +4289,7 @@ function cliResolve(args) {
   // Added finders are checked against the registry — existence, surface,
   // and stage affinity — because an added slug the registry does not know
   // is exactly as unrunnable as a configured one.
-  crossErrors.push(...validateSelectedFinders(resolved, registryDoc, selectionResult.disclosures ?? [], { registrySupplied }));
+  crossErrors.push(...validateSelectedFinders(resolved, registryDoc, selectionResult.disclosures ?? [], { registrySupplied, governingInputs }));
 
   // A derived Tier the governing policy cannot compute is indeterminate, not
   // an error and never a guess (applyTierInputs): it folds into exit 3.
@@ -3726,63 +4297,14 @@ function cliResolve(args) {
   const hardErrors = crossErrors.filter((e) => !e.startsWith("indeterminate:"));
   const warnings = [...resolved.warnings, ...tierAchievabilityWarnings(resolved, registryDoc)];
 
-  // `resolved` above is always the MERGE-BASE's own resolution when one is
-  // in play (resolvePolicy's own contract) — cross_validation therefore
-  // only ever tells the caller whether the merge-base's values are sound.
-  // The branch's own [stage.*] references are structurally validated
-  // (resolvePolicy calls resolveV2(doc, opts) for its own sake) but never
-  // CROSS-validated against any registry — shepherd-stage cloud finding,
-  // confirmed: a branch stage referencing an unregistered finder exits 0
-  // today, because the valid merge-base finder silently replaces it in the
-  // output, and only fails once this PR merges and there is no more
-  // merge-base fallback to borrow from. Reported here so the problem is at
-  // least VISIBLE to a caller that reads it — deliberately advisory, never
-  // folded into cross_validation/hardErrors or this command's own exit
-  // code: this repo's own merge-base-mutation-invariant fixtures
-  // deliberately poison the branch copy with values no registry could ever
-  // satisfy specifically to prove poisoning it has NO EFFECT on what
-  // actually governs the run, so gating THIS command's exit on the
-  // branch's own validity would falsely fail exactly the scenario those
-  // fixtures exist to prove safe. A caller that wants this to gate CI can
-  // check branch_cross_validation.errors itself.
-  let branchCrossValidation = null;
-  if (usesMergeBase && doc && args.registry) {
-    let branchRegistryDoc;
-    try {
-      branchRegistryDoc = JSON.parse(readFileSync(args.registry, "utf8"));
-    } catch (err) {
-      console.error(`devflow-policy: could not read/parse --registry: ${err.message}`);
-      return 2;
-    }
-    if (isV3Policy(doc)) {
-      // Advisory, like every branch entry: a v3 branch was validated by
-      // resolveV3 above, but v3 registry cross-validation does not exist yet.
-      branchCrossValidation = {
-        errors: [],
-        indeterminate: ["indeterminate: the branch policy is schema v3, whose registry cross-validation is not implemented yet"],
-      };
-    } else {
-      try {
-        const branchResolved = resolveV2WithSources(doc, resolutionOptions);
-        const branchErrors = crossValidate(branchResolved, branchRegistryDoc, taskTargets, { registrySupplied: true });
-        branchCrossValidation = {
-          errors: branchErrors.filter((e) => !e.startsWith("indeterminate:")),
-          indeterminate: branchErrors.filter((e) => e.startsWith("indeterminate:")),
-        };
-      } catch (err) {
-        if (!(err instanceof PolicyError || err instanceof TomlError)) throw err;
-        console.error(`devflow-policy: ${err.message}`);
-        return 1;
-      }
-    }
-  }
-
   const { tier_indeterminate: _tierIndeterminate, ...reported } = resolved;
   const output = { ...reported, warnings, cross_validation: { errors: hardErrors, indeterminate }, branch_cross_validation: branchCrossValidation };
 
+  if (governingInputs.size) output.governing_inputs = [...governingInputs];
   if (args.json) {
     console.log(JSON.stringify(output, null, 2));
   } else {
+    for (const prompt of governingInputs) console.log(`governing input: ${prompt}`);
     if (resolved.run) console.log(`run: ${resolved.run.name} (source: ${resolved.run.source})`);
     console.log(`rigor: ${resolved.rigor.level} (source: ${resolved.source})`);
     console.log(
@@ -3843,16 +4365,7 @@ function cliResolve(args) {
       console.log("cross-validation indeterminate:");
       for (const e of indeterminate) console.log(`  - ${e}`);
     }
-    if (branchCrossValidation && branchCrossValidation.errors.length > 0) {
-      console.log("branch cross-validation errors (branch copy, not the merge-base values this run operates under):");
-      for (const e of branchCrossValidation.errors) console.log(`  - ${e}`);
-    }
-    // Advisory like the errors above: a malformed branch registry is
-    // reported, never folded into this command's exit (harmon-devkit#730).
-    if (branchCrossValidation && branchCrossValidation.indeterminate.length > 0) {
-      console.log("branch cross-validation indeterminate (branch copy, not the merge-base values this run operates under):");
-      for (const e of branchCrossValidation.indeterminate) console.log(`  - ${e}`);
-    }
+    printBranchValidation(branchCrossValidation);
   }
 
   if (hardErrors.length > 0) return 1;
@@ -4021,6 +4534,36 @@ function tryDelegateToClosure(argv) {
       return 1;
     }
   }
+  // The same hazard for the v3 rigor inputs (harmon-devkit#2262): a reader
+  // that predates them would drop the start Risk and resolve a lowered Risk
+  // as the governing one, the decrease this input exists to catch.
+  const wantsV3RigorOptions = passthrough.some((a) => V3_RIGOR_OPTIONS.some((flag) => a === `--${flag}` || a.startsWith(`--${flag}=`)));
+  if (wantsV3RigorOptions) {
+    let trustedSource = "";
+    try {
+      trustedSource = readFileSync(trustedScript, "utf8");
+    } catch (err) {
+      console.error(`devflow-policy: could not read the --closure reader to check its flag support: ${err.message}`);
+      return 1;
+    }
+    if (!trustedSource.includes("devflow-rigor-by-risk-v1")) {
+      console.error(
+        `devflow-policy: the --closure reader (${trustedScript}) predates --orchestration-rigor/--risk-at-start/--risk-decrease-confirmed and would drop them — refusing`,
+      );
+      return 1;
+    }
+  }
+  if (passthrough.some((a) => a === "--finder-evidence" || a.startsWith("--finder-evidence="))) {
+    try {
+      if (!readFileSync(trustedScript, "utf8").includes("devflow-finder-evidence-v1")) {
+        console.error(`devflow-policy: the --closure reader (${trustedScript}) predates --finder-evidence — refusing`);
+        return 1;
+      }
+    } catch (err) {
+      console.error(`devflow-policy: could not inspect --closure finder evidence support: ${err.message}`);
+      return 1;
+    }
+  }
   // The same hazard for the explicit absent merge-base policy: a reader
   // written before it (one that accepts any flag) would ignore
   // --merge-base-policy-absent and let the branch's own policy govern, the
@@ -4093,7 +4636,9 @@ function main() {
     "       [--tier-overrides role=tier,...] [--tier-labels role=tier,...]\n" +
     "       [--risk <risk>] [--complexity <complexity>] [--stored-tier <tier>]\n" +
     "       [--pinned-tier <tier> [--pin-marker-trusted] [--pin-value-trusted]]\n" +
-    "       [--profile <name>] [--lanes <auto|n>] [--max-in-flight <n>]  (schema v3 only) [--json]";
+    "       [--profile <name>] [--lanes <auto|n>] [--max-in-flight <n>] [--orchestration-rigor <level>]\n" +
+    "       [--risk-at-start <risk|none> [--risk-at-start-actor <login>] [--risk-at-start-trusted] [--risk-accepted <risk>]]\n" +
+    "       [--risk-decrease-confirmed <risk|none>] [--finder-evidence <file.json>]  (schema v3 only) [--json]";
   if (!Object.hasOwn(COMMAND_OPTIONS, cmd ?? "")) {
     console.error(usage);
     return 2;
@@ -4110,6 +4655,7 @@ function main() {
     // usage error (exit 2) rather than a policy refusal (exit 1).
     if (cmd === "resolve") {
       tierInputsFromArgs(args);
+      v3RigorInputsFromArgs(args);
       // A legacy option with no value parses as `true`; for --task-targets that,
       // and an explicit empty path, must be a usage error before any read, not
       // an indeterminate result or a silent fall-back to --taskfile-dir.
