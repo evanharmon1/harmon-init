@@ -15,16 +15,19 @@ def api(path, **data):
     if data:
         command.extend(["--method", "POST", "--input", "-"])
     return json.loads(subprocess.check_output(
-        command, input=json.dumps(data) if data else None, text=True
+        command, input=json.dumps(data) if data else None, encoding="utf-8"
     ))
 
 
 def publish():
     base = os.environ["GITHUB_SHA"]
-    content = PINS.read_text()
-    if content == subprocess.check_output(["git", "show", f"{base}:{PINS}"], text=True):
+    content = PINS.read_text(encoding="utf-8")
+    if content == subprocess.check_output(["git", "show", f"{base}:{PINS}"], encoding="utf-8"):
         return
-    version, = re.findall(r"^NODE_VERSION=(\d+\.\d+\.\d+) ", content, re.M)
+    versions = re.findall(r"^NODE_VERSION=(\d+\.\d+\.\d+) ", content, re.M)
+    if len(versions) != 1:
+        raise SystemExit(f"Expected exactly one Node runtime pin in {PINS}")
+    version = versions[0]
     branch = PREFIX + version
     renovate = "renovate/node-" + version.split(".")[0] + ".x"
     title = f"chore(deps): update Node to v{version}"
@@ -66,13 +69,20 @@ def publish():
         sha, = existing
         commit = api(f"git/commits/{sha}")
         if commit["tree"]["sha"] != tree or [p["sha"] for p in commit["parents"]] != [base]:
-            raise SystemExit(f"Unexpected history on {branch}, refusing to publish")
+            raise SystemExit(
+                f"Unexpected history on {branch}. Inspect the existing branch and its parent "
+                "before any manual recovery. See Signed Node updates in "
+                "docs/architecture/remote-environments.md."
+            )
     else:
         sha = api("git/commits", message=title, tree=tree, parents=[base])["sha"]
         api("git/refs", ref=ref, sha=sha)
     pr = api("pulls", title=title, head=branch, base="main", draft=True,
-             body=f"Update Node and both Linux tarball checksums from the "
-                  f"[signed release manifest](https://nodejs.org/dist/v{version}/SHASUMS256.txt).")
+             body=f"The updater verified the Node {version} Linux checksums only for commit `{sha}` "
+                  "against the "
+                  f"[signed release manifest](https://nodejs.org/dist/v{version}/SHASUMS256.txt). "
+                  "Compare the current PR head with that commit before relying on this verification. "
+                  "A different head requires independent verification.")
     if not pr["draft"] or pr["head"]["sha"] != sha:
         raise SystemExit("Unexpected Node PR head or draft state")
     print(pr["html_url"])

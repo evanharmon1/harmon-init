@@ -165,7 +165,8 @@ Installers still hash each downloaded archive before extraction.
 The public keyring in `scripts/node-release-keys.kbx` is a byte copy of
 [Node's active keyring at 55afc97](https://github.com/nodejs/release-keys/blob/55afc97b126f104b8d265b4501f0b945230a33f0/gpg-only-active-keys/pubring.kbx).
 Review key additions and revocations against the Node release team before
-replacing it in a separate PR. Update this reference and refresh the signed
+replacing it in a separate PR. Update this reference and the digest in
+`scripts/test-update-node.py` after comparing the file to upstream. Refresh the signed
 fixture from `https://nodejs.org/dist/v24.24.0/` with a newer release if the
 fixture signer retires. An unknown signer stops publication.
 
@@ -173,8 +174,10 @@ Only a changed pin set needs the CI App token, scoped to contents and pull
 requests write. The job creates a versioned branch and a draft for human
 review. It waits for open Node update PRs, including an outstanding Renovate
 runtime bump. Closing a draft skips that version. A retry can resume a branch
-with the exact prepared tree and parent. If the branch differs, inspect it
-before proceeding manually. The workflow never rewrites a branch.
+with the exact prepared tree and parent. If main moved after branch creation
+but before the PR opened, compare the branch to its original parent. After
+confirming the update with the signed manifest, open a draft from the branch
+manually or ask the maintainer to retire the orphan before the next run. The workflow never rewrites a branch.
 
 ## Tiers
 

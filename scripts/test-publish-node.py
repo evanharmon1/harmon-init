@@ -32,12 +32,18 @@ class Publication(unittest.TestCase):
             self.calls.append((path, data))
         return self.responses[path]
 
-    def invoke(self, old="old"):
+    def invoke(self, old="old", content=PINS):
         with patch.dict(os.environ, GITHUB_SHA="base", GITHUB_REPOSITORY=REPO), \
                 patch.dict(publish.__globals__, api=self.api), \
-                patch.object(Path, "read_text", return_value=PINS), \
+                patch.object(Path, "read_text", return_value=content), \
                 patch("subprocess.check_output", return_value=old):
             publish()
+
+    def test_missing_or_duplicate_version(self):
+        for content in ("", PINS + PINS):
+            with self.assertRaisesRegex(SystemExit, "exactly one"):
+                self.invoke(content=content)
+        self.assertEqual(self.calls, [])
 
     def test_skip(self):
         self.invoke(PINS)
@@ -66,6 +72,14 @@ class Publication(unittest.TestCase):
         self.assertEqual(self.calls[2][1], {"ref": "refs/heads/" + BRANCH, "sha": "tip"})
         self.assertTrue(self.calls[3][1]["draft"])
         self.assertEqual(self.calls[3][1]["head"], BRANCH)
+        self.assertIn("commit `tip`", self.calls[3][1]["body"])
+
+    def test_concurrent_change_does_not_attest_a_different_head(self):
+        self.responses["pulls"]["head"]["sha"] = "different"
+        with self.assertRaisesRegex(SystemExit, "Unexpected Node PR head"):
+            self.invoke()
+        self.assertIn("commit `tip`", self.calls[3][1]["body"])
+        self.assertEqual(self.calls[3][1]["head"], BRANCH)
 
     def test_resume_only_matching_branch(self):
         self.responses[f"git/matching-refs/heads/{BRANCH}"] = [
@@ -75,8 +89,14 @@ class Publication(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.invoke()
         self.responses["git/commits/tip"]["tree"]["sha"] = "new"
+        self.responses["git/commits/tip"]["parents"] = [{"sha": "old-base"}]
+        with self.assertRaisesRegex(SystemExit, "Inspect the existing branch"):
+            self.invoke()
+        self.assertEqual([path for path, _ in self.calls], ["git/trees", "git/trees"])
+        self.calls.clear()
+        self.responses["git/commits/tip"]["parents"] = [{"sha": "base"}]
         self.invoke()
-        self.assertEqual([path for path, _ in self.calls], ["git/trees", "git/trees", "pulls"])
+        self.assertEqual([path for path, _ in self.calls], ["git/trees", "pulls"])
 
     def test_moved_main(self):
         self.responses["git/ref/heads/main"]["object"]["sha"] = "later"
