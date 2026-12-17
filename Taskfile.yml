@@ -1063,6 +1063,10 @@ tasks:
   # docs/architecture/ci-cd.md. Opens/updates ONE PR and never merges anything.
   sync:devkit-release:
     desc: "Pin the latest harmon-devkit release, vendor it, verify, and open/update the sync PR"
+    # Opt out of global `output: group` so progress logs stream live; timeouts or
+    # cancellations in sync-harmon-devkit.yml then preserve diagnostic output while
+    # inner `task` calls keep their own `::group::` folding.
+    interactive: true
     cmds:
       - ./scripts/sync-devkit-release.sh run {{.CLI_ARGS}}
 
