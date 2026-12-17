@@ -151,6 +151,7 @@
 // violation (one per line) otherwise. A usage error (bad kind, missing
 // file, a paired flag given alone, or a --receipt-required flag missing)
 // exits 2.
+import { isRunStage, isAllowedStageEdge } from './dev-flow-exit.mjs'
 import { pathMatches } from './lib/fence-match.mjs'
 import { planGraph, issueKey, itemRepository, repository } from './run-record.mjs'
 import { validateCapAuthorizations } from './lib/cap-authorizations.mjs'
@@ -1406,7 +1407,7 @@ function checkAppliedDispositionsIntegrationRound(payload, errors) {
 // checkIntegratorCleanVerdict — a `clean` verdict is a claim about the
 // WHOLE payload, not just its own field: at least one check must actually
 // have run (AGENTS.md's readiness gate: an empty check list is
-// indeterminate, not a pass) and every one of them green-or-skipped, no
+// indeterminate, not a pass) and every required check must pass, no
 // thread may be left unanswered, the Codex cycle (if any) must itself be
 // clean, and every finding raised must be accounted for by an applied
 // disposition of `decline` or `file` specifically — `fix`/`restructure`/
@@ -1420,14 +1421,20 @@ function checkIntegratorCleanVerdict(payload, errors) {
   if (!Array.isArray(payload.checks) || payload.checks.length === 0) {
     errors.push('$result.payload.checks: must be non-empty when verdict is clean — an empty check list is indeterminate, not a pass')
   }
-  for (const check of payload.checks ?? []) {
+  // The Actions-only fallback marks every row required=false when the
+  // required set is unknown. Only a classified rollup can excuse failures.
+  const checks = payload.checks ?? []
+  const advisoryBuckets = checks.some((check) => check.required)
+    ? ['pass', 'skipping', 'fail', 'cancel']
+    : ['pass', 'skipping']
+  for (const check of checks) {
     if (check.required === true) {
       if (check.bucket !== 'pass') {
         errors.push(
           `$result.payload.checks: ${check.name} is required but has bucket ${JSON.stringify(check.bucket)}, incompatible with verdict clean`
         )
       }
-    } else if (check.bucket !== 'pass' && check.bucket !== 'skipping') {
+    } else if (!advisoryBuckets.includes(check.bucket)) {
       errors.push(
         `$result.payload.checks: ${check.name} has bucket ${JSON.stringify(check.bucket)}, incompatible with verdict clean`
       )
@@ -2130,32 +2137,6 @@ function checkSettlementReferenceType(document, errors) {
   }
 }
 
-// ALLOWED_EDGES — the run-span subset of docs/product/domain.md's "Dev
-// flow" lifecycle (§ Lifecycles, the `stateDiagram-v2` under "Dev flow —
-// the lifecycle of one change"): stages 1-10 (kickoff..integration, the
-// run's own defined span — see run.schema.json's stage enum $comment),
-// with every `--> escalate` edge from that diagram deliberately excluded,
-// since `escalate` is not itself a stage_transitions value — an escalated
-// run instead ends its last real transition's `exit` and sets
-// `outcome: "escalated"` (already enforced below, unrelated to this
-// table). This is an exact transcription, not a derived "any forward
-// index" approximation: challenge, for instance, can reach review or loop
-// back to implement, but — unlike a plain monotonic-index rule would
-// allow — can never jump straight to security or integration, because the
-// diagram draws no such edge.
-const ALLOWED_EDGES = {
-  kickoff: new Set(['claim']),
-  claim: new Set(['explore', 'plan', 'implement']),
-  explore: new Set(['plan']),
-  plan: new Set(['implement']),
-  implement: new Set(['verify', 'integration']),
-  verify: new Set(['challenge', 'review', 'security']),
-  challenge: new Set(['implement', 'review', 'security']),
-  review: new Set(['implement', 'security']),
-  security: new Set(['integration', 'implement']),
-  integration: new Set(['implement'])
-}
-
 // checkStageTransitionsOrder — array-wide coherence the schema's minItems/
 // per-entry required/enum keywords cannot express (no positional "first
 // item" or "permitted-edge-between-siblings" keyword in this subset
@@ -2182,13 +2163,13 @@ function checkStageTransitionsOrder(document, errors) {
       `$run.stage_transitions[0].stage: must be "kickoff" (the run's first transition), found ${JSON.stringify(transitions[0].stage)}`
     )
   }
-  let previousStage = Object.hasOwn(ALLOWED_EDGES, transitions[0].stage) ? transitions[0].stage : null
+  let previousStage = isRunStage(transitions[0].stage) ? transitions[0].stage : null
   let everVisitedIntegration = previousStage === 'integration'
   for (let index = 1; index < transitions.length; index += 1) {
     const transition = transitions[index]
-    if (!Object.hasOwn(ALLOWED_EDGES, transition.stage)) continue
+    if (!isRunStage(transition.stage)) continue
     if (previousStage !== null) {
-      const edgeListed = ALLOWED_EDGES[previousStage].has(transition.stage)
+      const edgeListed = isAllowedStageEdge(previousStage, transition.stage)
       // implement -> integration is the diagram's REMEDIATION RETURN edge
       // ("remediation fix verified and pushed") — it presupposes a prior
       // trip to integration to remediate FROM. On the run's first pass

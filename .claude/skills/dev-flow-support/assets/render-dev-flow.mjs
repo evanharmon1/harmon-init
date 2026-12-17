@@ -539,13 +539,23 @@ function validatePolicyShape(policy, file) {
   }
   for (const key of ['challenge', 'review', 'integration', 'remediation', 'min_rounds']) {
     const value = policy.rounds[key]
-    // min_rounds is a FLOOR (AGENTS.md: every rigor level's own min_rounds is
-    // always >= 1 — "the floor every shipped level states explicitly"), so
-    // 0 is semantically invalid for it specifically, not merely a low value
-    // like the other four caps may legitimately be.
-    const minimum = key === 'min_rounds' ? 1 : 0
+    // min_rounds is a FLOOR on the confidence stages (challenge and review): the
+    // empty-round shortcut may not end a stage that has not run that many rounds.
+    // While either stage is enabled the floor must be positive, so 0 is invalid
+    // there. When BOTH are disabled (cap 0) no such stage ever opens and the
+    // floor has nothing to bound, so 0 is valid — it is exactly what
+    // harmon-init's template writes when Codex review is off, and what the
+    // policy reader and .devflow.schema.json accept (harmon-devkit#2139).
+    // Integration is deliberately not part of this test: it is bounded by its
+    // own cap and never by min_rounds. The loop's order guarantees challenge
+    // and review are already validated integers by the time min_rounds is read.
+    const confidenceStagesOff = policy.rounds.challenge === 0 && policy.rounds.review === 0
+    const minimum = key === 'min_rounds' && !confidenceStagesOff ? 1 : 0
     if (!(Number.isInteger(value) && value >= minimum)) {
-      fail(`${file}: rounds.${key} must be ${minimum === 1 ? 'a positive integer' : 'a non-negative integer'}`)
+      fail(
+        `${file}: rounds.${key} must be ${minimum === 1 ? 'a positive integer' : 'a non-negative integer'}` +
+          (minimum === 1 ? ' (0 is valid only when rounds.challenge and rounds.review are both 0)' : '')
+      )
     }
   }
   // harmon-init#1341: the exempt ceiling bounds base-merge-only cloud-review
@@ -606,7 +616,9 @@ function validateDisclosureEntry(disclosure, file) {
 
 function renderPolicyDisclosureEntry(disclosure) {
   if (typeof disclosure.kind === 'string') {
-    return `${neutralizeMarkers(disclosure.kind)}: ${neutralizeMarkers(disclosure.detail)}`
+    // Neutralized as one string: the joining ": " can complete a closing
+    // keyword split across the two fields (kind "Fixes", detail "#12").
+    return neutralizeMarkers(`${disclosure.kind}: ${disclosure.detail}`)
   }
   if (disclosure.code === 'off-profile-tier') {
     return `${neutralizeMarkers(disclosure.role)} tier ${neutralizeMarkers(disclosure.tier)} is off-profile ` +
@@ -1133,8 +1145,22 @@ function provenance(row) {
 //    Folding every newline to `<br>` keeps the visual line break GFM
 //    renders while keeping the raw source on one physical line, so there is
 //    no line boundary left for a second `- [ ]`/`- [x]` to start on.
+// 3. A closing keyword followed by an issue reference ("Fixes #12", "closes:
+//    owner/repo#5", "Resolved https://…/issues/3") in a PR body closes that
+//    issue at merge — a finding naming its own follow-up would close it
+//    (harmon-devkit#2432). A U+2060 WORD JOINER after the keyword's first
+//    letter leaves the text reading the same while no keyword remains to
+//    match, whatever reference form follows. The match uses the gate's own
+//    grammar (readiness-gate.sh, check-closing-keywords.sh): a keyword not
+//    preceded by a letter, digit, "_" or "-", so a slug that merely contains
+//    one ("owner/build-fixes#12", "my_fixes #12") stays byte-identical. The
+//    renderer's own grammar ("fixed in <sha>", "filed as #n") never pairs a
+//    keyword with a reference, so it is untouched.
+const CLOSING_KEYWORD =
+  /(?<![A-Za-z0-9_-])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?=\s*:?\s*(?:#\d|GH-\d|https?:\/\/|[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+#\d))/gi
 function neutralizeMarkers(text) {
   return String(text)
+    .replace(CLOSING_KEYWORD, (keyword) => `${keyword[0]}\u2060${keyword.slice(1)}`)
     .replaceAll('<!--', '&lt;!--')
     .replaceAll('-->', '--&gt;')
     .replaceAll('\r\n', '<br>')
