@@ -176,6 +176,7 @@ tasks:
       - task: test:security-audit
       - task: test:devcontainer:image:automation
       - task: test:bootstrap-remote
+      - task: test:update-node
       - task: test:skills-pin-parity
       - task: test:skills-pin-minimum
       - task: test:tag-hygiene
@@ -518,6 +519,12 @@ tasks:
     desc: Unit-test shared-image manifest/publish/pin automation (offline, stubbed boundaries)
     cmds:
       - ./scripts/test-devcontainer-image-automation.sh
+
+  test:update-node:
+    desc: Test signed Node pin updates and draft publication offline
+    cmds:
+      - python3 -B scripts/test-update-node.py
+      - python3 -B scripts/test-publish-node.py
 
   test:bootstrap-remote:
     # The pin guard the remote-bootstrap invariant needs: every tool the

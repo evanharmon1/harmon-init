@@ -146,6 +146,36 @@ interactive-terminal tools, the other agent CLIs). The split is not stylistic:
 a pin in `versions.env` is a promise that both paths install that tool, and the
 guard enforces the promise in both directions.
 
+## Signed Node updates
+
+The daily `update-node.yml` workflow owns the shared Node runtime in
+`images/devcontainer/versions.env`. Renovate still extracts that pin but
+leaves its updates to this job. The updater picks a newer stable release on
+the current major after three full UTC days following its published date.
+To reproduce an update locally with Python 3 and GnuPG's `gpgv`, run
+`python3 scripts/update-node.py --latest` or replace `--latest` with
+`--version X.Y.Z`. Both paths enforce the same policy.
+
+The HTTPS index supplies dates. Only a verified detached signature on the
+release manifest authorizes the Linux x64 and arm64 tarball digests.
+The helper replaces the version, digests and two markers together.
+Check the five-line diff and run `task test:update-node test:bootstrap-remote`.
+Installers still hash each downloaded archive before extraction.
+
+The public keyring in `scripts/node-release-keys.kbx` is a byte copy of
+[Node's active keyring at 55afc97](https://github.com/nodejs/release-keys/blob/55afc97b126f104b8d265b4501f0b945230a33f0/gpg-only-active-keys/pubring.kbx).
+Review key additions and revocations against the Node release team before
+replacing it in a separate PR. Update this reference and refresh the signed
+fixture from `https://nodejs.org/dist/v24.24.0/` with a newer release if the
+fixture signer retires. An unknown signer stops publication.
+
+Only a changed pin set needs the CI App token, scoped to contents and pull
+requests write. The job creates a versioned branch and a draft for human
+review. It waits for open Node update PRs, including an outstanding Renovate
+runtime bump. Closing a draft skips that version. A retry can resume a branch
+with the exact prepared tree and parent. If the branch differs, inspect it
+before proceeding manually. The workflow never rewrites a branch.
+
 ## Tiers
 
 The platform's cached-setup budget is roughly five minutes, so the default is

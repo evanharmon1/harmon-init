@@ -170,6 +170,7 @@ scheduling only.
   job for human edits (see [Issue classification reconciler](#issue-classification-reconciler)).
 - `release.yml` — release-please maintains the rolling release PR.
 - `close-milestone-on-release.yml` — closes the milestone matching the tag on release publish.
+- `update-node.yml` prepares [signed Node updates](remote-environments.md#signed-node-updates) for the shared image and remote bootstrap in a draft PR.
 - `sync-harmon-devkit.yml` — **root-only**: turns a published harmon-devkit
   release into a verified pin-and-sync PR (see below).
 - `remote-bootstrap.yml` — **root-only**: proves
