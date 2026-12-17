@@ -296,12 +296,22 @@ tasks:
   lint:commit-msg:
     desc: Validate commit message (conventional commits)
     cmds:
-      - npx --yes --package @commitlint/cli --package @commitlint/config-conventional -- commitlint --edit {{.CLI_ARGS}}
+      - |
+        if [ -f node_modules/.bin/commitlint ] && [ -x node_modules/.bin/commitlint ]; then
+          node_modules/.bin/commitlint --edit {{.CLI_ARGS}}
+        else
+          npx --yes --package @commitlint/cli --package @commitlint/config-conventional -- commitlint --edit {{.CLI_ARGS}}
+        fi
 
   lint:commit-msg:text:
     desc: "Validate a commit message read from stdin (usage: printf '%s' <message> | task lint:commit-msg:text)"
     cmds:
-      - npx --yes --package @commitlint/cli --package @commitlint/config-conventional -- commitlint
+      - |
+        if [ -f node_modules/.bin/commitlint ] && [ -x node_modules/.bin/commitlint ]; then
+          node_modules/.bin/commitlint
+        else
+          npx --yes --package @commitlint/cli --package @commitlint/config-conventional -- commitlint
+        fi
 
   guard:no-commit-to-main:
     desc: Block direct commits to main
