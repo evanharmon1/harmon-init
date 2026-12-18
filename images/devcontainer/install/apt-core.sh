@@ -33,6 +33,7 @@ ca-certificates
 curl
 file
 git
+gpgv
 jq
 python3
 unzip

@@ -195,11 +195,9 @@ if len(extracted) < annotated:
         f"extractable by renovate.json's managerFilePatterns — not extractable: {missing}"
     )
 
-# ── 4. the hand-verified Node digests name the pinned Node ──────────────────
-# nodejs.org publishes SHASUMS256.txt rather than release attachments, so
-# Renovate cannot recompute these. Same trust shape as the oh-my-pi marker:
-# the guard proves the marker moved with the version, and PR review is what
-# proves somebody actually re-read SHASUMS256.txt.
+# ── 4. the signed Node digests name the pinned Node ──────────────────
+# The updater verifies the signature. This independent guard checks that
+# the pin and both markers still agree, including after manual edits.
 VERIFIED_FOR = re.compile(r"^# verified-for: (?P<tag>\S+)$")
 node_version = next(
     (line.split("=", 1)[1].split()[0] for line in versions_lines if line.startswith("NODE_VERSION=")), None
@@ -215,8 +213,7 @@ for digest_var in ("node_amd64_sha256", "node_arm64_sha256"):
     elif marker != node_version:
         fail(
             f"{VERSIONS}: NODE_VERSION ({node_version}) has moved past the release {digest_var} was "
-            f"hand-verified for ({marker}). Read https://nodejs.org/dist/v{node_version}/SHASUMS256.txt, "
-            f"copy the linux-x64 and linux-arm64 .tar.xz digests, and move BOTH '# verified-for:' markers."
+            f"verified for ({marker}). Restore the complete pin set and run python3 scripts/update-node.py --latest."
         )
 
 # ── 5. THE invariant: nothing but versions.env declares a pin ───────────────
@@ -295,7 +292,7 @@ PAIR_MEMBER = re.compile(
 )
 # A hash line's tag comes from its Renovate digest annotation — or, for the
 # Node digests that Renovate cannot recompute (nodejs.org publishes
-# SHASUMS256.txt, not release attachments), from the hand-written
+# SHASUMS256.txt, not release attachments), from the updater’s
 # `# verified-for:` marker. Either way the guard below proves the tag moved
 # with the version.
 DIGEST_ANNOT = re.compile(
@@ -349,7 +346,7 @@ for tool, entry in sorted(head_pairs.items()):
             fail(
                 f"{VERSIONS}:{line_no}: pin-pair '{tool}' hash {var} is not directly under a "
                 "`# renovate: datasource=github-release-attachments depName=… digestVersion=<tag>` "
-                "annotation (or, for a hand-verified digest, a `# verified-for: <version>` marker), "
+                "annotation (or, for a Node digest, a `# verified-for: <version>` marker), "
                 "so nothing ties it to the release it was taken from"
             )
         elif tag.removeprefix("v") != vval.removeprefix("v"):
