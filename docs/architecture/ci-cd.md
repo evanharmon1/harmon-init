@@ -170,6 +170,8 @@ scheduling only.
   job for human edits (see [Issue classification reconciler](#issue-classification-reconciler)).
 - `release.yml` — release-please maintains the rolling release PR.
 - `close-milestone-on-release.yml` — closes the milestone matching the tag on release publish.
+- `update-shfmt.yml` prepares and verifies [shfmt migrations](#shfmt-migrations)
+  before a separate job publishes a draft PR.
 - `update-node.yml` prepares [signed Node updates](remote-environments.md#signed-node-updates) for the shared image and remote bootstrap in a draft PR.
 - `sync-harmon-devkit.yml` — **root-only**: turns a published harmon-devkit
   release into a verified pin-and-sync PR (see below).
@@ -617,6 +619,51 @@ broken and you are deliberately falling back to the manual route.
 
 The harmon-devkit side of the edge (emitting the dispatch on release) lives in
 that repository's `release.yml`.
+
+## Shfmt migrations
+
+**Update shfmt** runs on Saturdays at 07:41 UTC or by manual dispatch on
+`main`. It selects the newest stable release at least three days old.
+Renovate leaves the four managed pin files to this workflow for shfmt only.
+Generated repositories retain their own Renovate policy.
+
+From a clean checkout of the same commit, run these commands separately.
+Each works on committed HEAD in a disposable clone and never publishes.
+
+```bash
+# Inspect the patch without running the full verification suite.
+python3 -B scripts/update-shfmt.py
+# Repeat with the same checks used before publication.
+python3 -B scripts/update-shfmt.py --verify
+```
+
+The script compares all four Linux and macOS binaries against the SHA-256
+digests in GitHub release metadata before using the host binary. It updates
+both setup actions, the macOS workflow and the image version. It runs the
+repository formatter twice, preserving vendored skills. A second diff change
+or a failed `task verify` stops publication. Verification includes shell lint,
+pin pairs, dogfood parity and all rendered template profiles.
+
+Only after verification can a separate job mint the CI App token with
+Contents, Pull requests and Workflows write access. The macOS pin lives in a
+workflow. The read-only workflow token never publishes. The App opens a
+draft for normal PR CI and human review. Inspect the pins first. If a second
+commit exists, review its full diff and use `git show -w HEAD` on the checked
+out PR to isolate syntax changes such as separators after `esac`. Check
+quoting, redirects, here-documents and comments in the full diff, including
+template copies. Run the affected scripts' tests if behavior is uncertain.
+
+- No eligible release or an open updater or Renovate shfmt PR means no new
+  proposal. Resolve the existing PR first. Closing an App draft unmerged
+  skips that version.
+- On a download, checksum, rendering or verification failure, inspect the
+  prepare log, reproduce locally and fix the cause before dispatching again.
+  Never copy an unverified digest into the pins.
+- If draft creation failed after branch creation, retry on the same base.
+  Publication can reuse an exact matching `bot/update-shfmt-<version>`
+  branch. If the branch or base changed, inspect the commits and preserve
+  human work. Finish the existing PR manually or have the maintainer move
+  conflicting work aside before retrying. The updater never force-pushes.
 
 ## Shared devcontainer publication
 

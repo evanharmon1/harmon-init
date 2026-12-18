@@ -172,6 +172,8 @@ and updates these root-only jobs to match the same class definitions.
 
 | Workflow | Job | Class | Reason |
 |---|---|---|---|
+| `update-shfmt.yml` | `prepare` | isolated | Runs the verified upstream formatter and template gates |
+| `update-shfmt.yml` | `publish` | isolated | CI App token for publishing the verified migration |
 | `update-node.yml` | `update` | isolated | CI App token for publishing signed Node pin changes |
 | `publish-harmon-devcontainer.yml` | `candidate` | image-build | Builds and smoke-tests native/arm64 images |
 | `publish-harmon-devcontainer.yml` | `candidate-verify` | default | Aggregate check |

@@ -1905,6 +1905,7 @@ fi
 # .devcontainer only exists when the devcontainer answer is on; a missing dir
 # would make `find` (and, via pipefail + set -e, the whole script) fail silently.
 shell_dirs="scripts"
+[ -d .claude/hooks ] && shell_dirs="$shell_dirs .claude/hooks"
 [ -d .devcontainer ] && shell_dirs="$shell_dirs .devcontainer"
 # shellcheck disable=SC2086
 shell_files=$(find $shell_dirs -name '*.sh' -type f 2>/dev/null | tr '\n' ' ')
