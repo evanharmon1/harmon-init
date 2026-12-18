@@ -16,7 +16,8 @@ from shfmt_release import PINS
 
 ROOT = Path(__file__).resolve().parents[1]
 prepare = runpy.run_path(str(ROOT / "scripts/update-shfmt.py"))["prepare"]
-FILES = ("scripts/example.sh", "template/[% if enabled %]/example.sh")
+FILES = ("scripts/example.sh", "template/[% if enabled %]/example.sh",
+         "template/scripts/[% if enabled %]example.sh[% endif %]")
 VENDOR = ".claude/skills/example/owned.sh"
 
 

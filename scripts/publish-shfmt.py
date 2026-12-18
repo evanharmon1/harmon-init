@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 
-from shfmt_release import PINS, VERSION, current_version, eligible, fetch, pin_texts, release_digests
+from shfmt_release import PINS, VERSION, current_version, eligible, fetch, pin_texts, release_digests, shell_path
 
 PREFIX = "bot/update-shfmt-"
 CI_APP_BOT_ID = 295644852  # evanharmon1-ci[bot]
@@ -70,8 +70,7 @@ def entries(base, pins, formatting):
             modes[os.fsdecode(name)] = header.split()[0].decode("ascii")
 
     for path in formatting:
-        if (not path.endswith((".sh", ".bash"))
-                or any(part in ("skills", "agents") for part in Path(path).parts)):
+        if not shell_path(path):
             raise SystemExit(f"Unexpected formatting path: {path}")
 
     def changes(files):

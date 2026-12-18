@@ -19,6 +19,15 @@ ARCHES = ("amd64", "arm64")
 TARGETS = tuple(f"{system}_{arch}" for system in ("linux", "darwin") for arch in ARCHES)
 
 
+def shell_path(path):
+    """Accept verbatim shell scripts, including Copier conditional filenames."""
+    if any(part in ("skills", "agents") for part in Path(path).parts):
+        return False
+    if path.startswith("template/"):
+        path = path.removesuffix("[% endif %]")
+    return path.endswith((".sh", ".bash"))
+
+
 def parts(version):
     if not re.fullmatch(VERSION, version):
         raise ValueError(f"invalid shfmt version: {version}")

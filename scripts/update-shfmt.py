@@ -8,7 +8,7 @@ import runpy
 import subprocess
 import tempfile
 
-from shfmt_release import PINS, current_version, prepare_release, select_release
+from shfmt_release import PINS, current_version, prepare_release, select_release, shell_path
 
 
 def git(*args):
@@ -25,10 +25,18 @@ def migration(base, release, bindir):
     # The repository wrapper understands template paths and skill ownership.
     # Only the scratch clone ever sees the proposed formatter on PATH.
     env = dict(os.environ, PATH=f"{bindir}{os.pathsep}{os.environ['PATH']}", PIN_PAIRS_BASE=base)
-    command = ["./scripts/format-shell.sh"]
-    subprocess.run(command, env=env, check=True)
+    # The normal wrapper's *.sh glob misses files with a conditional suffix.
+    conditional = [os.fsdecode(p) for p in git("ls-files", "-z", "--", "template/").split(b"\0")
+                   if p.endswith(b"[% endif %]") and shell_path(os.fsdecode(p))]
+
+    def format_scripts():
+        subprocess.run(["./scripts/format-shell.sh"], env=env, check=True)
+        if conditional:
+            subprocess.run(["./scripts/skills-shfmt.sh", "format", *conditional], env=env, check=True)
+
+    format_scripts()
     patch = diff()
-    subprocess.run(command, env=env, check=True)
+    format_scripts()
     if diff() != patch:
         raise SystemExit("Second shfmt pass changed the migration")
     paths = {os.fsdecode(p) for p in git("diff", "--name-only", "-z", "HEAD").split(b"\0") if p}
@@ -37,8 +45,7 @@ def migration(base, release, bindir):
     formatting = {}
     for path in sorted(paths - set(pins)):
         file = Path(path)
-        if (file.suffix not in (".sh", ".bash") or file.is_symlink()
-                or any(part in ("skills", "agents") for part in file.parts)):
+        if not shell_path(path) or file.is_symlink():
             raise SystemExit(f"Unexpected migration path: {path}")
         formatting[path] = file.read_bytes().decode("utf-8")
     print(f"shfmt {version}: {len(pins)} pin files, {len(formatting)} formatted files", flush=True)
@@ -69,6 +76,9 @@ def prepare(output=None, verify=False):
         os.chdir(clone)
         try:
             git("switch", "--detach", "--quiet", base)
+            # Ruleset fixtures derive the GitHub project from the fetch URL.
+            git("remote", "set-url", "--push", "origin", "disabled://local-verification")
+            git("remote", "set-url", "origin", "https://github.com/evanharmon1/harmon-init.git")
             proposal, patch, env = migration(base, release, scratch / "bin")
             if verify or output:
                 # verify includes lint:shell, lint:pin-pairs, dogfood parity and
