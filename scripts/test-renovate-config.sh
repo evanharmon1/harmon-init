@@ -270,6 +270,25 @@ try {
         const { packageRules: _, description, ...effective } = await applyPackageRules({ ...dep, packageRules });
         return effective;
     };
+    // The root image producer is independent of the published consumer preset.
+    const rootRules = JSON.parse(readFileSync('renovate.json', 'utf8')).packageRules;
+    const imagePolicy = (name) => effectivePolicy({
+        manager: 'custom.regex', packageName: name, depName: name, datasource: 'github-releases',
+        packageFile: 'images/devcontainer/Dockerfile', updateType: 'patch',
+    }, rootRules);
+    const omp = await imagePolicy('can1357/oh-my-pi');
+    assert.equal(omp.groupName, null);
+    assert.equal(omp.commitMessageSuffix, '(manual verification required)');
+    const notes = omp.prBodyNotes.join(' ');
+    for (const text of ['provenance', 'omp-linux-x64', 'omp-linux-arm64', 'OH_MY_PI_SHA256_AMD64',
+                        'OH_MY_PI_SHA256_ARM64', '# verified-for:', 'task lint:oh-my-pi-pin']) {
+        assert.ok(notes.includes(text), `missing oh-my-pi instructions for ${text}`);
+    }
+    const otherImageTool = await imagePolicy('example/other-tool');
+    assert.equal(otherImageTool.groupName, 'Devcontainer');
+    assert.equal(otherImageTool.commitMessageSuffix, undefined);
+    assert.doesNotMatch((otherImageTool.prBodyNotes ?? []).join(' '), /OH_MY_PI/);
+
     const existsIn = (object, list) => list.some((value) => isDeepStrictEqual(value, object));
     const policyFields = ({ description, ...fields }) => fields;
     const inherited = await resolved({ extends: [reference] });

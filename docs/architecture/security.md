@@ -642,8 +642,8 @@ variable, not forever.
 
 ## CI automation identity (GitHub App)
 
-CI workflows that act on the repo as a bot — release-please, the
-`update-node.yml`, `claude-*` workflows, `sync-harmon-devkit.yml` — authenticate as a
+The `release.yml` (release-please), `claude-*.yml`, `publish-harmon-devcontainer.yml`,
+`sync-harmon-devkit.yml`, `update-node.yml`, and `update-shfmt.yml` workflows authenticate as a
 **GitHub App dedicated to this owner**, not a personal access token. **Each
 GitHub org (and personal account) gets its own App**, named **`<owner>-ci`** —
 for this repo, **`evanharmon1-ci`**. One App per org keeps a leaked key
@@ -747,7 +747,7 @@ nothing more:
 | Checks | Read-only | claude-implement watches CI with `gh pr checks`, including on private repos |
 | Commit statuses | Read-only | claude-implement reads the status rollup with `gh pr checks` |
 | Actions | Read-only | claude-implement reads workflow-run metadata with `gh pr checks` |
-| Workflows | Read and write | claude may edit files under `.github/workflows/` |
+| Workflows | Read and write | The shfmt publisher updates the macOS workflow pin. Claude may edit files under `.github/workflows/` |
 | Metadata | Read-only | required baseline |
 
 ### Blast radius & key protection
@@ -769,8 +769,9 @@ even the in-org radius small:
   token-minting step and use the credential. Pinning the *checkout* to `main`
   does not help: the token already exists. Every App-token workflow here is
   reachable only through triggers that pin the definition to the default
-  branch — `push` (release), the issue/PR events (`claude-*`), and
-  `repository_dispatch` (`sync-harmon-devkit`). Use `repository_dispatch` when
+  branch — `push` (release), the issue/PR events (`claude-*`),
+  `schedule` (`update-node`, `update-shfmt`) and `repository_dispatch`
+  (`sync-harmon-devkit`, `update-shfmt`). Use `repository_dispatch` when
   a manual trigger is needed; it takes the same repository write access and
   always runs the default branch's definition.
 - **Rotate the key** periodically; GitHub Apps allow multiple keys for
@@ -782,7 +783,7 @@ TODO: enumerate the tokens/secrets this repo depends on and where each lives:
 
 | Secret / variable | Used by | Stored in | Rotation |
 |---|---|---|---|
-| `CI_APP_CLIENT_ID` (var) + `CI_APP_PRIVATE_KEY` (secret) | release-please, claude-*, sync-harmon-devkit (generated Node repos also: security-audit-fix) | repo or org Actions variable + secret | rotate App key per policy |
+| `CI_APP_CLIENT_ID` (var) + `CI_APP_PRIVATE_KEY` (secret) | `release.yml` (release-please), `claude-*.yml`, `publish-harmon-devcontainer.yml`, `sync-harmon-devkit.yml`, `update-node.yml`, `update-shfmt.yml` (generated Node repos also use `security-audit-fix.yml`) | repo or org Actions variable + secret | rotate App key per policy |
 | `CLAUDE_CODE_OAUTH_TOKEN` | claude-* workflows | repo Actions secret | TODO |
 | `SNYK_TOKEN` | optional Snyk CLI scans; also the weekly `snyk-scheduled.yml` | local env / 1Password locally; repo Actions secret for the weekly schedule | manual |
 | `GH_TOKEN` (the bot's PAT) | the **bot** devcontainer's `gh`/git operations — never the `dev/` profile | 1Password Environment → devcontainer `--env-file` | manual; re-issue before expiry ([guides/bot-account.md](../guides/bot-account.md)) |

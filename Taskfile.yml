@@ -177,6 +177,7 @@ tasks:
       - task: test:devcontainer:image:automation
       - task: test:bootstrap-remote
       - task: test:update-node
+      - task: test:update-shfmt
       - task: test:skills-pin-parity
       - task: test:skills-pin-minimum
       - task: test:tag-hygiene
@@ -529,6 +530,13 @@ tasks:
     desc: Unit-test shared-image manifest/publish/pin automation (offline, stubbed boundaries)
     cmds:
       - ./scripts/test-devcontainer-image-automation.sh
+
+  test:update-shfmt:
+    desc: Test shfmt release discovery, migration and draft publication offline
+    cmds:
+      - python3 -B scripts/test-shfmt-release.py
+      - python3 -B scripts/test-update-shfmt.py
+      - python3 -B scripts/test-publish-shfmt.py
 
   test:update-node:
     desc: Test signed Node pin updates and draft publication offline

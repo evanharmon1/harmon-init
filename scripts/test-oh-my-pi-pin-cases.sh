@@ -115,4 +115,57 @@ run_guard
 expect_fail no-version
 expect_output no-version "could not find"
 
+# Bind the fixture verdict to both real workflows. Reject a conditional or
+# continue-on-error guard, even if its command is still in the right place.
+workflow="$repo_root/.github/workflows/publish-harmon-devcontainer.yml"
+yq -o=json '.jobs' "$workflow" | jq -e '
+    all((.candidate, .publish);
+        (.steps[0].uses | startswith("actions/checkout@")) and
+        (.steps[1] | del(.name) == {"run":"./scripts/test-oh-my-pi-pin.sh"}))
+' >/dev/null || fail "candidate and publish must check pins immediately after checkout"
+yq -o=json '.tasks' "$repo_root/Taskfile.yml" | jq -e '
+    (.check.deps | index("lint") != null) and
+    (.lint.deps | index("lint:oh-my-pi-pin") != null) and
+    (.["lint:oh-my-pi-pin"].cmds == ["./scripts/test-oh-my-pi-pin.sh"])
+' >/dev/null || fail "task check must run the same guard"
+
+yq -o=json '.jobs' "$repo_root/.github/workflows/build.yml" | jq -e '
+    any(.check.steps[]; .run == "task check") and
+    (.verify.needs | index("check") != null) and
+    any(.verify.steps[];
+        .env.CHECK_RESULT == "${{ needs.check.result }}" and
+        (.run | contains("./scripts/verify-ci-results.sh") and contains("check=${CHECK_RESULT}")))
+' >/dev/null || fail "required verify must include the check result"
+
+# A successful guard is what allows Actions to reach the next step.
+candidate_result() {
+    run_guard
+    if [ "$status" -eq 0 ]; then
+        result=success
+    else
+        result=failure
+    fi
+}
+
+new_repo candidate
+write_dockerfile 19.4.11 19.4.1
+candidate_result
+expect_fail version-only
+expect_output version-only "19.4.1"
+if "$repo_root/scripts/verify-ci-results.sh" "check=$result" >/dev/null 2>&1; then
+    fail "required verify accepted the failed pin check"
+fi
+
+# Model a reviewed pair, then a change to a different tool.
+AMD_HASH=2222222222222222222222222222222222222222222222222222222222222222
+ARM_HASH=3333333333333333333333333333333333333333333333333333333333333333
+write_dockerfile 19.4.11 19.4.11
+candidate_result
+expect_pass reviewed
+"$repo_root/scripts/verify-ci-results.sh" "check=$result"
+echo 'ARG OTHER_VERSION=2.0.0' >>images/devcontainer/Dockerfile
+candidate_result
+expect_pass unrelated
+"$repo_root/scripts/verify-ci-results.sh" "check=$result"
+
 echo "oh-my-pi pin guard cases: PASS"

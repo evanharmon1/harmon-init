@@ -354,9 +354,9 @@ GOLDEN
                 baseline_file="$ruleset_file"
                 jq -e '[.bypass_actors[] | select(.actor_type == "Integration")] | length == 0' \
                     "$ruleset_file" >/dev/null || {
-                    err "$owner_case no-answer baseline unexpectedly has an Integration actor"
-                    return 1
-                }
+                        err "$owner_case no-answer baseline unexpectedly has an Integration actor"
+                        return 1
+                    }
                 if ! cmp -s "$golden_file" "$actual_block"; then
                     diff -u "$golden_file" "$actual_block" >&2 || true
                     err "$owner_case no-answer bypass block differs from the pre-PR golden bytes"
@@ -447,9 +447,9 @@ GOLDEN
     fi
     jq -e '[.bypass_actors[] | select(.actor_type == "Integration" and .actor_id == 12 and .bypass_mode == "always")] | length == 1' \
         "$trimmed_file" >/dev/null || {
-        err "whitespace-padded ci_app_integration_id did not render as numeric Integration actor 12"
-        return 1
-    }
+            err "whitespace-padded ci_app_integration_id did not render as numeric Integration actor 12"
+            return 1
+        }
 }
 
 # Answers shared by every profile. Side-effectful answers are forced off so
@@ -1905,6 +1905,7 @@ fi
 # .devcontainer only exists when the devcontainer answer is on; a missing dir
 # would make `find` (and, via pipefail + set -e, the whole script) fail silently.
 shell_dirs="scripts"
+[ -d .claude/hooks ] && shell_dirs="$shell_dirs .claude/hooks"
 [ -d .devcontainer ] && shell_dirs="$shell_dirs .devcontainer"
 # shellcheck disable=SC2086
 shell_files=$(find $shell_dirs -name '*.sh' -type f 2>/dev/null | tr '\n' ' ')
