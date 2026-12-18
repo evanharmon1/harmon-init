@@ -694,6 +694,14 @@ def check_lockfile_policy(label, cfg):
     if label == "template/renovate.json.jinja" and resolve("npm", "minor", "example", "pnpm-workspace.yaml", "pnpm-workspace.overrides", "npm")["enabled"] is not False:
         errors.append(f"{label}: security override hold lost")
     if label == "renovate.json":
+        shared = "images/devcontainer/versions.env"
+        for kind in ("minor", "patch"):
+            if resolve("custom.regex", kind, "node", shared, None, "node-version")["enabled"]:
+                errors.append(f"{label}: Renovate must leave the shared Node pin to the signed updater")
+            if not resolve("custom.regex", kind, "node", ".github/actions/setup/action.yml", None, "node-version")["enabled"]:
+                errors.append(f"{label}: Node handoff must not disable setup updates")
+            if not resolve("custom.regex", kind, "astral-sh/uv", shared, None, "github-releases")["enabled"]:
+                errors.append(f"{label}: Node handoff must not disable uv updates")
         if resolve("custom.regex", "minor", "renovate", "scripts/test-template.sh", None, "npm")["groupName"] is not None:
             errors.append(f"{label}: Devcontainer negation must exclude renovate")
         if resolve("custom.regex", "minor", "another-tool", "scripts/test-template.sh", None, "npm")["groupName"] != "Devcontainer":

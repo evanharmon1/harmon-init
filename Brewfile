@@ -31,6 +31,7 @@ brew "yamllint"
 
 # Security
 brew "gitleaks"
+brew "gnupg" # gpgv for the root signed Node updater and its offline tests
 
 # Devcontainer
 brew "hadolint"

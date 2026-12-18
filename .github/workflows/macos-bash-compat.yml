@@ -158,6 +158,12 @@ jobs:
             UV_TOOL_BIN_DIR="$lint_tools_bin" \
             uv tool install --force copier
 
+          # test:update-node verifies the offline fixture with the real gpgv.
+          if ! command -v gpgv >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install gnupg
+            ln -s "$(brew --prefix gnupg)/bin/gpgv" "${lint_tools_bin}/gpgv"
+          fi
+
           # Suite timeouts (test:worktree, test:devcontainer-smoke-isolation,
           # test:reconcile-toolchain) require timeout or gtimeout. Homebrew's
           # coreutils installs g-prefixed binaries (gtimeout) without placing

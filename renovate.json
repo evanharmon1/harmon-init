@@ -49,7 +49,7 @@
     },
     {
       "customType": "regex",
-      "description": "Per-architecture checksum pins in images/devcontainer/versions.env — same shape as the workflow/action checksum manager below: `*_sha256=<hex>` under a `# renovate: datasource=github-release-attachments … digestVersion=<tag>` annotation, one annotated line per architecture. Node's digests are deliberately NOT managed here: nodejs.org publishes SHASUMS256.txt rather than release attachments, so they are hand-verified behind the `# verified-for:` marker scripts/test-bootstrap-remote.sh enforces.",
+      "description": "Per-architecture checksum pins in images/devcontainer/versions.env — same shape as the workflow/action checksum manager below: `*_sha256=<hex>` under a `# renovate: datasource=github-release-attachments … digestVersion=<tag>` annotation, one annotated line per architecture. Node's digests are deliberately NOT managed here: nodejs.org publishes SHASUMS256.txt rather than release attachments, so scripts/update-node.py verifies the signed manifest and maintains the `# verified-for:` marker scripts/test-bootstrap-remote.sh enforces.",
       "managerFilePatterns": ["/images/devcontainer/versions\\.env$/"],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>github-release-attachments) depName=(?<depName>\\S+) digestVersion=(?<currentValue>\\S+)\\s+[a-z0-9_]+_sha256=(?<currentDigest>[0-9a-f]{64})"
@@ -148,13 +148,6 @@
       "prBodyNotes": [
         "If this bump touches OH_MY_PI_VERSION in images/devcontainer/Dockerfile, its hashes are NOT auto-updated: read the release notes and provenance, download the omp-linux-x64 and omp-linux-arm64 binary assets (not the source archives), compute their sha256, update OH_MY_PI_SHA256_AMD64/ARM64, and move the `# verified-for:` marker to match before merging. `task check` (scripts/test-oh-my-pi-pin.sh) fails fast until you do."
       ]
-    },
-    {
-      "description": "Keep Node's manually verified release checksums out of the shared devcontainer batch.",
-      "matchFileNames": ["images/devcontainer/versions.env"],
-      "matchPackageNames": ["node"],
-      "groupName": null,
-      "prBodyNotes": ["Read the official Node release SHASUMS256.txt, update the linux-x64 and linux-arm64 .tar.xz hashes, and advance both verified-for markers."]
     },
     {
       "description": "Keep Oh My Pi's manually verified Linux binaries out of the shared devcontainer batch.",
@@ -269,6 +262,14 @@
       "matchDepNames": ["node"],
       "matchDatasources": ["node-version", "github-releases"],
       "allowedVersions": "<25"
+    },
+    {
+      "description": "The signed Node updater owns the shared image pin and both Linux digests together.",
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["images/devcontainer/versions.env"],
+      "matchDepNames": ["node"],
+      "matchDatasources": ["node-version"],
+      "enabled": false
     },
     {
       "description": "Group non-major npm lockfile updates",

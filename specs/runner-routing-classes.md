@@ -172,6 +172,7 @@ and updates these root-only jobs to match the same class definitions.
 
 | Workflow | Job | Class | Reason |
 |---|---|---|---|
+| `update-node.yml` | `update` | isolated | CI App token for publishing signed Node pin changes |
 | `publish-harmon-devcontainer.yml` | `candidate` | image-build | Builds and smoke-tests native/arm64 images |
 | `publish-harmon-devcontainer.yml` | `candidate-verify` | default | Aggregate check |
 | `publish-harmon-devcontainer.yml` | `publish` | image-build | Builds/publishes images with ephemeral `GITHUB_TOKEN` `packages:write` |
