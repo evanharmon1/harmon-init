@@ -8,6 +8,7 @@ from pathlib import Path
 
 PINS = Path("images/devcontainer/versions.env")
 PREFIX = "bot/update-node-"
+CI_APP_BOT_ID = 295644852  # evanharmon1-ci[bot], the author used by update-node.yml
 
 
 def api(path, **data):
@@ -17,6 +18,18 @@ def api(path, **data):
     return json.loads(subprocess.check_output(
         command, input=json.dumps(data) if data else None, encoding="utf-8"
     ))
+
+
+def main_pulls(query):
+    page = 1
+    while True:
+        pulls = api(f"pulls?{query}&per_page=100&page={page}")
+        for pr in pulls:
+            if (pr["head"]["repo"] or {}).get("full_name") == os.environ["GITHUB_REPOSITORY"]:
+                yield pr
+        if len(pulls) < 100:
+            return
+        page += 1
 
 
 def publish():
@@ -33,25 +46,20 @@ def publish():
     title = f"chore(deps): update Node to v{version}"
     # Ignore fork branches masquerading as a local update. During migration
     # also wait for any outstanding Renovate Node runtime PR.
-    page = 1
-    while True:
-        pulls = api(f"pulls?state=open&base=main&per_page=100&page={page}")
-        for pr in pulls:
-            head = pr["head"]
-            if (head["repo"] or {}).get("full_name") != os.environ["GITHUB_REPOSITORY"]:
-                continue
-            if head["ref"].startswith(PREFIX) or head["ref"] == renovate:
-                print(f"Waiting for {pr['html_url']}")
-                return
-        if len(pulls) < 100:
-            break
-        page += 1
+    for pr in main_pulls("state=open&base=main"):
+        ref = pr["head"]["ref"]
+        if ref.startswith(PREFIX) or ref == renovate:
+            print(f"Waiting for {pr['html_url']}")
+            return
 
-    # A maintainer closing this version's PR is a decision to skip it.
+    # The branch can be reused. Only an unmerged CI App proposal signals a skip.
     owner = os.environ["GITHUB_REPOSITORY"].split("/")[0]
-    if api(f"pulls?state=closed&head={owner}:{branch}&per_page=1"):
-        print(f"Already considered {branch}")
-        return
+    for pr in main_pulls(f"state=closed&base=main&head={owner}:{branch}"):
+        if (pr["base"]["ref"] == "main" and pr["head"]["ref"] == branch
+                and (pr["user"] or {}).get("id") == CI_APP_BOT_ID
+                and pr["merged_at"] is None):
+            print(f"Already considered {branch}")
+            return
 
     if api("git/ref/heads/main")["object"]["sha"] != base:
         raise SystemExit("main moved during preparation, retry on the next schedule")

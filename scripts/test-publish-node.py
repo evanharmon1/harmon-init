@@ -10,14 +10,26 @@ publish = runpy.run_path(str(Path(__file__).with_name("publish-node.py")))["publ
 REPO = "example/repo"
 BRANCH = "bot/update-node-24.24.0"
 PINS = "NODE_VERSION=24.24.0 # pin-pair: node\n"
+OPEN = "pulls?state=open&base=main&per_page=100&page=1"
+CLOSED = f"pulls?state=closed&base=main&head=example:{BRANCH}&per_page=100&page="
+
+
+def proposal(ref=BRANCH, repo=REPO, base="main", actor=295644852):
+    return {
+        "head": {"ref": ref, "repo": {"full_name": repo} if repo else None},
+        "base": {"ref": base},
+        "user": {"id": actor},
+        "merged_at": None,
+        "html_url": "url",
+    }
 
 
 class Publication(unittest.TestCase):
     def setUp(self):
         self.calls = []
         self.responses = {
-            "pulls?state=open&base=main&per_page=100&page=1": [],
-            f"pulls?state=closed&head=example:{BRANCH}&per_page=1": [],
+            OPEN: [],
+            CLOSED + "1": [],
             "git/ref/heads/main": {"object": {"sha": "base"}},
             "git/commits/base": {"tree": {"sha": "old"}},
             "git/trees": {"sha": "new"},
@@ -48,19 +60,32 @@ class Publication(unittest.TestCase):
     def test_skip(self):
         self.invoke(PINS)
         for ref in (BRANCH, "renovate/node-24.x"):
-            self.responses["pulls?state=open&base=main&per_page=100&page=1"] = [
-                {"head": {"ref": ref, "repo": {"full_name": REPO}}, "html_url": "url"}
-            ]
+            self.responses[OPEN] = [proposal(ref=ref)]
             self.invoke()
         self.assertEqual(self.calls, [])
 
+    def test_ignore_fork_and_deleted_head(self):
+        self.responses[OPEN] = [proposal(repo="fork/repo"), proposal(repo=None)]
+        self.invoke()
+        self.assertEqual(self.calls[-1][0], "pulls")
+
     def test_skip_closed_version(self):
-        self.responses[f"pulls?state=closed&head=example:{BRANCH}&per_page=1"] = [{"state": "closed"}]
+        self.responses[CLOSED + "1"] = [proposal(actor=42)] * 100
+        self.responses[CLOSED + "2"] = [proposal(base="other"), proposal()]
         self.invoke()
         self.assertEqual(self.calls, [])
 
+    def test_unrelated_closed_pulls_do_not_skip(self):
+        self.responses[CLOSED + "1"] = [
+            proposal(base="other"), proposal(actor=42), proposal(repo="fork/repo"),
+            proposal(repo=None), proposal(ref=BRANCH + "1"),
+            dict(proposal(), user=None), dict(proposal(), merged_at="2026-12-01T00:00:00Z"),
+        ]
+        self.invoke()
+        self.assertEqual(self.calls[-1][0], "pulls")
+
     def test_publish(self):
-        self.responses["pulls?state=open&base=main&per_page=100&page=1"] = [
+        self.responses[OPEN] = [
             {"head": {"ref": "renovate/node-types", "repo": {"full_name": REPO}}}
         ]
         self.invoke()
@@ -82,6 +107,7 @@ class Publication(unittest.TestCase):
         self.assertEqual(self.calls[3][1]["head"], BRANCH)
 
     def test_resume_only_matching_branch(self):
+        self.responses[CLOSED + "1"] = [proposal(actor=42)]
         self.responses[f"git/matching-refs/heads/{BRANCH}"] = [
             {"ref": "refs/heads/" + BRANCH, "object": {"sha": "tip"}}
         ]

@@ -172,12 +172,18 @@ fixture signer retires. An unknown signer stops publication.
 
 Only a changed pin set needs the CI App token, scoped to contents and pull
 requests write. The job creates a versioned branch and a draft for human
-review. It waits for open Node update PRs, including an outstanding Renovate
-runtime bump. Closing a draft skips that version. A retry can resume a branch
-with the exact prepared tree and parent. If main moved after branch creation
-but before the PR opened, compare the branch to its original parent. After
-confirming the update with the signed manifest, open a draft from the branch
-manually or ask the maintainer to retire the orphan before the next run. The workflow never rewrites a branch.
+review. It waits for open Node update PRs from this repository targeting
+`main`, including an outstanding Renovate runtime bump. Closing an unmerged
+proposal skips that version only when the CI App authored the PR from this
+repository's exact `bot/update-node-X.Y.Z` branch into `main`. If the App is
+replaced, review its bot account ID in `scripts/publish-node.py`.
+
+The workflow never rewrites a branch. It can resume only with the exact
+prepared tree and parent. If a branch conflicts or `main` moved after branch
+creation, compare the branch with its original parent and check for unrelated
+work. Preserve that work and ask the maintainer to retire the conflicting
+branch before retrying. For a verified update stranded before PR creation,
+check the pins against the signed manifest and open a draft manually.
 
 ## Tiers
 
