@@ -642,8 +642,8 @@ variable, not forever.
 
 ## CI automation identity (GitHub App)
 
-CI workflows that act on the repo as a bot — release-please, the
-`update-node.yml`, `claude-*` workflows, `sync-harmon-devkit.yml` — authenticate as a
+The `release.yml` (release-please), `claude-*.yml`, `publish-harmon-devcontainer.yml`,
+`sync-harmon-devkit.yml`, and `update-node.yml` workflows authenticate as a
 **GitHub App dedicated to this owner**, not a personal access token. **Each
 GitHub org (and personal account) gets its own App**, named **`<owner>-ci`** —
 for this repo, **`evanharmon1-ci`**. One App per org keeps a leaked key
@@ -782,7 +782,7 @@ TODO: enumerate the tokens/secrets this repo depends on and where each lives:
 
 | Secret / variable | Used by | Stored in | Rotation |
 |---|---|---|---|
-| `CI_APP_CLIENT_ID` (var) + `CI_APP_PRIVATE_KEY` (secret) | release-please, claude-*, sync-harmon-devkit (generated Node repos also: security-audit-fix) | repo or org Actions variable + secret | rotate App key per policy |
+| `CI_APP_CLIENT_ID` (var) + `CI_APP_PRIVATE_KEY` (secret) | `release.yml` (release-please), `claude-*.yml`, `publish-harmon-devcontainer.yml`, `sync-harmon-devkit.yml`, `update-node.yml` (generated Node repos also use `security-audit-fix.yml`) | repo or org Actions variable + secret | rotate App key per policy |
 | `CLAUDE_CODE_OAUTH_TOKEN` | claude-* workflows | repo Actions secret | TODO |
 | `SNYK_TOKEN` | optional Snyk CLI scans; also the weekly `snyk-scheduled.yml` | local env / 1Password locally; repo Actions secret for the weekly schedule | manual |
 | `GH_TOKEN` (the bot's PAT) | the **bot** devcontainer's `gh`/git operations — never the `dev/` profile | 1Password Environment → devcontainer `--env-file` | manual; re-issue before expiry ([guides/bot-account.md](../guides/bot-account.md)) |
