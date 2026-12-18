@@ -163,22 +163,26 @@
       "groupName": "GitHub Actions"
     },
     {
-      "description": "Give the checksum-pinned CI lint tools (shellcheck, shfmt, actionlint, yq, gitleaks) their own PR instead of the batched GitHub Actions group: their pins carry companion values (per-architecture hashes; for a formatter, what counts as correctly formatted), so one red lint-tool bump must not hold every Actions update back. Must come after the GitHub Actions grouping rules so this override wins. In this repo it must also follow the Devcontainer rule (which claims template/**); the Dockerfile copies of these pins stay in the Devcontainer batch.",
+      "description": "Give the checksum-pinned CI lint tools (shellcheck, actionlint, yq, gitleaks) their own PR instead of the batched GitHub Actions group: their pins carry companion values (per-architecture hashes), so one red lint-tool bump must not hold every Actions update back. Must come after the GitHub Actions grouping rules so this override wins. In this repo it must also follow the Devcontainer rule (which claims template/**); the Dockerfile copies of these pins stay in the Devcontainer batch.",
       "matchManagers": ["custom.regex"],
-      "matchPackageNames": ["koalaman/shellcheck", "mvdan/sh", "rhysd/actionlint", "mikefarah/yq", "gitleaks/gitleaks"],
+      "matchPackageNames": ["koalaman/shellcheck", "rhysd/actionlint", "mikefarah/yq", "gitleaks/gitleaks"],
       "matchFileNames": [".github/**", "template/.github/**"],
       "groupName": "CI lint tools",
       "prBodyNotes": [
-        "Checksums move with their versions: every `*_sha256` pin carries a `github-release-attachments` annotation, so this PR should already contain the new hashes. If `task check` (scripts/test-tool-pin-pairs.sh) reports a hash left behind, retry this PR from the Dependency Dashboard rather than hand-editing the hash.",
-        "A formatter bump (shfmt) can change what `task check` accepts: run `task fix` and push the reformat as a separate commit; do not amend Renovate's commit."
+        "Checksums move with their versions: every `*_sha256` pin carries a `github-release-attachments` annotation, so this PR should already contain the new hashes. If `task check` (scripts/test-tool-pin-pairs.sh) reports a hash left behind, retry this PR from the Dependency Dashboard rather than hand-editing the hash."
       ]
     },
     {
-      "description": "Isolate formatter updates so they can land with the required reformat and upstream skill sync.",
+      "description": "The root shfmt workflow verifies these pins and migrates shell files in one draft.",
+      "matchManagers": ["custom.regex"],
       "matchPackageNames": ["mvdan/sh"],
-      "groupName": "shfmt",
-      "groupSlug": "shfmt",
-      "prBodyNotes": ["Format shared skills upstream in harmon-devkit, re-vendor the release, and run task format with the proposed shfmt version."]
+      "matchFileNames": [
+        ".github/actions/setup/action.yml",
+        "template/.github/actions/setup/action.yml.jinja",
+        ".github/workflows/macos-bash-compat.yml",
+        "images/devcontainer/versions.env"
+      ],
+      "enabled": false
     },
     {
       "description": "Keep shared image/remote ShellCheck and setup action pins in one CI lint tools PR; their version parity is gated by test-setup-action-tool-versions.sh.",
@@ -228,7 +232,7 @@
       ]
     },
     {
-      "description": "Batch markdownlint-cli2 as \"Formatters\" — the template's twin rule also groups prettier and Black there, but this repo renders use_node/use_python off, so only markdownlint-cli2 applies here. Its script-pinned dependency (scripts/markdownlint.sh, under scripts/**) would otherwise land in the broad Devcontainer batch above; this rule must come after it (and after the fixture-specific groups, which own markdownlint-cli2 within tests/fixtures/** if it's ever added there) to reclaim it. shfmt has its own update group.",
+      "description": "Batch markdownlint-cli2 as \"Formatters\" — the template's twin rule also groups prettier and Black there, but this repo renders use_node/use_python off, so only markdownlint-cli2 applies here. Its script-pinned dependency (scripts/markdownlint.sh, under scripts/**) would otherwise land in the broad Devcontainer batch above; this rule must come after it (and after the fixture-specific groups, which own markdownlint-cli2 within tests/fixtures/** if it's ever added there) to reclaim it. The root Update shfmt workflow owns shfmt.",
       "matchPackageNames": ["markdownlint-cli2"],
       "groupName": "Formatters",
       "prBodyNotes": [
