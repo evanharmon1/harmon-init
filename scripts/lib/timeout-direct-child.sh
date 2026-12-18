@@ -58,7 +58,7 @@ child=$!
 watcher=$!
 
 rc=0
-wait "${child}" || rc=$?
+{ wait "${child}" || rc=$?; } 2>/dev/null
 # Reap the watcher silently: the watcher traps TERM to kill its background
 # sleep and exit 0, and wrapping kill+wait suppresses Bash 3.2's
 # `Terminated: 15` job notification if SIGTERM arrives before the trap installs.

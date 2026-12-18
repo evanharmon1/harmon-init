@@ -2221,6 +2221,17 @@ chmod +x "${bounded_dir}/stuck"
     [ "${elapsed}" -lt 10 ] ||
         fail "25 fast bounded_run iterations took ${elapsed}s under ${compat_bash} — watcher reaping blocked on sleep"
 
+    # A deadline-killed child under /bin/bash (Apple Bash 3.2) must also reap
+    # cleanly without leaking `Terminated: 15` onto stderr.
+    rc=0
+    out="$(PATH="${compat_path}" "${compat_bash}" -c '
+        set -euo pipefail
+        . "$1"
+        bounded_run "$2" 1 1 sleep 5 2>&1 >/dev/null
+    ' _ "${rest_lib}" "${direct_timeout}")" || rc=$?
+    [ "${rc}" -eq 124 ] && [ -z "${out}" ] ||
+        fail "deadline-killed child under ${compat_bash} returned rc=${rc} stderr=${out}, expected rc=124 and empty stderr"
+
     # No scratch file keeps a name while the probe runs: a probe's stdout can be
     # a credential (`gh auth token`) the caller discards, and a caller
     # interrupted mid-probe would otherwise leave it in $TMPDIR.
