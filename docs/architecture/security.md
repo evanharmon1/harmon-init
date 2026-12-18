@@ -769,8 +769,9 @@ even the in-org radius small:
   token-minting step and use the credential. Pinning the *checkout* to `main`
   does not help: the token already exists. Every App-token workflow here is
   reachable only through triggers that pin the definition to the default
-  branch — `push` (release), the issue/PR events (`claude-*`), and
-  `repository_dispatch` (`sync-harmon-devkit`). Use `repository_dispatch` when
+  branch — `push` (release), the issue/PR events (`claude-*`),
+  `schedule` (`update-node`, `update-shfmt`) and `repository_dispatch`
+  (`sync-harmon-devkit`, `update-shfmt`). Use `repository_dispatch` when
   a manual trigger is needed; it takes the same repository write access and
   always runs the default branch's definition.
 - **Rotate the key** periodically; GitHub Apps allow multiple keys for

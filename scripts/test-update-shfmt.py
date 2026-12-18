@@ -106,6 +106,11 @@ fi
         prepare(self.output)
         self.assertFalse(self.output.exists())
 
+    def test_default_branch_dispatch(self):
+        workflow = (ROOT / ".github/workflows/update-shfmt.yml").read_text(encoding="utf-8")
+        self.assertNotIn("workflow_dispatch", workflow)
+        self.assertIn("  repository_dispatch:\n    types: [update-shfmt]", workflow)
+
     def test_renovate_handoff(self):
         config = json.loads((ROOT / "renovate.json").read_text())
         rule, = [r for r in config["packageRules"] if r.get("matchPackageNames") == ["mvdan/sh"]]

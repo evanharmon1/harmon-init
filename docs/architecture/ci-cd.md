@@ -622,8 +622,11 @@ that repository's `release.yml`.
 
 ## Shfmt migrations
 
-**Update shfmt** runs on Saturdays at 07:41 UTC or by manual dispatch on
-`main`. It selects the newest stable release at least three days old.
+**Update shfmt** runs on Saturdays at 07:41 UTC or on a manual
+`repository_dispatch` event. Both use the workflow definition on `main`.
+To request a real run, use
+`gh api repos/evanharmon1/harmon-init/dispatches -f event_type=update-shfmt`.
+It selects the newest stable release at least three days old.
 Renovate leaves the four managed pin files to this workflow for shfmt only.
 Generated repositories retain their own Renovate policy.
 

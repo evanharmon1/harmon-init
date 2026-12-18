@@ -3,7 +3,9 @@ name: Update shfmt
 on:
   schedule:
     - cron: "41 7 * * 6"
-  workflow_dispatch:
+  # An App-token workflow must always use the default branch definition.
+  repository_dispatch:
+    types: [update-shfmt]
 
 permissions:
   contents: read
