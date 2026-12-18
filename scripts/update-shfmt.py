@@ -31,8 +31,17 @@ def migration(base, release, bindir):
 
     def format_scripts():
         subprocess.run(["./scripts/format-shell.sh"], env=env, check=True)
-        if conditional:
-            subprocess.run(["./scripts/skills-shfmt.sh", "format", *conditional], env=env, check=True)
+        for name in conditional:
+            # Give EditorConfig the shell extension it sees after rendering.
+            file = Path(name)
+            if file.is_symlink():
+                raise SystemExit(f"Unexpected migration path: {name}")
+            source = file.read_bytes()
+            formatted = subprocess.check_output(
+                ["shfmt", "--filename", name.removesuffix("[% endif %]")], input=source, env=env
+            )
+            if formatted != source:
+                file.write_bytes(formatted)
 
     format_scripts()
     patch = diff()

@@ -39,9 +39,8 @@ class Migration(unittest.TestCase):
                         "commit", "-qm", "fixture"], check=True)
         self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
         self.output = Path.cwd() / "proposal.json"
-        self.stub = '#!/bin/sh\nexit 0\n'
+        self.stub = '#!/bin/sh\nif [ "$1" = --filename ]; then cat; fi\n'
         self.task = '#!/bin/sh\ntest "$1" = verify && test -z "$GH_TOKEN" && test -z "$GITHUB_TOKEN"\n'
-        self.format = 'for file in "$@"; do echo new > "$file"; done\n'
         self.publisher = {"open_update": lambda: False}
         for stub in (
             patch.dict(os.environ, GITHUB_SHA=self.base, GH_TOKEN="fixture", GITHUB_TOKEN="fixture"),
@@ -66,8 +65,16 @@ class Migration(unittest.TestCase):
         return "3.15.0"
 
     def test_formatting_and_dry_run(self):
-        self.stub = '#!/bin/sh\nshift\n' + self.format.replace(
-            'echo new', 'case "$file" in scripts/example.sh|template/*) ;; *) continue ;; esac; echo new')
+        self.stub = """#!/bin/sh
+if [ "$1" = --filename ]; then
+    case "$2" in *.sh) echo new ;; *) exit 1 ;; esac
+else
+    shift
+    for file in "$@"; do
+        case "$file" in scripts/example.sh|template/*) echo new > "$file" ;; esac
+    done
+fi
+"""
         prepare()
         self.assertFalse(self.output.exists())
         prepare(self.output)
