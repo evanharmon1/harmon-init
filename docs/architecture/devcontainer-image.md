@@ -193,6 +193,18 @@ rather than falling back to an unpinned image.
    interrupted publish or pin sync recovers without selecting a different
    source revision or needing an unsafe branch-selectable `workflow_dispatch`.
 
+Renovate flags oh-my-pi updates with **manual verification required**.
+Review the proposed release's provenance and compute SHA-256 for both Linux
+binaries. In `images/devcontainer/Dockerfile`, set `OH_MY_PI_SHA256_AMD64`
+from `omp-linux-x64` and `OH_MY_PI_SHA256_ARM64` from `omp-linux-arm64`.
+Set the `# verified-for:` marker above the amd64 hash to `OH_MY_PI_VERSION`
+and run `task lint:oh-my-pi-pin`. Commit the reviewed hashes and marker together.
+
+The candidate and publication jobs check the marker before Docker setup.
+A stale marker also fails `task check` and therefore the required `verify`
+gate. The marker records human review. The Dockerfile independently verifies
+the downloaded bytes against the hash for each architecture.
+
 GitHub creates a repository's first container package as private. Before the
 first run can pass anonymous validation, a repository owner must open the
 `harmon-devcontainer` package settings, change its visibility to **Public**, and
