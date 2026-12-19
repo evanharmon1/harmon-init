@@ -128,8 +128,8 @@ def check_formatting(path, before, after):
                 reason = f"timed out after {error.timeout}s"
             else:
                 reason = f"exit {error.returncode}"
-            detail = error.stderr or b"no stderr"
-            raise SystemExit(f"shfmt {reason} for {log_field(path)}: {log_field(detail)}") from None
+            detail = log_field(error.stderr) if error.stderr else "no stderr"
+            raise SystemExit(f"shfmt {reason} for {log_field(path)}: {detail}") from None
 
     has_shebang = before.startswith(b"#!") or after.startswith(b"#!")
     if (b"\0" in after or b"\r" in after

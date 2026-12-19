@@ -126,6 +126,7 @@ class Publication(unittest.TestCase):
         message = str(failure.exception)
         self.assertIn("scripts/a", message)
         self.assertIn("exit 2", message)
+        self.assertTrue(message.endswith(": no stderr"))
         self.assertTrue(message.isprintable())
         self.assertLess(len(message), 300)
         self.assertNotIn("::", message)
@@ -141,7 +142,7 @@ class Publication(unittest.TestCase):
             ("#!/bin/bash\necho ok", " #!/bin/bash\necho ok"),
             ("true", "true\nfalse"),
         ]:
-            with self.subTest(after=after), self.assertRaises(SystemExit):
+            with self.subTest(after=after), self.assertRaisesRegex(SystemExit, "^Unverified shfmt change:"):
                 self.plan["formatting"][SCRIPT] = after + "\n"
                 self.invoke(validate_only=True, original=(before + "\n").encode())
         self.assertEqual(self.writes, [])
