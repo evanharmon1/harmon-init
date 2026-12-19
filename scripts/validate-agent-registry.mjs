@@ -76,6 +76,7 @@ if (errors.length === 0) {
     semanticError(`duplicate Foreman adapter slug: ${slug}`)
   }
 
+  const cliIdOwners = new Map()
   for (const family of registry.families) {
     // A family with no model line has nothing to claim, dispatch, or record:
     // the implementer-record labels and org fields (#1517) would provision a
@@ -105,6 +106,15 @@ if (errors.length === 0) {
           semanticError(
             `family ${family.slug} model ${model.slug} cli_ids.${harnessSlug} must be a non-empty string without surrounding whitespace`
           )
+          continue
+        }
+        const key = `${harnessSlug}:${cliId}`
+        const owner = cliIdOwners.get(key)
+        const line = `${family.slug}/${model.slug}`
+        if (owner) {
+          semanticError(`harness ${harnessSlug} CLI id ${cliId} is shared by ${owner} and ${line}`)
+        } else {
+          cliIdOwners.set(key, line)
         }
       }
     }
@@ -401,11 +411,12 @@ if (errors.length === 0) {
           `finder ${finder.slug} has surface local-cli but declares a collection protocol — local-cli finders are invoked, never collected`
         )
       }
-      if (finder.trusted_actor_id !== null) {
-        semanticError(
-          `finder ${finder.slug} has surface local-cli but declares trusted_actor_id — a local-cli finder's output is the direct return of a locally-run harness, not a scraped remote identity`
-        )
-      }
+    }
+    if (
+      finder.kind !== 'pr' &&
+      (finder.trusted_actor_id !== null || finder.trusted_actor_login !== null)
+    ) {
+      semanticError(`${label}: trusted_actor_id and trusted_actor_login must both be null`)
     }
     if ((finder.trusted_actor_id === null) !== (finder.trusted_actor_login === null)) {
       semanticError(
@@ -631,6 +642,12 @@ if (errors.length === 0) {
       }
       for (const version of model.versions) {
         const release = `${where} version ${version.slug}`
+        if (
+          Object.hasOwn(version, 'retired') &&
+          version.retired !== (version.status === 'retired')
+        ) {
+          semanticError(`${release} retired must agree with status ${version.status}`)
+        }
         if (version.efforts) checkEfforts(release, version.efforts)
         if (version.default_effort) {
           if (!registry.effort_ladder.includes(version.default_effort)) {
@@ -665,6 +682,20 @@ if (errors.length === 0) {
 
 if (errors.length > 0) {
   for (const error of errors) console.error(`FAIL: ${error}`)
+  // Legacy rows fail structural validation, so guard each array on this path.
+  const rows = (value) => (Array.isArray(value) ? value : [])
+  const hasLegacyVersion = rows(registry?.families).some((family) =>
+    rows(family?.models).some((model) =>
+      rows(model?.versions).some(
+        (version) => typeof version?.retired === 'boolean' && !Object.hasOwn(version, 'status')
+      )
+    )
+  )
+  if (hasLegacyVersion) {
+    console.error(
+      'For legacy versions, replace "retired": false with "status": "current". For "retired": true, add "status": "retired" and keep "retired": true for pinned skills.'
+    )
+  }
   process.exit(1)
 }
 

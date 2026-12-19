@@ -39,7 +39,7 @@
           "tier": "apex",
           "versions": [
             { "slug": "5.2", "display_name": "Fable 5.2", "status": "current" },
-            { "slug": "5.1", "display_name": "Fable 5.1", "status": "retired" }
+            { "slug": "5.1", "display_name": "Fable 5.1", "status": "retired", "retired": true }
           ]
         },
         {
@@ -75,7 +75,7 @@
           "versions": [
             { "slug": "6.3", "display_name": "Astra 6.3", "status": "current" },
             { "slug": "6.2", "display_name": "Astra 6.2", "status": "current" },
-            { "slug": "6", "display_name": "Astra 6", "status": "retired" }
+            { "slug": "6", "display_name": "Astra 6", "status": "retired", "retired": true }
           ]
         },
         {
@@ -85,8 +85,8 @@
           "tier": "frontier",
           "versions": [
             { "slug": "6.2", "display_name": "Sol 6.2", "status": "current" },
-            { "slug": "6.1", "display_name": "Sol 6.1", "status": "retired" },
-            { "slug": "5.6", "display_name": "Sol 5.6", "status": "retired" }
+            { "slug": "6.1", "display_name": "Sol 6.1", "status": "retired", "retired": true },
+            { "slug": "5.6", "display_name": "Sol 5.6", "status": "retired", "retired": true }
           ]
         },
         {
@@ -96,7 +96,7 @@
           "tier": "standard",
           "versions": [
             { "slug": "6.1", "display_name": "Terra 6.1", "status": "current" },
-            { "slug": "5.6", "display_name": "Terra 5.6", "status": "retired" }
+            { "slug": "5.6", "display_name": "Terra 5.6", "status": "retired", "retired": true }
           ]
         },
         {
@@ -130,7 +130,12 @@
           "tier": "economy",
           "versions": [
             { "slug": "2", "display_name": "Code-2-Flash", "status": "current" },
-            { "slug": "1.1", "display_name": "Code-1.1-Flash", "status": "retired" }
+            {
+              "slug": "1.1",
+              "display_name": "Code-1.1-Flash",
+              "status": "retired",
+              "retired": true
+            }
           ]
         }
       ]
@@ -147,7 +152,7 @@
           "tier": "frontier",
           "versions": [
             { "slug": "4", "display_name": "4 Max", "status": "current" },
-            { "slug": "3.8", "display_name": "3.8 Max", "status": "retired" }
+            { "slug": "3.8", "display_name": "3.8 Max", "status": "retired", "retired": true }
           ]
         },
         {
@@ -198,7 +203,13 @@
           "default": true,
           "versions": [
             { "slug": "4.1", "display_name": "V4.1 Flash", "status": "current" },
-            { "slug": "4", "display_name": "V4 Flash", "status": "retired", "tier": "economy" }
+            {
+              "slug": "4",
+              "display_name": "V4 Flash",
+              "status": "retired",
+              "retired": true,
+              "tier": "economy"
+            }
           ]
         },
         {
@@ -221,7 +232,7 @@
           "default": true,
           "versions": [
             { "slug": "5.3", "display_name": "5.3", "status": "current" },
-            { "slug": "5.2", "display_name": "5.2", "status": "retired" }
+            { "slug": "5.2", "display_name": "5.2", "status": "retired", "retired": true }
           ]
         },
         {
@@ -232,7 +243,7 @@
           "default": true,
           "versions": [
             { "slug": "5.3", "display_name": "5.3 Flash", "status": "current" },
-            { "slug": "4.7", "display_name": "4.7 Flash", "status": "retired" }
+            { "slug": "4.7", "display_name": "4.7 Flash", "status": "retired", "retired": true }
           ]
         }
       ]
@@ -317,8 +328,20 @@
           "default": true,
           "versions": [
             { "slug": "3.8", "display_name": "3.8 Flash", "status": "current" },
-            { "slug": "3.7", "display_name": "3.7 Flash", "status": "retired", "tier": "standard" },
-            { "slug": "3.6", "display_name": "3.6 Flash", "status": "retired", "tier": "standard" }
+            {
+              "slug": "3.7",
+              "display_name": "3.7 Flash",
+              "status": "retired",
+              "retired": true,
+              "tier": "standard"
+            },
+            {
+              "slug": "3.6",
+              "display_name": "3.6 Flash",
+              "status": "retired",
+              "retired": true,
+              "tier": "standard"
+            }
           ]
         },
         {

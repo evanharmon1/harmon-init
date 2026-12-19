@@ -1214,6 +1214,7 @@ line `slug` names the product (`opus`, `flash`, `coder-plus`) and stays the
 same across releases, so it never embeds a version — `validate-agent-registry`
 rejects a slug segment such as `5`, `v4` or `k3`. The
 line's optional `cli_ids` map records exact model identifiers by harness slug.
+Each identifier must be unique across model lines for that harness.
 Omit any entry whose identifier is unknown.
 
 Each entry in `versions` has a `slug` (`5.5`, `3.8`), a `display_name`, and a
@@ -1221,6 +1222,12 @@ Each entry in `versions` has a `slug` (`5.5`, `3.8`), a `display_name`, and a
 and remains available from the vendor. A `retired` release is no longer offered.
 Keep all three in the history. Several versions can be current, and the first
 version must be current.
+
+When standardizing a repository with custom versions, replace `"retired": false`
+with `"status": "current"`. For `"retired": true`, add `"status": "retired"`
+and keep `"retired": true` on each retired release until the pinned skills read
+`status` for retry decisions. This optional compatibility flag must agree with
+`status` whenever present.
 
 List releases newest first. The validator splits slugs on `.` and `-` and compares them
 left to right, numerically when both components are numbers (`3.10` is newer

@@ -299,6 +299,10 @@ for (const [finder, required] of [
   if (finder.kind !== 'pr') {
     withFinder({ ...finder, role: null }, 'missing role')
     withFinder({ ...finder, role: 'integrator' }, 'role must be challenger or reviewer')
+    withFinder(
+      { ...finder, trusted_actor_id: '123', trusted_actor_login: 'remote-bot' },
+      'trusted_actor_id and trusted_actor_login must both be null'
+    )
   }
 }
 withFinder({ ...cli, kind: 'script' }, 'must be one of')
@@ -316,8 +320,16 @@ for (const [key, value, reason] of [
 ]) {
   check((registry, line) => { line.cli_ids = { [key]: value } }, reason)
 }
+for (const harness of ['opencode', 'pi']) {
+  check((registry, line) => {
+    line.cli_ids = { opencode: 'shared-id' }
+    registry.families.find((f) => f.slug === 'claude').models[0].cli_ids = { [harness]: 'shared-id' }
+  }, harness === 'opencode' ? 'harness opencode CLI id shared-id is shared by' : undefined)
+}
 for (const [fields, reason] of [
-  [{ retired: false }, 'unexpected property retired'],
+  [{ retired: false }],
+  [{ retired: true }, 'retired must agree with status current'],
+  [{ retired: 'false' }, 'expected boolean'],
   [{ status: 'past' }, 'must be one of'],
   [{ efforts: ['high', 'low'] }, 'out of ladder order'],
   [{ efforts: ['high', 'high'] }, 'items must be unique'],
@@ -336,6 +348,26 @@ check((registry, line) => {
   ]
 }, 'a current one leads')
 check((registry, line, version) => { delete version.status }, 'missing required property status')
+for (const [retired, guidance] of [
+  [false, 'replace "retired": false with "status": "current"'],
+  [true, 'add "status": "retired" and keep "retired": true']
+]) {
+  check((registry, line, version) => {
+    delete version.status
+    version.retired = retired
+  }, guidance)
+}
+for (const [status, retired, reason] of [
+  ['retired', undefined],
+  ['retired', true],
+  ['retired', false, 'retired must agree with status retired'],
+  ['superseded', false],
+  ['superseded', true, 'retired must agree with status superseded']
+]) {
+  check((registry, line) => {
+    line.versions.push({ slug: '0', display_name: 'Older', status, retired })
+  }, reason)
+}
 for (const fields of [{ efforts: ['minimal'] }, { default_effort: 'minimal' }]) {
   check((registry, line, version) => {
     registry.effort_ladder = registry.effort_ladder.filter((e) => e !== 'minimal')
@@ -944,7 +976,7 @@ rejects "a local-cli finder declaring a collection protocol" \
     'local-cli finders are invoked, never collected'
 rejects "a local-cli finder declaring a trusted_actor_id" \
     'local-cli-finder-with-trusted-actor' \
-    'not a scraped remote identity'
+    'trusted_actor_id and trusted_actor_login must both be null'
 rejects "a finder with trusted_actor_id/login split (one null, one not)" \
     'finder-mismatched-trusted-actor-pair' \
     'must set trusted_actor_id and trusted_actor_login together'
@@ -1123,6 +1155,19 @@ function assertGeminiAndAntigravityParity(canonicalRegistry, twinFamilies, twinH
 
 const templateFamilies = extractTopLevelArray(templateText, 'families')
 const templateHarnesses = extractTopLevelArray(templateText, 'harnesses')
+
+// The mirror is optional in consumer data. Ship it until pinned skills read status.
+for (const families of [root.families, templateFamilies]) {
+  for (const family of families) {
+    for (const model of family.models) {
+      for (const version of model.versions) {
+        if (version.status === 'retired') {
+          assert.equal(version.retired, true, `missing retired mirror on ${family.slug}/${model.slug} ${version.slug}`)
+        }
+      }
+    }
+  }
+}
 
 assertGeminiAndAntigravityParity(root, templateFamilies, templateHarnesses)
 console.log(
