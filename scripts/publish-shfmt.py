@@ -1,12 +1,13 @@
 """Publish only a verified shfmt migration from a clean checkout of its base."""
 
+import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 
 from shfmt_release import PINS, VERSION, current_version, eligible, fetch, pin_texts, release_digests, shell_path
 
@@ -90,12 +91,47 @@ def check_base(base):
         raise SystemExit("main moved. Prepare the update again.")
 
 
-def publish(plan):
+def unpack(plan):
     base = os.environ["GITHUB_SHA"]
     version, pins, formatting = plan["version"], plan["pins"], plan["formatting"]
     if (plan["base"] != base or not re.fullmatch(VERSION, version)
             or set(pins) != set(PINS) or not isinstance(formatting, dict)):
         raise SystemExit("Invalid shfmt publication plan")
+    return base, version, pins, formatting
+
+
+def check_formatting(path, before, after):
+    """Only accept layout changes the base parser can independently reconcile."""
+    # Preserve line boundaries (including LINENO), the interpreter and all
+    # non-layout bytes, except shfmt 3.15's explicit case separators.
+    def layout(source):
+        source = re.sub(rb"\besac;(?=[ \t]+(?:do\b|}))", b"esac", source)
+        return re.sub(rb"[ \t]+", b"", source)
+
+    def canonical(source):
+        # Explicit dialect disables EditorConfig transformations such as
+        # simplification. No proposal bytes are evaluated or used as arguments.
+        return subprocess.run(["shfmt", "-ln", "bash"], input=source, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, check=True, timeout=30).stdout
+
+    has_shebang = before.startswith(b"#!") or after.startswith(b"#!")
+    if (b"\0" in after or b"\r" in after
+            or (has_shebang and before.partition(b"\n")[0] != after.partition(b"\n")[0])
+            or layout(before) != layout(after)
+            or canonical(before) != canonical(after)):
+        raise SystemExit(f"Unverified shfmt change: {path!r}")
+
+
+def validate(plan):
+    base, _, pins, formatting = unpack(plan)
+    _, changes = entries(base, pins, formatting)
+    for change in changes:
+        path = change["path"]
+        check_formatting(path, Path(path).read_bytes(), change["content"].encode("utf-8"))
+
+
+def publish(plan):
+    base, version, pins, formatting = unpack(plan)
     branch = PREFIX + version
     if open_update() or skipped(branch):
         return
@@ -148,5 +184,20 @@ def publish(plan):
     print(pr["html_url"])
 
 
+def process(data, validate_only):
+    digest = hashlib.sha256(data).hexdigest()
+    if validate_only:
+        validate(json.loads(data.decode("utf-8")))
+        print(f"sha256={digest}")
+    elif digest != os.environ.get("VALIDATED_SHA256"):
+        raise SystemExit("Missing validation or changed shfmt proposal")
+    else:
+        publish(json.loads(data.decode("utf-8")))
+
+
 if __name__ == "__main__":
-    publish(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--validate", action="store_true")
+    parser.add_argument("proposal", type=Path)
+    args = parser.parse_args()
+    process(args.proposal.read_bytes(), args.validate)

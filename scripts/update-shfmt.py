@@ -1,4 +1,8 @@
-"""Build a shfmt migration from HEAD in a disposable clone. Never publish here."""
+"""Build a shfmt migration from HEAD in a disposable clone. Never publish here.
+
+Both preview modes download and execute the candidate binary as the invoking
+user, starting with --version. A temporary clone isolates edits only. For a
+credential-free container preview see docs/architecture/ci-cd.md#shfmt-migrations."""
 
 import argparse
 import json
@@ -74,7 +78,10 @@ def prepare(output=None, verify=False):
     if not release:
         print("No eligible shfmt release")
         return
-    # The workflow supplies only a read token for the open-PR lookup.
+    if output and publisher["skipped"](publisher["PREFIX"] + release["tag_name"][1:]):
+        print("Already declined " + release["tag_name"])
+        return
+    # Publication repeats both checks in case PR state changed during preparation.
     for name in ("GH_TOKEN", "GITHUB_TOKEN"):
         os.environ.pop(name, None)
     root = Path.cwd()

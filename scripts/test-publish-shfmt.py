@@ -1,5 +1,9 @@
 """Exercise shfmt publication entirely offline, including interrupted runs."""
 
+import contextlib
+import hashlib
+import io
+import json
 import os
 from pathlib import Path
 import runpy
@@ -8,7 +12,9 @@ from unittest.mock import patch
 
 from shfmt_release import PINS
 
-publish = runpy.run_path(str(Path(__file__).with_name("publish-shfmt.py")))["publish"]
+publisher = runpy.run_path(str(Path(__file__).with_name("publish-shfmt.py")))
+publish = publisher["publish"]
+process = publisher["process"]
 BRANCH = "bot/update-shfmt-3.15.0"
 REPO = "example/repo"
 OPEN = "pulls?state=open&base=main&per_page=100&page="
@@ -55,16 +61,50 @@ class Publication(unittest.TestCase):
         self.responses[OPEN + "1"].append(proposal())
         return {"draft": True, "head": self.responses[f"git/ref/heads/{BRANCH}"]["object"], "html_url": "url"}
 
-    def invoke(self):
+    def invoke(self, validate_only=False, original=b"original", digest=None):
         files = {p: "100644" for p in PINS}
         files.update({SCRIPT: "100755", "link.sh": "120000", ".claude/skills/foo/x.sh": "100644",
                       "template/.claude/skills/foo/x.sh": "100644", "README.md": "100644"})
         tree = "".join(f"{mode} blob sha\t{p}\0" for p, mode in files.items()).encode()
         with patch.dict(os.environ, GITHUB_SHA="base", GITHUB_REPOSITORY=REPO), \
                 patch.dict(publish.__globals__, api=self.api, expected_pins=lambda version: PIN_TEXT), \
-                patch.object(Path, "read_bytes", return_value=b"original"), \
+                patch.object(Path, "read_bytes", return_value=original), \
                 patch("subprocess.check_output", return_value=tree):
-            publish(self.plan)
+            data = json.dumps(self.plan).encode()
+            if digest is None:
+                digest = hashlib.sha256(data).hexdigest()
+            with patch.dict(os.environ, VALIDATED_SHA256=digest):
+                process(data, validate_only)
+
+    def test_validation_binds_case_separator_and_indentation_migration(self):
+        old = b'num() { case "$1" in x) return 1 ;; esac }\nif true; then\n  echo yes\nfi\n'
+        self.plan["formatting"][SCRIPT] = old.decode().replace("esac }", "esac; }").replace("  echo", "    echo")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.invoke(validate_only=True, original=old)
+        self.assertEqual(self.writes, [])
+        digest = output.getvalue().strip().removeprefix("sha256=")
+        self.assertEqual(digest, hashlib.sha256(json.dumps(self.plan).encode()).hexdigest())
+        self.plan["formatting"][SCRIPT] = "echo different\n"
+        for changed in (digest, ""):
+            with self.assertRaisesRegex(SystemExit, "validation"):
+                self.invoke(digest=changed)
+        self.assertEqual(self.writes, [])
+
+    def test_behavior_changes_rejected_before_publication(self):
+        for before, after in [
+            ("deploy staging", "deploy production"),
+            ('echo "a b"', 'echo "ab"'),
+            ("echo a b", "echo ab"),
+            ("cat <<EOF\ncontent\nEOF", "cat <<EOF\n content\nEOF"),
+            ("echo 2 >log", "echo 2>log"),
+            ("#!/bin/bash\necho ok", " #!/bin/bash\necho ok"),
+            ("true", "true\nfalse"),
+        ]:
+            with self.subTest(after=after), self.assertRaises(SystemExit):
+                self.plan["formatting"][SCRIPT] = after + "\n"
+                self.invoke(validate_only=True, original=(before + "\n").encode())
+        self.assertEqual(self.writes, [])
 
     def test_separate_commits_and_idempotent_rerun(self):
         self.invoke()

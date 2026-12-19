@@ -91,12 +91,12 @@ class Preparation(ReleaseTest):
         with patch.object(shfmt.subprocess, "check_output", return_value=f"v{NEW}\n") as run:
             self.assertEqual(shfmt.prepare_release(self.release, self.bindir), NEW)
             run.assert_called_once()
-            self.assertEqual((self.bindir / "shfmt").read_text(), f"shfmt_v{NEW}_linux_amd64")
+            self.assertEqual((self.bindir / "shfmt").read_text(encoding="utf-8"), f"shfmt_v{NEW}_linux_amd64")
             with self.assertRaisesRegex(ValueError, "ineligible"):
                 shfmt.prepare_release(self.release, self.bindir)
             run.assert_called_once()
         for path in shfmt.PINS:
-            content = Path(path).read_text()
+            content = Path(path).read_text(encoding="utf-8")
             self.assertIn(f"SHFMT_VERSION={NEW}", content)
             self.assertIn(f"OTHER_VERSION={OLD}", content)
             if path != shfmt.IMAGE:
@@ -117,19 +117,19 @@ class Preparation(ReleaseTest):
                 run.assert_not_called()
                 self.assertFalse((self.bindir / "shfmt").exists())
                 for name, text in self.original.items():
-                    self.assertEqual(Path(name).read_text(), text)
+                    self.assertEqual(Path(name).read_text(encoding="utf-8"), text)
 
     def test_bad_pin_pair_and_wrong_binary_version(self):
         path = Path(shfmt.MACOS)
-        path.write_text(self.original[shfmt.MACOS].replace("digestVersion=v3", "digestVersion=v2"))
+        path.write_text(self.original[shfmt.MACOS].replace("digestVersion=v3", "digestVersion=v2"), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "inconsistent"):
             shfmt.prepare_release(self.release, self.bindir)
-        path.write_text(self.original[shfmt.MACOS])
+        path.write_text(self.original[shfmt.MACOS], encoding="utf-8")
         with patch.object(shfmt.subprocess, "check_output", return_value=f"v{OLD}\n"):
             with self.assertRaisesRegex(ValueError, "did not report"):
                 shfmt.prepare_release(self.release, self.bindir)
         for name, text in self.original.items():
-            self.assertEqual(Path(name).read_text(), text)
+            self.assertEqual(Path(name).read_text(encoding="utf-8"), text)
 
 
 if __name__ == "__main__":

@@ -630,8 +630,39 @@ It selects the newest stable release at least three days old.
 Renovate leaves the four managed pin files to this workflow for shfmt only.
 Generated repositories retain their own Renovate policy.
 
-From a clean checkout of the same commit, run these commands separately.
-Each works on committed HEAD in a disposable clone and never publishes.
+Both local preview commands work on committed HEAD in a temporary clone and
+never publish. Both execute the downloaded host binary starting with its
+`--version` check. The clone keeps ordinary edits out of your working tree.
+The binary still has your user permissions and can access files and services
+available to your account. Matching GitHub's asset digests establishes which
+release bytes you received. You still trust the publisher when running them.
+
+To inspect the patch in isolation, run this from a trusted clean checkout.
+It streams the committed tree into a disposable container using the pinned
+toolchain image. It mounts no home directory, Git configuration, credential
+store, workspace or Docker socket. Network access is needed for the public
+release API and assets. Use a public source tree since the formatter can read
+the entire snapshot and has network access.
+
+```bash
+image=$(awk '$1 == "FROM" {print $2; exit}' .devcontainer/Dockerfile)
+git archive HEAD | docker run --rm -i --user vscode --cap-drop=ALL \
+  --security-opt=no-new-privileges --entrypoint bash "$image" -euc '
+    cd "$(mktemp -d)"
+    tar -xf -
+    git init -q -b preview
+    git add -f .
+    git -c user.name=Preview -c user.email=preview@example.invalid commit -qm snapshot
+    python3 -B scripts/update-shfmt.py
+  '
+```
+
+Inspect the printed pin and formatting diff. With no eligible release, the
+preview reports that and exits. For a historical rehearsal, use the commit
+before a migration in place of `HEAD` in the archive command. The snapshot
+commit lives only in the container. No GitHub branch or PR is created.
+
+For a direct host preview when you trust the release, choose one command.
 
 ```bash
 # Inspect the patch without running the full verification suite.
@@ -647,7 +678,20 @@ repository formatter twice, preserving vendored skills. A second diff change
 or a failed `task verify` stops publication. Verification includes shell lint,
 pin pairs, dogfood parity and all rendered template profiles.
 
-Only after verification can a separate job mint the CI App token with
+A separate read-only job checks the proposed shell edits before publication.
+It uses the workflow's main checkout and its existing shfmt, never the
+candidate executable. The trusted formatter must print the same Bash source
+for each original and proposed file. The check also preserves the shebang,
+line boundaries and non-whitespace bytes except for explicit separators
+after `esac` before `do` or `}` as in the 3.15.0 migration. This conservative
+test can reject a valid future migration and cannot prove behavioral
+equivalence for every script. Inspect a refused diff manually. A failed
+comparison stops the workflow before it creates a branch.
+
+The validator emits a SHA-256 digest of the exact proposal bytes. The
+publisher requires that digest to match before it processes the proposal,
+recomputes the pins independently and preserves tracked file modes.
+Only after validation can a separate job mint the CI App token with
 Contents, Pull requests and Workflows write access. The macOS pin lives in a
 workflow. The read-only workflow token never publishes. The App opens a
 draft for normal PR CI and human review. Inspect the pins first. If a second
@@ -658,7 +702,9 @@ template copies. Run the affected scripts' tests if behavior is uncertain.
 
 - No eligible release or an open updater or Renovate shfmt PR means no new
   proposal. Resolve the existing PR first. Closing an App draft unmerged
-  skips that version.
+  skips that version before binary downloads and verification. A newer
+  eligible release proceeds normally. The publisher rechecks both conditions
+  in case a PR changed during preparation. Local previews ignore PR state.
 - On a download, checksum, rendering or verification failure, inspect the
   prepare log, reproduce locally and fix the cause before dispatching again.
   Never copy an unverified digest into the pins.
