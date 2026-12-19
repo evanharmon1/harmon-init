@@ -667,7 +667,7 @@ for spec in "Model family|$model_want_family" "Model|$model_want_line" "Model ve
     [ "$(printf '%s' "$body" | jq -r '[ .options[] | select(has("id")) ] | length')" = 0 ] ||
         fail "$fname was created with option ids — GitHub assigns them"
 done
-retired_version="$(jq -r '[ .families[].models[].versions[] | select(.retired == true) | .slug ][0] // empty' "$registry")"
+retired_version="$(jq -r '[ .families[].models[].versions[] | select(.status == "retired") | .slug ][0] // empty' "$registry")"
 if [ -n "$retired_version" ]; then
     [ "$(post_body "Model version" | jq -r --arg v "$retired_version" '[ .options[].name ] | index($v) != null')" = true ] ||
         fail "retired version $retired_version is not an option — history would lose its value"

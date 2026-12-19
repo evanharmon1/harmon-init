@@ -53,7 +53,7 @@ errors.push(...engine.validate(registry, schema, '$registry'))
 // Cross-record constraints cannot be expressed by the structural schema alone.
 if (errors.length === 0) {
   const familySlugs = new Set(registry.families.map((family) => family.slug))
-  const harnessSlugs = new Set(registry.harnesses.map((harness) => harness.slug))
+  const harnessesBySlug = new Map(registry.harnesses.map((harness) => [harness.slug, harness]))
 
   for (const slug of duplicateSlugs(registry.families))
     semanticError(`duplicate family slug: ${slug}`)
@@ -86,7 +86,29 @@ if (errors.length === 0) {
     for (const slug of duplicateSlugs(family.models)) {
       semanticError(`family ${family.slug} has duplicate model slug: ${slug}`)
     }
-    if (harnessSlugs.has(family.slug)) {
+    for (const model of family.models) {
+      for (const [harnessSlug, cliId] of Object.entries(model.cli_ids ?? {})) {
+        const harness = harnessesBySlug.get(harnessSlug)
+        if (!harness) {
+          semanticError(
+            `family ${family.slug} model ${model.slug} cli_ids references unknown harness ${harnessSlug}`
+          )
+        } else if (
+          harness.family_constraint.kind === 'fixed' &&
+          harness.family_constraint.family !== family.slug
+        ) {
+          semanticError(
+            `family ${family.slug} model ${model.slug} cli_ids references harness ${harnessSlug}, which is fixed to family ${harness.family_constraint.family}`
+          )
+        }
+        if (typeof cliId !== 'string' || cliId.trim().length === 0 || cliId !== cliId.trim()) {
+          semanticError(
+            `family ${family.slug} model ${model.slug} cli_ids.${harnessSlug} must be a non-empty string without surrounding whitespace`
+          )
+        }
+      }
+    }
+    if (harnessesBySlug.has(family.slug)) {
       semanticError(`slug ${family.slug} is both a model family and a harness`)
     }
   }
@@ -156,7 +178,7 @@ if (errors.length === 0) {
   }
 
   for (const adapter of registry.foreman_adapters) {
-    if (adapter.harness !== null && !harnessSlugs.has(adapter.harness)) {
+    if (adapter.harness !== null && !harnessesBySlug.has(adapter.harness)) {
       semanticError(`Foreman adapter ${adapter.slug} maps unknown harness ${adapter.harness}`)
     }
     if (adapter.production_dispatchable) {
@@ -331,37 +353,53 @@ if (errors.length === 0) {
     integrator: 'integration'
   }
 
+  // Keep the schema readable by pinned Breakdown validators. It checks the
+  // shape of each field (including taskfile-target), while kind selects which
+  // fields must be present and non-null.
+  const SURFACE_RAW_SHAPE = { 'local-cli': 'labelled-text', 'pr-cloud': 'github-review-json' }
+  const REQUIRED_FINDER_FIELDS = {
+    agent: ['harness', 'family', 'prompt_file', 'role'],
+    cli: ['normalizer', 'invocation', 'raw_shape', 'severity_map', 'role'],
+    pr: ['collection', 'trusted_actor_id', 'trusted_actor_login', 'raw_shape', 'severity_map']
+  }
+
   for (const slug of duplicateSlugs(registry.finders)) {
     semanticError(`duplicate finder slug: ${slug}`)
   }
   for (const finder of registry.finders) {
+    const label = `finder ${finder.slug} (kind ${finder.kind})`
+    for (const field of REQUIRED_FINDER_FIELDS[finder.kind]) {
+      if (finder[field] == null) semanticError(`${label}: missing ${field}`)
+    }
+    if ((finder.kind === 'agent' || finder.kind === 'cli') && finder.role === 'integrator') {
+      semanticError(`${label}: role must be challenger or reviewer`)
+    }
+    if (finder.kind === 'cli' && finder.surface !== 'local-cli') {
+      semanticError(`${label}: surface must be local-cli`)
+    }
+    if (finder.kind === 'pr' && finder.surface !== 'pr-cloud') {
+      semanticError(`${label}: surface must be pr-cloud`)
+    }
+    const shape = SURFACE_RAW_SHAPE[finder.surface]
+    if (shape && finder.raw_shape !== shape) {
+      semanticError(`${label}: surface ${finder.surface} requires raw_shape ${shape}`)
+    }
     if (finder.surface === 'pr-cloud') {
       if (finder.stages.some((stage) => PRE_PR_STAGES.has(stage))) {
         semanticError(
           `finder ${finder.slug} has surface pr-cloud but is configured for a pre-PR stage (${finder.stages.filter((s) => PRE_PR_STAGES.has(s)).join(', ')}) — a PR-only finder cannot serve a stage that runs before a PR exists`
         )
       }
-      if (finder.invocation !== null) {
+      if (finder.invocation != null) {
         semanticError(
           `finder ${finder.slug} has surface pr-cloud but declares an invocation — pr-cloud finders are collected, never invoked`
         )
       }
-      if (finder.collection === null) {
-        semanticError(`finder ${finder.slug} has surface pr-cloud but no collection protocol`)
-      }
-      if (finder.trusted_actor_id === null) {
-        semanticError(
-          `finder ${finder.slug} has surface pr-cloud but no trusted_actor_id — a collected finder needs an immutable actor identity`
-        )
-      }
     } else if (finder.surface === 'local-cli') {
-      if (finder.collection !== null) {
+      if (finder.collection != null) {
         semanticError(
           `finder ${finder.slug} has surface local-cli but declares a collection protocol — local-cli finders are invoked, never collected`
         )
-      }
-      if (finder.invocation === null) {
-        semanticError(`finder ${finder.slug} has surface local-cli but no invocation`)
       }
       if (finder.trusted_actor_id !== null) {
         semanticError(
@@ -494,12 +532,33 @@ if (errors.length === 0) {
     }
   }
 
+  // ── reasoning efforts (#1516) — one registry-wide ladder in canonical
+  // order; each harness and version draws its accepted efforts from it, in ladder order.
+  const EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+  const ladderRank = (ladder) => ladder.map((effort) => EFFORT_ORDER.indexOf(effort))
+  const ascending = (ranks) => ranks.every((rank, index) => index === 0 || rank > ranks[index - 1])
+  if (!ascending(ladderRank(registry.effort_ladder))) {
+    semanticError(
+      `effort_ladder ${JSON.stringify(registry.effort_ladder)} is out of order — it must follow ${EFFORT_ORDER.join(' < ')}`
+    )
+  }
+  function checkEfforts(where, efforts) {
+    const outside = efforts.filter((effort) => !registry.effort_ladder.includes(effort))
+    if (outside.length > 0) {
+      semanticError(`${where} declares effort(s) ${outside.join(', ')} that are not on effort_ladder`)
+    } else if (!ascending(ladderRank(efforts))) {
+      semanticError(`${where} efforts ${JSON.stringify(efforts)} are out of ladder order`)
+    }
+  }
+  for (const harness of registry.harnesses) {
+    checkEfforts(`harness ${harness.slug}`, harness.efforts)
+  }
+
   // ── model lines and versions (#1516) — a model entry is a LINE whose slug
   // never embeds a version; its releases live in `versions`, newest first.
   // The policy readers reason about `models[].tier` per line, so the line
-  // tier must be its one current version's tier: a line needs exactly one
-  // current version (one with none would still lend its tier to the readers),
-  // and a version may override the tier only once it is retired. ──────────
+  // needs at least one current version. All current versions take the line
+  // tier. Only retired versions may carry a historical override.
   const VERSION_SLUG = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/
   // A segment that is a bare number, or a single letter plus a number
   // (`5`, `v4`, `k3`), is a version, not a product word.
@@ -556,51 +615,34 @@ if (errors.length === 0) {
           }
         }
       }
-      const current = model.versions.filter((version) => version.retired === false)
+      const current = model.versions.filter((version) => version.status === 'current')
       // A line may keep several versions current: work is done with more than
       // one release of a line at a time, and each must stay recordable and
       // usable (#2222). At least one is required, and the newest listed
-      // version is current, so a line never leads with a retired release.
+      // version is current, so a line never leads with a historical release.
       if (current.length === 0) {
-        semanticError(`${where} has 0 current (non-retired) versions — at least one is required`)
+        semanticError(`${where} has 0 current versions — at least one is required`)
       } else if (model.versions[0] !== current[0]) {
         semanticError(
           `${where} lists current version ${current[0].slug} after ${model.versions[0].slug} — versions are newest first and a current one leads`
         )
       }
-      for (const version of current) {
-        if (Object.hasOwn(version, 'tier')) {
+      for (const version of model.versions) {
+        const release = `${where} version ${version.slug}`
+        if (version.efforts) checkEfforts(release, version.efforts)
+        if (version.default_effort) {
+          if (!registry.effort_ladder.includes(version.default_effort)) {
+            semanticError(`${release} default_effort is not on effort_ladder`)
+          } else if (version.efforts && !version.efforts.includes(version.default_effort)) {
+            semanticError(`${release} default_effort must be in efforts`)
+          }
+        }
+        if (version.status !== 'retired' && Object.hasOwn(version, 'tier')) {
           semanticError(
-            `${where} current version ${version.slug} overrides the line tier — only a retired version may carry its own tier; every current version takes the line tier`
+            `${where} ${version.status} version ${version.slug} overrides the line tier — only a retired version may carry its own tier; every current version takes the line tier`
           )
         }
       }
-    }
-  }
-
-  // ── reasoning efforts (#1516) — one registry-wide ladder in canonical
-  // order; each harness draws its accepted efforts from it, in ladder order.
-  const EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
-  const ladderRank = (ladder) => ladder.map((effort) => EFFORT_ORDER.indexOf(effort))
-  const ascending = (ranks) => ranks.every((rank, index) => index === 0 || rank > ranks[index - 1])
-  if (!ascending(ladderRank(registry.effort_ladder))) {
-    semanticError(
-      `effort_ladder ${JSON.stringify(registry.effort_ladder)} is out of order — it must follow ${EFFORT_ORDER.join(' < ')}`
-    )
-  }
-  const ladder = new Set(registry.effort_ladder)
-  for (const harness of registry.harnesses) {
-    const outside = harness.efforts.filter((effort) => !ladder.has(effort))
-    if (outside.length > 0) {
-      semanticError(
-        `harness ${harness.slug} declares effort(s) ${outside.join(', ')} that are not on effort_ladder`
-      )
-    } else if (
-      !ascending(harness.efforts.map((effort) => registry.effort_ladder.indexOf(effort)))
-    ) {
-      semanticError(
-        `harness ${harness.slug} efforts ${JSON.stringify(harness.efforts)} are out of ladder order`
-      )
     }
   }
 

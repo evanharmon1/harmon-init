@@ -468,7 +468,7 @@ check_model_families() {
 $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") || true)"
     done
     # The retired versions are the history half of the contract: name one.
-    want="$(jq -r '[.families[].models[].versions[] | select(.retired == true) | .slug][0] // empty' "$registry")"
+    want="$(jq -r '[.families[].models[].versions[] | select(.status == "retired") | .slug][0] // empty' "$registry")"
     if [ -n "$want" ]; then
         grep -Fqx "model-version:$want" <<<"$rendered" ||
             fail "$manifest: retired version $want is not provisioned — history would lose its label"

@@ -38,27 +38,27 @@
           "display_name": "Fable",
           "tier": "apex",
           "versions": [
-            { "slug": "5.2", "display_name": "Fable 5.2", "retired": false },
-            { "slug": "5.1", "display_name": "Fable 5.1", "retired": true }
+            { "slug": "5.2", "display_name": "Fable 5.2", "status": "current" },
+            { "slug": "5.1", "display_name": "Fable 5.1", "status": "retired" }
           ]
         },
         {
           "slug": "opus",
           "display_name": "Opus",
           "tier": "frontier",
-          "versions": [{ "slug": "5.5", "display_name": "Opus 5.5", "retired": false }]
+          "versions": [{ "slug": "5.5", "display_name": "Opus 5.5", "status": "current" }]
         },
         {
           "slug": "sonnet",
           "display_name": "Sonnet",
           "tier": "standard",
-          "versions": [{ "slug": "5.5", "display_name": "Sonnet 5.5", "retired": false }]
+          "versions": [{ "slug": "5.5", "display_name": "Sonnet 5.5", "status": "current" }]
         },
         {
           "slug": "haiku",
           "display_name": "Haiku",
           "tier": "economy",
-          "versions": [{ "slug": "5.5", "display_name": "Haiku 5.5", "retired": false }]
+          "versions": [{ "slug": "5.5", "display_name": "Haiku 5.5", "status": "current" }]
         }
       ]
     },
@@ -70,37 +70,41 @@
         {
           "slug": "astra",
           "display_name": "Astra",
+          "cli_ids": { "codex-cli": "gpt-6-astra" },
           "tier": "apex",
           "versions": [
-            { "slug": "6.3", "display_name": "Astra 6.3", "retired": false },
-            { "slug": "6.2", "display_name": "Astra 6.2", "retired": false },
-            { "slug": "6", "display_name": "Astra 6", "retired": true }
+            { "slug": "6.3", "display_name": "Astra 6.3", "status": "current" },
+            { "slug": "6.2", "display_name": "Astra 6.2", "status": "current" },
+            { "slug": "6", "display_name": "Astra 6", "status": "retired" }
           ]
         },
         {
           "slug": "sol",
           "display_name": "Sol",
+          "cli_ids": { "codex-cli": "gpt-6.1-sol" },
           "tier": "frontier",
           "versions": [
-            { "slug": "6.2", "display_name": "Sol 6.2", "retired": false },
-            { "slug": "6.1", "display_name": "Sol 6.1", "retired": true },
-            { "slug": "5.6", "display_name": "Sol 5.6", "retired": true }
+            { "slug": "6.2", "display_name": "Sol 6.2", "status": "current" },
+            { "slug": "6.1", "display_name": "Sol 6.1", "status": "retired" },
+            { "slug": "5.6", "display_name": "Sol 5.6", "status": "retired" }
           ]
         },
         {
           "slug": "terra",
           "display_name": "Terra",
+          "cli_ids": { "codex-cli": "gpt-5.6-terra" },
           "tier": "standard",
           "versions": [
-            { "slug": "6.1", "display_name": "Terra 6.1", "retired": false },
-            { "slug": "5.6", "display_name": "Terra 5.6", "retired": true }
+            { "slug": "6.1", "display_name": "Terra 6.1", "status": "current" },
+            { "slug": "5.6", "display_name": "Terra 5.6", "status": "retired" }
           ]
         },
         {
           "slug": "luna",
           "display_name": "Luna",
+          "cli_ids": { "codex-cli": "gpt-6-luna" },
           "tier": "economy",
-          "versions": [{ "slug": "6", "display_name": "Luna 6", "retired": false }]
+          "versions": [{ "slug": "6", "display_name": "Luna 6", "status": "current" }]
         }
       ]
     },
@@ -112,21 +116,21 @@
           "slug": "code",
           "display_name": "Code",
           "tier": "frontier",
-          "versions": [{ "slug": "2", "display_name": "Code-2", "retired": false }]
+          "versions": [{ "slug": "2", "display_name": "Code-2", "status": "current" }]
         },
         {
           "slug": "thinking",
           "display_name": "Thinking",
           "tier": "standard",
-          "versions": [{ "slug": "1", "display_name": "Thinking-1", "retired": false }]
+          "versions": [{ "slug": "1", "display_name": "Thinking-1", "status": "current" }]
         },
         {
           "slug": "code-flash",
           "display_name": "Code Flash",
           "tier": "economy",
           "versions": [
-            { "slug": "2", "display_name": "Code-2-Flash", "retired": false },
-            { "slug": "1.1", "display_name": "Code-1.1-Flash", "retired": true }
+            { "slug": "2", "display_name": "Code-2-Flash", "status": "current" },
+            { "slug": "1.1", "display_name": "Code-1.1-Flash", "status": "retired" }
           ]
         }
       ]
@@ -139,43 +143,46 @@
         {
           "slug": "max",
           "display_name": "Max",
+          "cli_ids": { "claude-code-qwen": "qwen3.8-max" },
           "tier": "frontier",
           "versions": [
-            { "slug": "4", "display_name": "4 Max", "retired": false },
-            { "slug": "3.8", "display_name": "3.8 Max", "retired": true }
+            { "slug": "4", "display_name": "4 Max", "status": "current" },
+            { "slug": "3.8", "display_name": "3.8 Max", "status": "retired" }
           ]
         },
         {
           "slug": "coder-plus",
           "display_name": "Coder Plus",
+          "cli_ids": { "claude-code-qwen": "qwen3-coder-plus" },
           "tier": "standard",
           "default": true,
-          "versions": [{ "slug": "3", "display_name": "3 Coder Plus", "retired": false }]
+          "versions": [{ "slug": "3", "display_name": "3 Coder Plus", "status": "current" }]
         },
         {
           "slug": "coder",
           "display_name": "Coder",
           "tier": "economy",
-          "versions": [{ "slug": "3", "display_name": "3 Coder", "retired": false }]
+          "versions": [{ "slug": "3", "display_name": "3 Coder", "status": "current" }]
         },
         {
           "slug": "flash",
           "display_name": "Flash",
+          "cli_ids": { "claude-code-qwen": "qwen3.8-flash" },
           "tier": "economy",
           "default": true,
-          "versions": [{ "slug": "3.8", "display_name": "3.8 Flash", "retired": false }]
+          "versions": [{ "slug": "3.8", "display_name": "3.8 Flash", "status": "current" }]
         },
         {
           "slug": "coder-next",
           "display_name": "Coder Next",
           "tier": "standard",
-          "versions": [{ "slug": "3", "display_name": "3 Coder Next", "retired": false }]
+          "versions": [{ "slug": "3", "display_name": "3 Coder Next", "status": "current" }]
         },
         {
           "slug": "coder-30b",
           "display_name": "Coder 30B",
           "tier": "local",
-          "versions": [{ "slug": "3", "display_name": "3 Coder 30B", "retired": false }]
+          "versions": [{ "slug": "3", "display_name": "3 Coder 30B", "status": "current" }]
         }
       ]
     },
@@ -186,18 +193,19 @@
         {
           "slug": "flash",
           "display_name": "Flash",
+          "cli_ids": { "claude-code-deepseek": "deepseek-flash" },
           "tier": "standard",
           "default": true,
           "versions": [
-            { "slug": "4.1", "display_name": "V4.1 Flash", "retired": false },
-            { "slug": "4", "display_name": "V4 Flash", "retired": true, "tier": "economy" }
+            { "slug": "4.1", "display_name": "V4.1 Flash", "status": "current" },
+            { "slug": "4", "display_name": "V4 Flash", "status": "retired", "tier": "economy" }
           ]
         },
         {
           "slug": "pro",
           "display_name": "Pro",
           "tier": "standard",
-          "versions": [{ "slug": "4", "display_name": "V4 Pro", "retired": false }]
+          "versions": [{ "slug": "4", "display_name": "V4 Pro", "status": "current" }]
         }
       ]
     },
@@ -208,21 +216,23 @@
         {
           "slug": "glm",
           "display_name": "GLM",
+          "cli_ids": { "claude-code-glm": "glm-5.3" },
           "tier": "standard",
           "default": true,
           "versions": [
-            { "slug": "5.3", "display_name": "5.3", "retired": false },
-            { "slug": "5.2", "display_name": "5.2", "retired": true }
+            { "slug": "5.3", "display_name": "5.3", "status": "current" },
+            { "slug": "5.2", "display_name": "5.2", "status": "retired" }
           ]
         },
         {
           "slug": "flash",
           "display_name": "Flash",
+          "cli_ids": { "claude-code-glm": "glm-5.3-flash" },
           "tier": "economy",
           "default": true,
           "versions": [
-            { "slug": "5.3", "display_name": "5.3 Flash", "retired": false },
-            { "slug": "4.7", "display_name": "4.7 Flash", "retired": true }
+            { "slug": "5.3", "display_name": "5.3 Flash", "status": "current" },
+            { "slug": "4.7", "display_name": "4.7 Flash", "status": "retired" }
           ]
         }
       ]
@@ -236,13 +246,13 @@
           "slug": "k-pro",
           "display_name": "K Pro",
           "tier": "frontier",
-          "versions": [{ "slug": "3.1", "display_name": "K3.1 Pro", "retired": false }]
+          "versions": [{ "slug": "3.1", "display_name": "K3.1 Pro", "status": "current" }]
         },
         {
           "slug": "k",
           "display_name": "K",
           "tier": "standard",
-          "versions": [{ "slug": "3", "display_name": "K3", "retired": false }]
+          "versions": [{ "slug": "3", "display_name": "K3", "status": "current" }]
         }
       ]
     },
@@ -254,13 +264,13 @@
           "slug": "m",
           "display_name": "M",
           "tier": "standard",
-          "versions": [{ "slug": "3", "display_name": "M3", "retired": false }]
+          "versions": [{ "slug": "3", "display_name": "M3", "status": "current" }]
         },
         {
           "slug": "flash",
           "display_name": "Flash",
           "tier": "economy",
-          "versions": [{ "slug": "3.1", "display_name": "M3.1 Flash", "retired": false }]
+          "versions": [{ "slug": "3.1", "display_name": "M3.1 Flash", "status": "current" }]
         }
       ]
     },
@@ -273,32 +283,32 @@
           "slug": "carbon",
           "display_name": "Carbon",
           "tier": "apex",
-          "versions": [{ "slug": "4", "display_name": "4 Carbon", "retired": false }]
+          "versions": [{ "slug": "4", "display_name": "4 Carbon", "status": "current" }]
         },
         {
           "slug": "neon",
           "display_name": "Neon",
           "tier": "frontier",
           "default": true,
-          "versions": [{ "slug": "4", "display_name": "4 Neon", "retired": false }]
+          "versions": [{ "slug": "4", "display_name": "4 Neon", "status": "current" }]
         },
         {
           "slug": "argon",
           "display_name": "Argon",
           "tier": "frontier",
-          "versions": [{ "slug": "4", "display_name": "4 Argon", "retired": false }]
+          "versions": [{ "slug": "4", "display_name": "4 Argon", "status": "current" }]
         },
         {
           "slug": "pro",
           "display_name": "Pro",
           "tier": "frontier",
-          "versions": [{ "slug": "3.1", "display_name": "3.1 Pro", "retired": false }]
+          "versions": [{ "slug": "3.1", "display_name": "3.1 Pro", "status": "current" }]
         },
         {
           "slug": "hydrogen",
           "display_name": "Hydrogen",
           "tier": "standard",
-          "versions": [{ "slug": "4", "display_name": "4 Hydrogen", "retired": false }]
+          "versions": [{ "slug": "4", "display_name": "4 Hydrogen", "status": "current" }]
         },
         {
           "slug": "flash",
@@ -306,16 +316,16 @@
           "tier": "economy",
           "default": true,
           "versions": [
-            { "slug": "3.8", "display_name": "3.8 Flash", "retired": false },
-            { "slug": "3.7", "display_name": "3.7 Flash", "retired": true, "tier": "standard" },
-            { "slug": "3.6", "display_name": "3.6 Flash", "retired": true, "tier": "standard" }
+            { "slug": "3.8", "display_name": "3.8 Flash", "status": "current" },
+            { "slug": "3.7", "display_name": "3.7 Flash", "status": "retired", "tier": "standard" },
+            { "slug": "3.6", "display_name": "3.6 Flash", "status": "retired", "tier": "standard" }
           ]
         },
         {
           "slug": "flash-lite",
           "display_name": "Flash-Lite",
           "tier": "economy",
-          "versions": [{ "slug": "3.5", "display_name": "3.5 Flash-Lite", "retired": false }]
+          "versions": [{ "slug": "3.5", "display_name": "3.5 Flash-Lite", "status": "current" }]
         }
       ]
     },
@@ -328,26 +338,26 @@
           "display_name": "Large",
           "tier": "frontier",
           "default": true,
-          "versions": [{ "slug": "4", "display_name": "Large 4", "retired": false }]
+          "versions": [{ "slug": "4", "display_name": "Large 4", "status": "current" }]
         },
         {
           "slug": "medium",
           "display_name": "Medium",
           "tier": "frontier",
-          "versions": [{ "slug": "3.5", "display_name": "Medium 3.5", "retired": false }]
+          "versions": [{ "slug": "3.5", "display_name": "Medium 3.5", "status": "current" }]
         },
         {
           "slug": "small",
           "display_name": "Small",
           "tier": "standard",
           "default": true,
-          "versions": [{ "slug": "4", "display_name": "Small 4", "retired": false }]
+          "versions": [{ "slug": "4", "display_name": "Small 4", "status": "current" }]
         },
         {
           "slug": "devstral-small",
           "display_name": "Devstral Small",
           "tier": "standard",
-          "versions": [{ "slug": "2", "display_name": "Devstral Small 2", "retired": false }]
+          "versions": [{ "slug": "2", "display_name": "Devstral Small 2", "status": "current" }]
         }
       ]
     }
@@ -696,6 +706,18 @@
   "finders": [
     {
       "slug": "codex-adversarial",
+      "kind": "cli",
+      "normalizer": "role-agent",
+      "raw_shape": "labelled-text",
+      "severity_map": {
+        "default": "P2",
+        "rules": [
+          { "match": "P0", "priority": "P0", "anchor": "leading-token" },
+          { "match": "P1", "priority": "P1", "anchor": "leading-token" },
+          { "match": "P2", "priority": "P2", "anchor": "leading-token" },
+          { "match": "P3", "priority": "P3", "anchor": "leading-token" }
+        ]
+      },
       "display_name": "Codex Adversarial Review",
       "surface": "local-cli",
       "role": "challenger",
@@ -708,6 +730,18 @@
     },
     {
       "slug": "codex-verification",
+      "kind": "cli",
+      "normalizer": "role-agent",
+      "raw_shape": "labelled-text",
+      "severity_map": {
+        "default": "P2",
+        "rules": [
+          { "match": "P0", "priority": "P0", "anchor": "leading-token" },
+          { "match": "P1", "priority": "P1", "anchor": "leading-token" },
+          { "match": "P2", "priority": "P2", "anchor": "leading-token" },
+          { "match": "P3", "priority": "P3", "anchor": "leading-token" }
+        ]
+      },
       "display_name": "Codex Verification Review",
       "surface": "local-cli",
       "role": "reviewer",
@@ -720,6 +754,17 @@
     },
     {
       "slug": "codex-cloud",
+      "kind": "pr",
+      "raw_shape": "github-review-json",
+      "severity_map": {
+        "default": "P2",
+        "rules": [
+          { "match": "P0", "priority": "P0", "anchor": "anywhere" },
+          { "match": "P1", "priority": "P1", "anchor": "anywhere" },
+          { "match": "P2", "priority": "P2", "anchor": "anywhere" },
+          { "match": "P3", "priority": "P3", "anchor": "anywhere" }
+        ]
+      },
       "display_name": "Codex Cloud Review",
       "surface": "pr-cloud",
       "role": null,
@@ -754,6 +799,17 @@
     }[% if use_claude_review %],
     {
       "slug": "claude",
+      "kind": "pr",
+      "raw_shape": "github-review-json",
+      "severity_map": {
+        "default": "P2",
+        "rules": [
+          { "match": "P0", "priority": "P0", "anchor": "anywhere" },
+          { "match": "P1", "priority": "P1", "anchor": "anywhere" },
+          { "match": "P2", "priority": "P2", "anchor": "anywhere" },
+          { "match": "P3", "priority": "P3", "anchor": "anywhere" }
+        ]
+      },
       "display_name": "Claude Review",
       "surface": "pr-cloud",
       "role": null,
@@ -788,6 +844,12 @@
     }[% endif %][% if use_greptile %],
     {
       "slug": "greptile",
+      "kind": "pr",
+      "raw_shape": "github-review-json",
+      "severity_map": {
+        "default": "P2",
+        "rules": []
+      },
       "display_name": "Greptile Review",
       "surface": "pr-cloud",
       "role": null,
@@ -822,6 +884,16 @@
     }[% endif %][% if use_coderabbit %],
     {
       "slug": "coderabbit-cloud",
+      "kind": "pr",
+      "raw_shape": "github-review-json",
+      "severity_map": {
+        "default": "P2",
+        "rules": [
+          { "match": "potential issue", "priority": "P1", "anchor": "anywhere" },
+          { "match": "refactor suggestion", "priority": "P2", "anchor": "anywhere" },
+          { "match": "nitpick", "priority": "P3", "anchor": "anywhere" }
+        ]
+      },
       "display_name": "CodeRabbit Cloud Review",
       "surface": "pr-cloud",
       "role": null,
@@ -856,6 +928,12 @@
     }[% endif %][% if use_gemini_code_assist %],
     {
       "slug": "gemini",
+      "kind": "pr",
+      "raw_shape": "github-review-json",
+      "severity_map": {
+        "default": "P2",
+        "rules": []
+      },
       "display_name": "Gemini Code Assist Review",
       "surface": "pr-cloud",
       "role": null,
