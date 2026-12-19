@@ -4,6 +4,10 @@
 # and asserts the guard's verdict and message.
 set -euo pipefail
 
+# A migration verifies against a commit outside these throwaway repositories.
+# Let each fixture select its own base, including the invalid-base case.
+unset PIN_PAIRS_BASE
+
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 guard="${repo_root}/scripts/test-tool-pin-pairs.sh"
 

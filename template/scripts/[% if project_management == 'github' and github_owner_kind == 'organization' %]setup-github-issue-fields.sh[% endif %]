@@ -276,9 +276,9 @@ option_usage() {
     esac
     resp="$(gh api --method GET search/issues \
         -f q="org:$org is:issue field.$qname:\"$2\"" -f per_page=1 -f advanced_search=true 2>/dev/null)" || {
-        echo unknown
-        return 0
-    }
+            echo unknown
+            return 0
+        }
     total="$(printf '%s' "$resp" | jq -r 'if (.total_count | type) == "number" and .incomplete_results == false then .total_count else "unknown" end' 2>/dev/null || echo unknown)"
     case "$total" in
     0) echo unused ;;
