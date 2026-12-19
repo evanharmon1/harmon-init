@@ -545,7 +545,9 @@ if (errors.length === 0) {
   function checkEfforts(where, efforts) {
     const outside = efforts.filter((effort) => !registry.effort_ladder.includes(effort))
     if (outside.length > 0) {
-      semanticError(`${where} declares effort(s) ${outside.join(', ')} that are not on effort_ladder`)
+      semanticError(
+        `${where} declares effort(s) ${outside.join(', ')} that are not on effort_ladder`
+      )
     } else if (!ascending(ladderRank(efforts))) {
       semanticError(`${where} efforts ${JSON.stringify(efforts)} are out of ladder order`)
     }
