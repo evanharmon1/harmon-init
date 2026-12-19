@@ -93,13 +93,13 @@ ARG FRESH_SHA256_AMD64=d241a4380cc9e0b9f4361b6b1d1194c907f705ab00cedd156bd586e2c
 ARG FRESH_SHA256_ARM64=3e61dd5fed040360b92c0d272728f8be97e0bdc6f02f392ca19640e9c1b8a6e8
 # pin-pair: fresh
 # renovate: datasource=github-releases depName=eugenioenko/ttt extractVersion=^v?(?<version>.+)$
-ARG TTT_VERSION=1.14.0
+ARG TTT_VERSION=2.0.0
 # pin-pair: ttt
-# renovate: datasource=github-release-attachments depName=eugenioenko/ttt digestVersion=v1.14.0
-ARG TTT_SHA256_AMD64=f5e41a3d15683b9bf65b995c743ba4690bc7067f9d7786efe70297737433ab5d
+# renovate: datasource=github-release-attachments depName=eugenioenko/ttt digestVersion=v2.0.0
+ARG TTT_SHA256_AMD64=723c77b93c10781f4df4e0d562fba112acee17d7e0ad7c990e48f913de06085e
 # pin-pair: ttt
-# renovate: datasource=github-release-attachments depName=eugenioenko/ttt digestVersion=v1.14.0
-ARG TTT_SHA256_ARM64=899326d7e88512644042f8e1746b5ba095652d1c665b344cc624b93d53929693
+# renovate: datasource=github-release-attachments depName=eugenioenko/ttt digestVersion=v2.0.0
+ARG TTT_SHA256_ARM64=9d6aaffd401f232a3f81db0aead0c9231d3c05e6b4d5a667cd9063f1e16a22ca
 # pin-pair: ttt
 # renovate: datasource=github-releases depName=charmbracelet/glow extractVersion=^v?(?<version>.+)$
 ARG GLOW_VERSION=3.1.0
