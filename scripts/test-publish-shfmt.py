@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -90,6 +91,45 @@ class Publication(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "validation"):
                 self.invoke(digest=changed)
         self.assertEqual(self.writes, [])
+
+    def test_formatter_failures_stop_before_digest(self):
+        diagnostic = (b"1:4: expected command\r\n::error::oops ##[warning]bad\x1b\xff"
+                      + b"x" * 1000 + b"END")
+        for error, category in [
+            (FileNotFoundError(), "cannot start"),
+            (subprocess.TimeoutExpired("shfmt", 30, stderr=diagnostic), "timed out"),
+            (subprocess.CalledProcessError(1, "shfmt", stderr=diagnostic), "exit 1"),
+        ]:
+            with self.subTest(category=category):
+                self.plan["formatting"][SCRIPT] = "  echo ok\n"
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output), patch("subprocess.run", side_effect=error), \
+                        self.assertRaises(SystemExit) as failure:
+                    self.invoke(validate_only=True, original=b"echo ok\n")
+                message = str(failure.exception)
+                self.assertIn(SCRIPT, message)
+                self.assertIn(category, message)
+                if getattr(error, "stderr", None):
+                    self.assertIn("expected command", message)
+                self.assertTrue(message.isascii() and message.isprintable())
+                self.assertLess(len(message), 600)
+                for unsafe in ("::", "##[", "END"):
+                    self.assertNotIn(unsafe, message)
+                self.assertEqual(output.getvalue(), "")
+                self.assertEqual(self.writes, [])
+
+    def test_formatter_failure_quotes_path_without_stderr(self):
+        path = "scripts/a\n::error:: ##[warning]" + "x" * 1000 + ".sh"
+        with patch("subprocess.run", side_effect=subprocess.CalledProcessError(2, "shfmt")), \
+                self.assertRaises(SystemExit) as failure:
+            publisher["check_formatting"](path, b"echo ok", b" echo ok")
+        message = str(failure.exception)
+        self.assertIn("scripts/a", message)
+        self.assertIn("exit 2", message)
+        self.assertTrue(message.isprintable())
+        self.assertLess(len(message), 300)
+        self.assertNotIn("::", message)
+        self.assertNotIn("##[", message)
 
     def test_behavior_changes_rejected_before_publication(self):
         for before, after in [

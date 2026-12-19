@@ -100,6 +100,13 @@ def unpack(plan):
     return base, version, pins, formatting
 
 
+def log_field(value):
+    """Quote controls and neutralize both Actions command syntaxes, even mid-line."""
+    limit = 240
+    quoted = ascii(value[:limit]).replace("::", r"\x3a\x3a").replace("##[", r"\x23#[")
+    return quoted[:limit] + "..." if len(quoted) > limit else quoted
+
+
 def check_formatting(path, before, after):
     """Only accept layout changes the base parser can independently reconcile."""
     # Preserve line boundaries (including LINENO), the interpreter and all
@@ -111,15 +118,25 @@ def check_formatting(path, before, after):
     def canonical(source):
         # Explicit dialect disables EditorConfig transformations such as
         # simplification. No proposal bytes are evaluated or used as arguments.
-        return subprocess.run(["shfmt", "-ln", "bash"], input=source, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, check=True, timeout=30).stdout
+        try:
+            return subprocess.run(["shfmt", "-ln", "bash"], input=source, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, check=True, timeout=30).stdout
+        except OSError as error:
+            raise SystemExit(f"shfmt cannot start ({type(error).__name__}) for {log_field(path)}") from None
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            if isinstance(error, subprocess.TimeoutExpired):
+                reason = f"timed out after {error.timeout}s"
+            else:
+                reason = f"exit {error.returncode}"
+            detail = error.stderr or b"no stderr"
+            raise SystemExit(f"shfmt {reason} for {log_field(path)}: {log_field(detail)}") from None
 
     has_shebang = before.startswith(b"#!") or after.startswith(b"#!")
     if (b"\0" in after or b"\r" in after
             or (has_shebang and before.partition(b"\n")[0] != after.partition(b"\n")[0])
             or layout(before) != layout(after)
             or canonical(before) != canonical(after)):
-        raise SystemExit(f"Unverified shfmt change: {path!r}")
+        raise SystemExit(f"Unverified shfmt change: {log_field(path)}")
 
 
 def validate(plan):
