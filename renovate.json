@@ -85,7 +85,7 @@
       "description": "GitHub Action SHA pins (`uses: owner/repo@sha # vX.Y.Z`) in the template's .jinja workflows AND composite actions — the native github-actions manager can't parse the .jinja extension, so these pins rotted silently until the omator retro caught them. `actions/` is covered too: template/.github/actions/setup/action.yml.jinja pins setup-node, setup-python, setup-uv, setup-terraform and setup-tflint by SHA. Conditional workflow filenames (`…yml[% endif %].jinja`) must stay matched or their pins rot the same way.",
       "managerFilePatterns": ["/(workflows|actions)/.*\\.ya?ml(\\[% endif %\\])?\\.jinja$/"],
       "matchStrings": [
-        "uses: (?<depName>[^\\s@]+)@(?<currentDigest>[0-9a-f]{40}) # (?<currentValue>v[0-9][0-9.]*)"
+        "uses: (?<depName>[^\\s@]+)@(?<currentDigest>[0-9a-f]{40}) # (?<currentValue>v?[0-9][0-9.]*)"
       ],
       "datasourceTemplate": "github-tags"
     },
@@ -144,17 +144,18 @@
         "taskfiles/**"
       ],
       "matchPackageNames": ["!renovate"],
-      "groupName": "Devcontainer",
-      "prBodyNotes": [
-        "If this bump touches OH_MY_PI_VERSION in images/devcontainer/Dockerfile, its hashes are NOT auto-updated: read the release notes and provenance, download the omp-linux-x64 and omp-linux-arm64 binary assets (not the source archives), compute their sha256, update OH_MY_PI_SHA256_AMD64/ARM64, and move the `# verified-for:` marker to match before merging. `task check` (scripts/test-oh-my-pi-pin.sh) fails fast until you do."
-      ]
+      "groupName": "Devcontainer"
     },
     {
       "description": "Keep Oh My Pi's manually verified Linux binaries out of the shared devcontainer batch.",
       "matchFileNames": ["images/devcontainer/Dockerfile"],
       "matchPackageNames": ["can1357/oh-my-pi"],
       "groupName": null,
-      "prBodyNotes": ["Verify provenance and hash the official omp-linux-x64 and omp-linux-arm64 release binaries, update both SHA256 pins, and advance the verified-for marker."]
+      "commitMessageSuffix": "(manual verification required)",
+      "prBodyNotes": [
+        "**Manual verification required before the image build.** Review [release notes and provenance](https://github.com/can1357/oh-my-pi/releases) for the proposed version. Download the official Linux binaries, not the source archives. Compute SHA-256 for `omp-linux-x64` → `OH_MY_PI_SHA256_AMD64` and `omp-linux-arm64` → `OH_MY_PI_SHA256_ARM64`.",
+        "In `images/devcontainer/Dockerfile`, update both hashes and set `# verified-for:` above the amd64 hash to the exact `OH_MY_PI_VERSION`. Run `task lint:oh-my-pi-pin` and commit the reviewed pins together. A version-only change fails before Docker starts."
+      ]
     },
     {
       "description": "Template workflow AND composite-action pins belong with the GitHub Actions batch, not the Devcontainer batch — must come after the Devcontainer rule (which claims all of template/**) so this override wins. Composite actions are listed explicitly: template/.github/actions/setup/action.yml.jinja pins setup-node/-python/-uv/-terraform/-task/-tflint, and without this line they would all be filed as Devcontainer updates",

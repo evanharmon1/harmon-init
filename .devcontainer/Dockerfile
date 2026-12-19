@@ -1,4 +1,4 @@
-FROM ghcr.io/evanharmon1/harmon-devcontainer:sha-16fbccb2e0d7bef9a68b411b2bfa70467264094e@sha256:f45a3aed9596a29a930cffa7ff01d15ff440eb0607cea75cebc0c6f118f13028
+FROM ghcr.io/evanharmon1/harmon-devcontainer:sha-ef6c266de6ef95c7153ce37ee90747a4b86b8048@sha256:dc3c3e5f9a2bfe7b73ef857e7253502e1d2bd280f2c6e1cbc0242b8d5ed04f2a
 
 USER root
 

@@ -9,6 +9,7 @@ on:
     paths:
       - "images/devcontainer/**"
       - "scripts/test-devcontainer-image.sh"
+      - "scripts/test-oh-my-pi-pin.sh"
       - "scripts/publish-devcontainer-image.sh"
       - ".github/workflows/publish-harmon-devcontainer.yml"
       # The overlay assertions in test-devcontainer-image.sh are the only place
@@ -55,8 +56,10 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - name: Check manually verified oh-my-pi pins
+        run: ./scripts/test-oh-my-pi-pin.sh
       - uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
-      - uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4
+      - uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
       - name: Free space on a disposable hosted runner
         if: runner.environment == 'github-hosted'
         run: |
@@ -120,6 +123,8 @@ jobs:
           ref: ${{ github.event_name == 'push' && github.sha || 'main' }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Check manually verified oh-my-pi pins
+        run: ./scripts/test-oh-my-pi-pin.sh
       - name: Resolve the immutable image source revision
         id: source
         env:
@@ -131,7 +136,7 @@ jobs:
       - name: Verify publish and sync automation before registry credentials exist
         run: ./scripts/test-devcontainer-image-automation.sh
       - uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
-      - uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4
+      - uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
       - uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
         with:
           registry: ghcr.io
@@ -166,7 +171,7 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
-      - uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4
+      - uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
       - uses: ./.github/actions/setup
         with:
           lint-tools: "true"

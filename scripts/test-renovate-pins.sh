@@ -251,7 +251,11 @@ except json.JSONDecodeError as exc:
     root_cfg = {"customManagers": []}
     errors.append(f"renovate.json does not parse: {exc}")
 
-USES_SHA = re.compile(r"uses: \S+@[0-9a-f]{40} # v[0-9]")
+USES_SHA = re.compile(r"uses: \S+@[0-9a-f]{40} # v?[0-9]")
+
+# Moving tags can split one SHA into separate digest and release updates.
+# Check both layers independently of manager extraction, including non-v tags.
+ACTION_PIN = re.compile(r"^\s*(?:-\s+)?uses:\s+[\w.-]+/[\w./-]+@[0-9a-f]{40}\b(.*)")
 
 def lines_of(rx, text):
     return {text[: mo.start()].count("\n") + 1 for mo in rx.finditer(text)}
@@ -268,6 +272,11 @@ for p in (
 ):
     text = p.read_text(encoding="utf-8", errors="replace")
     rel = str(p)
+    for number, line in enumerate(text.splitlines(), 1):
+        pin = ACTION_PIN.match(line)
+        if pin and not re.fullmatch(r"\s+#\s+v?\d+\.\d+\.\d+\s*", pin.group(1)):
+            errors.append(f"{p}:{number}: SHA-pinned action needs an exact release tag (# vX.Y.Z or # X.Y.Z)")
+
     seen = set()
     for m in root_cfg.get("customManagers", []):
         pats = [re.compile(x.strip("/")) for x in m.get("managerFilePatterns", [])]
