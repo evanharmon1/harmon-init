@@ -50,6 +50,23 @@ function semanticError(message) {
 
 errors.push(...engine.validate(registry, schema, '$registry'))
 
+// A caller can supply a legacy schema that does not require kind. Check it
+// before selecting the fields below, even when that schema accepts the row.
+const REQUIRED_FINDER_FIELDS = {
+  agent: ['harness', 'family', 'prompt_file', 'role'],
+  cli: ['normalizer', 'invocation', 'raw_shape', 'severity_map', 'role'],
+  pr: ['collection', 'trusted_actor_id', 'trusted_actor_login', 'raw_shape', 'severity_map']
+}
+if (Array.isArray(registry?.finders)) {
+  for (const finder of registry.finders) {
+    if (typeof finder?.kind !== 'string' || !Object.hasOwn(REQUIRED_FINDER_FIELDS, finder.kind)) {
+      semanticError(
+        `finder ${finder?.slug}: set kind to cli for local-cli, pr for pr-cloud, or agent for a role agent`
+      )
+    }
+  }
+}
+
 // Cross-record constraints cannot be expressed by the structural schema alone.
 if (errors.length === 0) {
   const familySlugs = new Set(registry.families.map((family) => family.slug))
@@ -76,6 +93,21 @@ if (errors.length === 0) {
     semanticError(`duplicate Foreman adapter slug: ${slug}`)
   }
 
+  function checkHarnessFamily(label, harnessSlug, familySlug) {
+    const harness = harnessesBySlug.get(harnessSlug)
+    if (!harness) {
+      semanticError(`${label} references unknown harness ${harnessSlug}`)
+    } else if (
+      harness.family_constraint.kind === 'fixed' &&
+      harness.family_constraint.family !== familySlug
+    ) {
+      semanticError(
+        `${label} references harness ${harnessSlug}, which is fixed to family ${harness.family_constraint.family}`
+      )
+    }
+  }
+
+  // Broker harnesses look up identifiers across every value of cli_ids.
   const cliIdOwners = new Map()
   for (const family of registry.families) {
     // A family with no model line has nothing to claim, dispatch, or record:
@@ -89,32 +121,23 @@ if (errors.length === 0) {
     }
     for (const model of family.models) {
       for (const [harnessSlug, cliId] of Object.entries(model.cli_ids ?? {})) {
-        const harness = harnessesBySlug.get(harnessSlug)
-        if (!harness) {
-          semanticError(
-            `family ${family.slug} model ${model.slug} cli_ids references unknown harness ${harnessSlug}`
-          )
-        } else if (
-          harness.family_constraint.kind === 'fixed' &&
-          harness.family_constraint.family !== family.slug
-        ) {
-          semanticError(
-            `family ${family.slug} model ${model.slug} cli_ids references harness ${harnessSlug}, which is fixed to family ${harness.family_constraint.family}`
-          )
-        }
+        checkHarnessFamily(
+          `family ${family.slug} model ${model.slug} cli_ids`,
+          harnessSlug,
+          family.slug
+        )
         if (typeof cliId !== 'string' || cliId.trim().length === 0 || cliId !== cliId.trim()) {
           semanticError(
             `family ${family.slug} model ${model.slug} cli_ids.${harnessSlug} must be a non-empty string without surrounding whitespace`
           )
           continue
         }
-        const key = `${harnessSlug}:${cliId}`
-        const owner = cliIdOwners.get(key)
+        const owner = cliIdOwners.get(cliId)
         const line = `${family.slug}/${model.slug}`
-        if (owner) {
-          semanticError(`harness ${harnessSlug} CLI id ${cliId} is shared by ${owner} and ${line}`)
+        if (owner && owner !== line) {
+          semanticError(`CLI id ${cliId} is shared by ${owner} and ${line}`)
         } else {
-          cliIdOwners.set(key, line)
+          cliIdOwners.set(cliId, line)
         }
       }
     }
@@ -367,11 +390,6 @@ if (errors.length === 0) {
   // shape of each field (including taskfile-target), while kind selects which
   // fields must be present and non-null.
   const SURFACE_RAW_SHAPE = { 'local-cli': 'labelled-text', 'pr-cloud': 'github-review-json' }
-  const REQUIRED_FINDER_FIELDS = {
-    agent: ['harness', 'family', 'prompt_file', 'role'],
-    cli: ['normalizer', 'invocation', 'raw_shape', 'severity_map', 'role'],
-    pr: ['collection', 'trusted_actor_id', 'trusted_actor_login', 'raw_shape', 'severity_map']
-  }
 
   for (const slug of duplicateSlugs(registry.finders)) {
     semanticError(`duplicate finder slug: ${slug}`)
@@ -380,6 +398,9 @@ if (errors.length === 0) {
     const label = `finder ${finder.slug} (kind ${finder.kind})`
     for (const field of REQUIRED_FINDER_FIELDS[finder.kind]) {
       if (finder[field] == null) semanticError(`${label}: missing ${field}`)
+    }
+    if (finder.kind === 'agent' && finder.harness && finder.family) {
+      checkHarnessFamily(label, finder.harness, finder.family)
     }
     if ((finder.kind === 'agent' || finder.kind === 'cli') && finder.role === 'integrator') {
       semanticError(`${label}: role must be challenger or reviewer`)
@@ -642,11 +663,8 @@ if (errors.length === 0) {
       }
       for (const version of model.versions) {
         const release = `${where} version ${version.slug}`
-        if (
-          Object.hasOwn(version, 'retired') &&
-          version.retired !== (version.status === 'retired')
-        ) {
-          semanticError(`${release} retired must agree with status ${version.status}`)
+        if ((version.retired === true) !== (version.status === 'retired')) {
+          semanticError(`${release} requires "retired": true exactly when status is retired`)
         }
         if (version.efforts) checkEfforts(release, version.efforts)
         if (version.default_effort) {

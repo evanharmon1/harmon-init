@@ -112,7 +112,7 @@
         "slug": { "$ref": "#/$defs/slug" },
         "display_name": { "type": "string", "minLength": 1 },
         "cli_ids": {
-          "description": "Optional mapping from registered harness slugs to exact model identifiers. Each identifier must be unique across model lines for that harness.",
+          "description": "Optional mapping from registered harness slugs to exact model identifiers. Each identifier names one model line across all harnesses. Several harnesses may use the same identifier for that line.",
           "type": "object",
           "additionalProperties": true
         },
@@ -149,7 +149,7 @@
           "enum": ["current", "superseded", "retired"]
         },
         "retired": {
-          "description": "Optional compatibility mirror for pinned skills that still read retired. When present, it must be true exactly when status is retired. Keep it true on retired releases until those skills read status.",
+          "description": "Pinned skills read this flag for retry decisions. The validator requires true for retired releases. For current and superseded releases, omit the flag or set it to false.",
           "type": "boolean"
         },
         "efforts": {
@@ -297,7 +297,7 @@
       }
     },
     "finder": {
-      "description": "A CLI tool, role agent or PR reviewer. scripts/validate-agent-registry.mjs enforces the fields required by each kind.",
+      "description": "A CLI tool, role agent or PR reviewer. scripts/validate-agent-registry.mjs enforces the fields required by each kind. A role agent must name a registered harness and match its family when fixed.",
       "type": "object",
       "additionalProperties": false,
       "required": [

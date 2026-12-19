@@ -305,6 +305,9 @@ for (const [finder, required] of [
     )
   }
 }
+withFinder({ ...agent, harness: 'unknown-cli' }, 'references unknown harness unknown-cli')
+withFinder({ ...agent, family: 'claude' }, 'harness codex-cli, which is fixed to family gpt')
+withFinder({ ...agent, harness: 'opencode', family: 'claude' })
 withFinder({ ...cli, kind: 'script' }, 'must be one of')
 withFinder({ ...cli, surface: 'pr-cloud' }, 'surface must be local-cli')
 withFinder({ ...pr, surface: 'local-cli' }, 'surface must be pr-cloud')
@@ -324,11 +327,13 @@ for (const harness of ['opencode', 'pi']) {
   check((registry, line) => {
     line.cli_ids = { opencode: 'shared-id' }
     registry.families.find((f) => f.slug === 'claude').models[0].cli_ids = { [harness]: 'shared-id' }
-  }, harness === 'opencode' ? 'harness opencode CLI id shared-id is shared by' : undefined)
+  }, 'CLI id shared-id is shared by')
 }
+check((registry, line) => { line.cli_ids = { opencode: 'one-line', pi: 'one-line' } })
+const mirrorError = 'requires "retired": true exactly when status is retired'
 for (const [fields, reason] of [
   [{ retired: false }],
-  [{ retired: true }, 'retired must agree with status current'],
+  [{ retired: true }, mirrorError],
   [{ retired: 'false' }, 'expected boolean'],
   [{ status: 'past' }, 'must be one of'],
   [{ efforts: ['high', 'low'] }, 'out of ladder order'],
@@ -358,11 +363,12 @@ for (const [retired, guidance] of [
   }, guidance)
 }
 for (const [status, retired, reason] of [
-  ['retired', undefined],
+  ['retired', undefined, mirrorError],
   ['retired', true],
-  ['retired', false, 'retired must agree with status retired'],
+  ['retired', false, mirrorError],
+  ['superseded', undefined],
   ['superseded', false],
-  ['superseded', true, 'retired must agree with status superseded']
+  ['superseded', true, mirrorError]
 ]) {
   check((registry, line) => {
     line.versions.push({ slug: '0', display_name: 'Older', status, retired })
@@ -384,7 +390,7 @@ const family = registry.families.find((entry) => entry.slug === 'gpt')
 const lines = family.models
 const renderer = 'scripts/agent-registry-labels.mjs'
 const [first, second] = lines
-const version = (slug, status) => ({ slug, display_name: slug, status })
+const version = (slug, status) => ({ slug, display_name: slug, status, retired: status === 'retired' })
 first.versions = [
   version('99.4', 'current'), version('99.3', 'superseded'),
   version('99.2', 'retired'), version('99.1', 'superseded')
@@ -650,7 +656,7 @@ switch (mutation) {
     modelOf('gemini', 'flash').versions[2].slug = '3.7'
     break
   case 'no-current-version':
-    modelOf('claude', 'opus').versions[0].status = 'retired'
+    Object.assign(modelOf('claude', 'opus').versions[0], { status: 'retired', retired: true })
     break
   case 'current-version-not-first':
     modelOf('gemini', 'flash').versions.reverse()
@@ -747,7 +753,7 @@ switch (mutation) {
       .models.find((entry) => entry.slug === 'opus')
     opus.versions = [
       { slug: '3.10', display_name: 'Opus 3.10', status: 'current' },
-      { slug: '3.9', display_name: 'Opus 3.9', status: 'retired' }
+      { slug: '3.9', display_name: 'Opus 3.9', status: 'retired', retired: true }
     ]
     break
   }
@@ -761,7 +767,7 @@ switch (mutation) {
     opus.versions = [
       { slug: '5.6', display_name: 'Opus 5.6', status: 'current' },
       { slug: '5.5', display_name: 'Opus 5.5', status: 'current' },
-      { slug: '5.4', display_name: 'Opus 5.4', status: 'retired' }
+      { slug: '5.4', display_name: 'Opus 5.4', status: 'retired', retired: true }
     ]
     break
   }
@@ -804,6 +810,13 @@ const instanceObject = { alpha: 1, beta: 2 }
 const reorderedObject = { beta: 2, alpha: 1 }
 
 switch (mutation) {
+  case 'legacy-finder-kind': {
+    const finder = registry.finders.find((entry) => entry.kind === 'cli')
+    finder.slug = 'legacy-check'
+    delete finder.kind
+    schema.$defs.finder.required = schema.$defs.finder.required.filter((key) => key !== 'kind')
+    break
+  }
   case 'reordered-const':
     registry.schema_version = instanceObject
     schema.properties.schema_version = { const: reorderedObject }
@@ -1156,7 +1169,7 @@ function assertGeminiAndAntigravityParity(canonicalRegistry, twinFamilies, twinH
 const templateFamilies = extractTopLevelArray(templateText, 'families')
 const templateHarnesses = extractTopLevelArray(templateText, 'harnesses')
 
-// The mirror is optional in consumer data. Ship it until pinned skills read status.
+// Both source inventories must satisfy the pinned reader before rendering.
 for (const families of [root.families, templateFamilies]) {
   for (const family of families) {
     for (const model of family.models) {
@@ -1349,6 +1362,10 @@ if ! output="$(node "$validator" "$registry" "$mutated_schema" 2>&1)"; then
 fi
 echo "PASS: accepts integer instances under number schemas"
 
+rejects_schema_case \
+    "a finder without kind even when the supplied schema allows it" \
+    'legacy-finder-kind' \
+    'finder legacy-check: set kind to cli for local-cli'
 accepts_schema_case \
     "structurally equal const objects with reordered properties" \
     'reordered-const'
