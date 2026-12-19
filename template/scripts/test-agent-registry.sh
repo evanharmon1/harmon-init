@@ -308,6 +308,7 @@ for (const [finder, required] of [
 withFinder({ ...agent, harness: 'unknown-cli' }, 'references unknown harness unknown-cli')
 withFinder({ ...agent, family: 'claude' }, 'harness codex-cli, which is fixed to family gpt')
 withFinder({ ...agent, harness: 'opencode', family: 'claude' })
+withFinder({ ...agent, harness: 'opencode', family: 'unknown-family' }, 'references unknown family unknown-family')
 withFinder({ ...cli, kind: 'script' }, 'must be one of')
 withFinder({ ...cli, surface: 'pr-cloud' }, 'surface must be local-cli')
 withFinder({ ...pr, surface: 'local-cli' }, 'surface must be pr-cloud')

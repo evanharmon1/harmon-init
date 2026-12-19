@@ -400,6 +400,9 @@ if (errors.length === 0) {
       if (finder[field] == null) semanticError(`${label}: missing ${field}`)
     }
     if (finder.kind === 'agent' && finder.harness && finder.family) {
+      if (!familySlugs.has(finder.family)) {
+        semanticError(`${label} references unknown family ${finder.family}`)
+      }
       checkHarnessFamily(label, finder.harness, finder.family)
     }
     if ((finder.kind === 'agent' || finder.kind === 'cli') && finder.role === 'integrator') {
