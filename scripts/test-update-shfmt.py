@@ -30,7 +30,7 @@ class Migration(unittest.TestCase):
         for name in (*FILES, VENDOR, *PINS):
             path = Path(name)
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("old\n")
+            path.write_text("old\n", encoding="utf-8")
         for name in ("format-shell.sh", "skills-shfmt.sh"):
             shutil.copy(ROOT / "scripts" / name, "scripts")
         subprocess.run(["git", "init", "-q", "-b", "fixture"], check=True)
@@ -41,7 +41,8 @@ class Migration(unittest.TestCase):
         self.output = Path.cwd() / "proposal.json"
         self.stub = '#!/bin/sh\nif [ "$1" = --filename ]; then cat; fi\n'
         self.task = '#!/bin/sh\ntest "$1" = verify && test -z "$GH_TOKEN" && test -z "$GITHUB_TOKEN"\n'
-        self.publisher = {"open_update": lambda: False}
+        self.publisher = {"open_update": lambda: False, "PREFIX": "bot/update-shfmt-",
+                          "skipped": lambda branch: False}
         for stub in (
             patch.dict(os.environ, GITHUB_SHA=self.base, GH_TOKEN="fixture", GITHUB_TOKEN="fixture"),
             patch.dict(prepare.__globals__, current_version=lambda: "3.14.1",
@@ -58,11 +59,12 @@ class Migration(unittest.TestCase):
         bindir.mkdir()
         for name, content in (("shfmt", self.stub), ("task", self.task)):
             path = bindir / name
-            path.write_text(content)
+            path.write_text(content, encoding="utf-8")
             path.chmod(0o755)
+        version = release["tag_name"][1:]
         for name in PINS:
-            Path(name).write_text("3.15.0\n")
-        return "3.15.0"
+            Path(name).write_text(version + "\n", encoding="utf-8")
+        return version
 
     def test_formatting_and_dry_run(self):
         self.stub = """#!/bin/sh
@@ -78,7 +80,7 @@ fi
         prepare()
         self.assertFalse(self.output.exists())
         prepare(self.output)
-        plan = json.loads(self.output.read_text())
+        plan = json.loads(self.output.read_text(encoding="utf-8"))
         self.assertEqual(plan["base"], self.base)
         self.assertEqual(plan["formatting"], dict.fromkeys(FILES, "new\n"))
         self.assertEqual(plan["pins"], dict.fromkeys(PINS, "3.15.0\n"))
@@ -86,7 +88,7 @@ fi
 
     def test_no_formatting_commit_needed(self):
         prepare(self.output)
-        self.assertEqual(json.loads(self.output.read_text())["formatting"], {})
+        self.assertEqual(json.loads(self.output.read_text(encoding="utf-8"))["formatting"], {})
 
     def test_no_artifact_on_failure(self):
         self.task = "#!/bin/sh\nexit 1\n"
@@ -106,13 +108,34 @@ fi
         prepare(self.output)
         self.assertFalse(self.output.exists())
 
+    def test_declined_release_stops_before_install_and_verify(self):
+        self.publisher["skipped"] = lambda branch: branch == "bot/update-shfmt-3.15.0"
+        with patch.dict(prepare.__globals__, prepare_release=lambda *_: self.fail("unexpected install")), \
+                patch("subprocess.run", wraps=subprocess.run) as run:
+            prepare(self.output)
+            self.assertFalse(any(call.args[0][0] == "task" for call in run.call_args_list))
+        self.assertFalse(self.output.exists())
+        # Local preview does not consult the App's closed drafts.
+        prepare()
+        with patch.dict(prepare.__globals__, select_release=lambda _: {"tag_name": "v3.15.1"}):
+            prepare(self.output)
+        self.assertEqual(json.loads(self.output.read_text(encoding="utf-8"))["version"], "3.15.1")
+
     def test_default_branch_dispatch(self):
         workflow = (ROOT / ".github/workflows/update-shfmt.yml").read_text(encoding="utf-8")
+        prepare_job, publish = workflow.split("\n  publish:\n")
+        prepare_job, validate = prepare_job.split("\n  validate:\n")
+        self.assertNotIn("CI_APP_PRIVATE_KEY", prepare_job)
+        self.assertIn("needs: prepare", validate)
+        self.assertIn("publish-shfmt.py --validate", validate)
+        self.assertNotIn("CI_APP_PRIVATE_KEY", validate)
+        self.assertIn("needs: [prepare, validate]", publish)
+        self.assertIn("VALIDATED_SHA256: ${{ needs.validate.outputs.sha256 }}", publish)
         self.assertNotIn("workflow_dispatch", workflow)
         self.assertIn("  repository_dispatch:\n    types: [update-shfmt]", workflow)
 
     def test_renovate_handoff(self):
-        config = json.loads((ROOT / "renovate.json").read_text())
+        config = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
         rule, = [r for r in config["packageRules"] if r.get("matchPackageNames") == ["mvdan/sh"]]
         self.assertEqual(rule["matchManagers"], ["custom.regex"])
         self.assertEqual(set(rule["matchFileNames"]), set(PINS))

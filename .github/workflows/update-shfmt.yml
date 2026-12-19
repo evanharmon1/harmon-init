@@ -57,9 +57,32 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  publish:
+  validate:
     needs: prepare
     if: github.ref == 'refs/heads/main' && needs.prepare.outputs.artifact != ''
+    runs-on: ${{ fromJSON(vars.ISOLATED_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    outputs:
+      sha256: ${{ steps.check.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          lint-tools: "true"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/verified
+      - name: Compare proposed shell edits using the formatter pinned on main
+        id: check
+        run: python3 -B scripts/publish-shfmt.py --validate "$RUNNER_TEMP/verified/proposal.json" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: [prepare, validate]
+    if: github.ref == 'refs/heads/main' && needs.validate.outputs.sha256 != ''
     runs-on: ${{ fromJSON(vars.ISOLATED_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
@@ -82,5 +105,6 @@ jobs:
           permission-workflows: write
       - name: Publish a draft from the verified data
         env:
+          VALIDATED_SHA256: ${{ needs.validate.outputs.sha256 }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: python3 -B scripts/publish-shfmt.py "$RUNNER_TEMP/verified/proposal.json"
