@@ -1,6 +1,6 @@
 # VENDORED from harmon-devkit — DO NOT EDIT the managed agents here.
 # source: https://github.com/evanharmon1/harmon-devkit.git
-# ref: v0.82.1 (00533ffee41305e454a3c318fb790958892b52ce)
+# ref: v0.83.0 (ea858655dfdf266a8b2eb318ffa6d22322bae605)
 # path: ai/agents
 # names: *
 # managed: challenger, implementer, integrator, reviewer
