@@ -251,6 +251,169 @@ else
     echo "SKIP: pinned breakdown asset is not vendored"
 fi
 
+# Flat finder schema and cross-record model constraints. Exercise the actual
+# validator for each mutation, with a valid control for optional fields.
+node --input-type=module - "$registry" "$mutated" "$validator" "$schema" <<'NODE'
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { readFileSync, writeFileSync } from 'node:fs'
+
+const [source, file, validator, schema] = process.argv.slice(2)
+const base = JSON.parse(readFileSync(source, 'utf8'))
+const cli = base.finders.find((finder) => finder.kind === 'cli')
+const pr = base.finders.find((finder) => finder.kind === 'pr')
+const agent = {
+  kind: 'agent', slug: 'agent-check', display_name: 'Agent check',
+  role: cli.role, stages: cli.stages, result_schema: cli.result_schema,
+  harness: 'codex-cli', family: 'gpt', prompt_file: 'docs/review-guidelines.md',
+  trusted_actor_id: null, trusted_actor_login: null
+}
+function check(change, expected) {
+  const registry = structuredClone(base)
+  const line = registry.families.find((f) => f.slug === 'gpt').models[0]
+  // Keep optional-field tests independent of future inventory additions.
+  line.versions = [{ slug: '1', display_name: 'Fixture 1', status: 'current' }]
+  change(registry, line, line.versions[0])
+  writeFileSync(file, JSON.stringify(registry))
+  const result = spawnSync(process.execPath, [validator, file, schema], { encoding: 'utf8' })
+  assert.equal(result.status, expected ? 1 : 0, expected || result.stderr)
+  if (expected) assert.ok(result.stderr.includes(expected), `expected ${expected}: ${result.stderr}`)
+}
+function withFinder(finder, expected) {
+  check((registry) => {
+    registry.finders = registry.finders.filter((entry) => entry.slug !== finder.slug)
+    registry.finders.push(finder)
+  }, expected)
+}
+for (const [finder, required] of [
+  [cli, ['normalizer', 'invocation', 'raw_shape', 'severity_map']],
+  [pr, ['collection', 'raw_shape', 'severity_map']],
+  [agent, ['harness', 'family', 'prompt_file']]
+]) {
+  withFinder(finder)
+  for (const key of ['kind', 'trusted_actor_id', 'trusted_actor_login', 'role', ...required]) {
+    const copy = { ...finder }
+    delete copy[key]
+    withFinder(copy, required.includes(key) ? `missing ${key}` : `missing required property ${key}`)
+  }
+  if (finder.kind !== 'pr') {
+    withFinder({ ...finder, role: null }, 'missing role')
+    withFinder({ ...finder, role: 'integrator' }, 'role must be challenger or reviewer')
+    withFinder(
+      { ...finder, trusted_actor_id: '123', trusted_actor_login: 'remote-bot' },
+      'trusted_actor_id and trusted_actor_login must both be null'
+    )
+  }
+}
+withFinder({ ...agent, harness: 'unknown-cli' }, 'references unknown harness unknown-cli')
+withFinder({ ...agent, family: 'claude' }, 'harness codex-cli, which is fixed to family gpt')
+withFinder({ ...agent, harness: 'opencode', family: 'claude' })
+withFinder({ ...agent, harness: 'opencode', family: 'unknown-family' }, 'references unknown family unknown-family')
+withFinder({ ...cli, kind: 'script' }, 'must be one of')
+withFinder({ ...cli, surface: 'pr-cloud' }, 'surface must be local-cli')
+withFinder({ ...pr, surface: 'local-cli' }, 'surface must be pr-cloud')
+withFinder({ ...cli, raw_shape: pr.raw_shape }, 'requires raw_shape labelled-text')
+withFinder({ ...pr, raw_shape: cli.raw_shape }, 'requires raw_shape github-review-json')
+withFinder({ ...pr, trusted_actor_id: null, trusted_actor_login: null }, 'missing trusted_actor_id')
+withFinder({ ...cli, invocation: null }, 'missing invocation')
+withFinder({ ...pr, collection: null }, 'missing collection')
+for (const [key, value, reason] of [
+  ['unknown-cli', 'id', 'unknown harness'],
+  ['claude-code', 'id', 'fixed to family claude'],
+  ...['', '  ', ' id ', 1].map((value) => ['codex-cli', value, 'must be a non-empty string'])
+]) {
+  check((registry, line) => { line.cli_ids = { [key]: value } }, reason)
+}
+for (const harness of ['opencode', 'pi']) {
+  check((registry, line) => {
+    line.cli_ids = { opencode: 'shared-id' }
+    registry.families.find((f) => f.slug === 'claude').models[0].cli_ids = { [harness]: 'shared-id' }
+  }, 'CLI id shared-id is shared by')
+}
+check((registry, line) => { line.cli_ids = { opencode: 'one-line', pi: 'one-line' } })
+const mirrorError = 'requires "retired": true exactly when status is retired'
+for (const [fields, reason] of [
+  [{ retired: false }],
+  [{ retired: true }, mirrorError],
+  [{ retired: 'false' }, 'expected boolean'],
+  [{ status: 'past' }, 'must be one of'],
+  [{ efforts: ['high', 'low'] }, 'out of ladder order'],
+  [{ efforts: ['high', 'high'] }, 'items must be unique'],
+  [{ efforts: ['turbo'] }, 'must be one of'],
+  [{ efforts: ['low'], default_effort: 'high' }, 'default_effort must be in efforts'],
+  [{ efforts: ['low', 'high'] }],
+  [{ default_effort: 'high' }],
+  [{ efforts: ['low', 'high'], default_effort: 'high' }]
+]) {
+  check((registry, line, version) => Object.assign(version, fields), reason)
+}
+check((registry, line) => {
+  line.versions = [
+    { slug: '2', display_name: 'Newer', status: 'superseded' },
+    { slug: '1', display_name: 'Older', status: 'current' }
+  ]
+}, 'a current one leads')
+check((registry, line, version) => { delete version.status }, 'missing required property status')
+for (const [retired, guidance] of [
+  [false, 'replace "retired": false with "status": "current"'],
+  [true, 'add "status": "retired" and keep "retired": true']
+]) {
+  check((registry, line, version) => {
+    delete version.status
+    version.retired = retired
+  }, guidance)
+}
+for (const [status, retired, reason] of [
+  ['retired', undefined, mirrorError],
+  ['retired', true],
+  ['retired', false, mirrorError],
+  ['superseded', undefined],
+  ['superseded', false],
+  ['superseded', true, mirrorError]
+]) {
+  check((registry, line) => {
+    line.versions.push({ slug: '0', display_name: 'Older', status, retired })
+  }, reason)
+}
+for (const fields of [{ efforts: ['minimal'] }, { default_effort: 'minimal' }]) {
+  check((registry, line, version) => {
+    registry.effort_ladder = registry.effort_ladder.filter((e) => e !== 'minimal')
+    for (const harness of registry.harnesses) {
+      harness.efforts = harness.efforts.filter((e) => e !== 'minimal')
+    }
+    Object.assign(version, fields)
+  }, 'not on effort_ladder')
+}
+// A slug may be current on one line and historical on another. Reversing
+// those lines must preserve one neutral label and both statuses in the docs.
+const registry = structuredClone(base)
+const family = registry.families.find((entry) => entry.slug === 'gpt')
+const lines = family.models
+const renderer = 'scripts/agent-registry-labels.mjs'
+const [first, second] = lines
+const version = (slug, status) => ({ slug, display_name: slug, status, retired: status === 'retired' })
+first.versions = [
+  version('99.4', 'current'), version('99.3', 'superseded'),
+  version('99.2', 'retired'), version('99.1', 'superseded')
+]
+second.versions = [version('99.3', 'current')]
+const render = (mode) => execFileSync(process.execPath, [renderer, mode, file], { encoding: 'utf8' })
+for (const order of [lines, [...lines].reverse()]) {
+  family.models = order
+  writeFileSync(file, JSON.stringify(registry))
+  const docs = render('docs-tables')
+  assert.ok(docs.includes(`\`${first.slug}\` 99.4 (current), 99.3 (superseded), 99.2 (retired), 99.1 (superseded)`))
+  assert.ok(docs.includes(`\`${second.slug}\` 99.3 (current)`))
+  const labels = render('model-version').trim().split('\n')
+  for (const { slug } of first.versions) {
+    const matches = labels.filter((line) => line.startsWith(`model-version:${slug}|`))
+    assert.equal(matches.length, 1, slug)
+    assert.doesNotMatch(matches[0], /current|superseded|retired/i)
+  }
+}
+console.log('PASS: finder kinds, CLI identifiers, version status and optional efforts')
+NODE
+
 rejects() {
     local description="$1"
     local mutation="$2"
@@ -494,7 +657,7 @@ switch (mutation) {
     modelOf('gemini', 'flash').versions[2].slug = '3.7'
     break
   case 'no-current-version':
-    modelOf('claude', 'opus').versions[0].retired = true
+    Object.assign(modelOf('claude', 'opus').versions[0], { status: 'retired', retired: true })
     break
   case 'current-version-not-first':
     modelOf('gemini', 'flash').versions.reverse()
@@ -590,8 +753,8 @@ switch (mutation) {
       .find((entry) => entry.slug === 'claude')
       .models.find((entry) => entry.slug === 'opus')
     opus.versions = [
-      { slug: '3.10', display_name: 'Opus 3.10', retired: false },
-      { slug: '3.9', display_name: 'Opus 3.9', retired: true }
+      { slug: '3.10', display_name: 'Opus 3.10', status: 'current' },
+      { slug: '3.9', display_name: 'Opus 3.9', status: 'retired', retired: true }
     ]
     break
   }
@@ -603,9 +766,9 @@ switch (mutation) {
       .find((entry) => entry.slug === 'claude')
       .models.find((entry) => entry.slug === 'opus')
     opus.versions = [
-      { slug: '5.6', display_name: 'Opus 5.6', retired: false },
-      { slug: '5.5', display_name: 'Opus 5.5', retired: false },
-      { slug: '5.4', display_name: 'Opus 5.4', retired: true }
+      { slug: '5.6', display_name: 'Opus 5.6', status: 'current' },
+      { slug: '5.5', display_name: 'Opus 5.5', status: 'current' },
+      { slug: '5.4', display_name: 'Opus 5.4', status: 'retired', retired: true }
     ]
     break
   }
@@ -648,6 +811,13 @@ const instanceObject = { alpha: 1, beta: 2 }
 const reorderedObject = { beta: 2, alpha: 1 }
 
 switch (mutation) {
+  case 'legacy-finder-kind': {
+    const finder = registry.finders.find((entry) => entry.kind === 'cli')
+    finder.slug = 'legacy-check'
+    delete finder.kind
+    schema.$defs.finder.required = schema.$defs.finder.required.filter((key) => key !== 'kind')
+    break
+  }
   case 'reordered-const':
     registry.schema_version = instanceObject
     schema.properties.schema_version = { const: reorderedObject }
@@ -820,7 +990,7 @@ rejects "a local-cli finder declaring a collection protocol" \
     'local-cli finders are invoked, never collected'
 rejects "a local-cli finder declaring a trusted_actor_id" \
     'local-cli-finder-with-trusted-actor' \
-    'not a scraped remote identity'
+    'trusted_actor_id and trusted_actor_login must both be null'
 rejects "a finder with trusted_actor_id/login split (one null, one not)" \
     'finder-mismatched-trusted-actor-pair' \
     'must set trusted_actor_id and trusted_actor_login together'
@@ -862,7 +1032,7 @@ rejects "duplicate version slugs within one line" \
     'has duplicate version slug: 3.7'
 rejects "a line with no current version" \
     'no-current-version' \
-    'has 0 current (non-retired) versions'
+    'has 0 current versions'
 rejects "a current version listed after a retired one" \
     'current-version-not-first' \
     'a current one leads'
@@ -999,6 +1169,19 @@ function assertGeminiAndAntigravityParity(canonicalRegistry, twinFamilies, twinH
 
 const templateFamilies = extractTopLevelArray(templateText, 'families')
 const templateHarnesses = extractTopLevelArray(templateText, 'harnesses')
+
+// Both source inventories must satisfy the pinned reader before rendering.
+for (const families of [root.families, templateFamilies]) {
+  for (const family of families) {
+    for (const model of family.models) {
+      for (const version of model.versions) {
+        if (version.status === 'retired') {
+          assert.equal(version.retired, true, `missing retired mirror on ${family.slug}/${model.slug} ${version.slug}`)
+        }
+      }
+    }
+  }
+}
 
 assertGeminiAndAntigravityParity(root, templateFamilies, templateHarnesses)
 console.log(
@@ -1180,6 +1363,10 @@ if ! output="$(node "$validator" "$registry" "$mutated_schema" 2>&1)"; then
 fi
 echo "PASS: accepts integer instances under number schemas"
 
+rejects_schema_case \
+    "a finder without kind even when the supplied schema allows it" \
+    'legacy-finder-kind' \
+    'finder legacy-check: set kind to cli for local-cli'
 accepts_schema_case \
     "structurally equal const objects with reordered properties" \
     'reordered-const'

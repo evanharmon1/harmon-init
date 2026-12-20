@@ -1300,17 +1300,25 @@ dispatch".
 Each entry under a family's `models` is a model **line**, not a release. The
 line `slug` names the product (`opus`, `flash`, `coder-plus`) and stays the
 same across releases, so it never embeds a version — `validate-agent-registry`
-rejects a slug segment such as `5`, `v4` or `k3`. The releases live in the
-line's `versions` list, newest first. Each version has its own `slug` (`5.5`,
-`3.8`), a `display_name`, and a `retired` flag. A line has at least one current
-(non-retired) version, and a current one is listed first. At least one, not
-"any number": a line with no current version would still lend its tier to the
-policy readers. A line may keep several versions current. Work is done with
-more than one release of a line at a time, and a version that is not listed
-cannot be recorded as the implementer of a change, so adding a release does
-not retire the ones still in use. Mark a version retired only when it is no
-longer offered for new work; it stays listed, for the record. "Newest
-first" is checked: slugs are split into components on `.` and `-` and compared
+rejects a slug segment such as `5`, `v4` or `k3`. The
+line's optional `cli_ids` map records exact model identifiers by harness slug.
+Broker harnesses search the entire map. Several harnesses may use the same
+identifier for one line, but two lines cannot share an identifier.
+Omit any entry whose identifier is unknown.
+
+Each entry in `versions` has a `slug` (`5.5`, `3.8`), a `display_name`, and a
+`status`. A `current` release is in use. A `superseded` release has a successor
+and remains available from the vendor. A `retired` release is no longer offered.
+Keep all three in the history. Several versions can be current, and the first
+version must be current.
+
+When standardizing a repository with custom versions, replace `"retired": false`
+with `"status": "current"`. For `"retired": true`, add `"status": "retired"`
+and keep `"retired": true` on each retired release until the pinned skills read
+`status` for retry decisions. The validator requires this flag on retired
+releases. For current and superseded releases, omit it or set it to `false`.
+
+List releases newest first. The validator splits slugs on `.` and `-` and compares them
 left to right, numerically when both components are numbers (`3.10` is newer
 than `3.9`), and otherwise as strings. A slug that runs out of components first
 is the older one (`3` before `3.1`). Model-level claim labels derive from the line slug, so
@@ -1329,15 +1337,16 @@ no longer reaches `economy`**. Per-version current tiers would need reader
 support. That is tracked in
 [harmon-devkit#1268](https://github.com/evanharmon1/harmon-devkit/issues/1268).
 
-Each harness declares the reasoning `efforts` it accepts. The list is drawn
-from the registry-wide `effort_ladder` and kept in ladder order. Effort belongs
-to the harness, not the model. The list holds the levels the harness is verified
-to accept — for a provider-rewired wrapper, for the models its launcher resolves.
-A level documented only
-for a model the harness does not resolve is not recorded. An empty list means
-no separate, verified effort
-setting is recorded. Numeric token budgets and on/off switches are not mapped
-onto the ladder, and aliases that collapse onto another level add no rung.
+Each harness lists the reasoning `efforts` it accepts. A version can also list
+the levels it supports. Both lists draw from the registry-wide `effort_ladder`
+in ladder order, without repeats. A version's optional `default_effort` must
+be on the ladder and, when the version lists `efforts`, in that list. Omit
+either version field when its value is unknown.
+
+An empty harness list means no separate effort setting has been verified.
+For a provider wrapper, record only levels verified for models the launcher
+resolves. Numeric token budgets and on/off switches have no ladder mapping.
+Aliases that collapse onto another level add no rung.
 
 The provider documentation below was checked on **2026-10-10**. The existing
 `claude-code` and `claude-code-action` lists remain as previously verified.
@@ -1487,9 +1496,10 @@ Which model implemented an issue is recorded as four values, all drawn from
 - **Provisioned from the registry, history included.** Every family slug,
   every model line slug and every version slug is provisioned once. A slug
   shared by several families or lines (the `flash` line, the `5.5` version)
-  becomes a single label or option. Retired versions stay provisioned, so an
-  issue implemented by a model that has since been retired keeps a value that
-  still exists. On an organization a new version is appended as an option.
+  becomes a single label or option. Its status can differ by line, so the
+  table below shows status per release and the label stays neutral. Superseded
+  and retired versions keep their labels and options. On an organization a
+  new version is appended as an option.
   Every existing option is sent back with its id, because GitHub clears the
   value on every issue holding an option that is re-sent without one. So
   assigned values survive, and no option is ever removed.
@@ -1503,18 +1513,18 @@ provisions the vocabulary.
 
 #### Model families
 
-| Family | Name | Model lines (current versions) |
+| Family | Name | Model lines and version status |
 | --- | --- | --- |
-| `claude` | Claude | `fable` 5.2 (retired 5.1), `opus` 5.5, `sonnet` 5.5, `haiku` 5.5 |
-| `gpt` | GPT | `astra` 6.3, 6.2 (retired 6), `sol` 6.2 (retired 6.1, 5.6), `terra` 6.1 (retired 5.6), `luna` 6 |
-| `mai` | MAI | `code` 2, `thinking` 1, `code-flash` 2 (retired 1.1) |
-| `qwen` | Qwen | `max` 4 (retired 3.8), `coder-plus` 3, `coder` 3, `flash` 3.8, `coder-next` 3, `coder-30b` 3 |
-| `deepseek` | DeepSeek | `flash` 4.1 (retired 4), `pro` 4 |
-| `glm` | GLM | `glm` 5.3 (retired 5.2), `flash` 5.3 (retired 4.7) |
-| `kimi` | Kimi | `k-pro` 3.1, `k` 3 |
-| `minimax` | MiniMax | `m` 3, `flash` 3.1 |
-| `gemini` | Gemini | `carbon` 4, `neon` 4, `argon` 4, `pro` 3.1, `hydrogen` 4, `flash` 3.8 (retired 3.7, 3.6), `flash-lite` 3.5 |
-| `mistral` | Mistral | `large` 4, `medium` 3.5, `small` 4, `devstral-small` 2 |
+| `claude` | Claude | `fable` 5.2 (current), 5.1 (retired) · `opus` 5.5 (current) · `sonnet` 5.5 (current) · `haiku` 5.5 (current) |
+| `gpt` | GPT | `astra` 6.3 (current), 6.2 (current), 6 (retired) · `sol` 6.2 (current), 6.1 (retired), 5.6 (retired) · `terra` 6.1 (current), 5.6 (retired) · `luna` 6 (current) |
+| `mai` | MAI | `code` 2 (current) · `thinking` 1 (current) · `code-flash` 2 (current), 1.1 (retired) |
+| `qwen` | Qwen | `max` 4 (current), 3.8 (retired) · `coder-plus` 3 (current) · `coder` 3 (current) · `flash` 3.8 (current) · `coder-next` 3 (current) · `coder-30b` 3 (current) |
+| `deepseek` | DeepSeek | `flash` 4.1 (current), 4 (retired) · `pro` 4 (current) |
+| `glm` | GLM | `glm` 5.3 (current), 5.2 (retired) · `flash` 5.3 (current), 4.7 (retired) |
+| `kimi` | Kimi | `k-pro` 3.1 (current) · `k` 3 (current) |
+| `minimax` | MiniMax | `m` 3 (current) · `flash` 3.1 (current) |
+| `gemini` | Gemini | `carbon` 4 (current) · `neon` 4 (current) · `argon` 4 (current) · `pro` 3.1 (current) · `hydrogen` 4 (current) · `flash` 3.8 (current), 3.7 (retired), 3.6 (retired) · `flash-lite` 3.5 (current) |
+| `mistral` | Mistral | `large` 4 (current) · `medium` 3.5 (current) · `small` 4 (current) · `devstral-small` 2 (current) |
 
 `Model selected by` values:
 
