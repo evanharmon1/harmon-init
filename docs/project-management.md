@@ -1312,9 +1312,10 @@ unverified for the models their wrappers resolve:
   reasoning to this model; [LM Studio's Messages documentation](https://lmstudio.ai/docs/developer/anthropic-compat)
   establishes no effort levels for it. Keep `[]` for this configuration.
 - **`antigravity`**: the Antigravity CLI (`agy`) exposes `low`, `medium`,
-  `high`, and `xhigh` (`max` is not offered). Only `hydrogen` accepts `xhigh`,
-  and the registry's flat harness list cannot express per-model exclusions, so
-  the harness declares all four and `agy` rejects `xhigh` for other models.
+  `high`, and `xhigh` (`max` is not offered). Only `neon`, `helium`, and
+  `hydrogen` accept `xhigh`, and the registry's flat harness list cannot
+  express per-model exclusions, so the harness declares all four and `agy`
+  rejects `xhigh` for other models.
 - **`copilot-cli`**: GitHub's [CLI command reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)
   documents `--effort` / `--reasoning-effort`: `low`, `medium`, `high`,
   `xhigh`, `max`, subject to the selected model.
