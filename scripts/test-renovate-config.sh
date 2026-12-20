@@ -272,6 +272,25 @@ try {
     };
     // The root image producer is independent of the published consumer preset.
     const rootRules = JSON.parse(readFileSync('renovate.json', 'utf8')).packageRules;
+    const bootstrap = {
+        manager: 'github-actions', depName: 'ubuntu', packageName: 'ubuntu', datasource: 'docker',
+        packageFile: '.github/workflows/remote-bootstrap.yml', depType: 'container', updateType: 'digest',
+    };
+    const reminder = 'Verify the proposed Ubuntu digest';
+    const hasReminder = async (rules, overrides = {}) => {
+        const policy = await effectivePolicy({ ...bootstrap, ...overrides }, rules);
+        return (policy.prBodyNotes ?? []).some((note) => note.includes(reminder));
+    };
+    assert.equal(await hasReminder(rootRules), true, 'bootstrap Ubuntu digest needs an age reminder');
+    for (const other of [
+        { depName: 'node', packageName: 'node' },
+        { packageFile: '.github/workflows/build.yml' },
+        { updateType: 'minor' },
+        { datasource: 'github-releases' },
+    ]) {
+        assert.equal(await hasReminder(rootRules, other), false, JSON.stringify(other));
+    }
+
     const imagePolicy = (name) => effectivePolicy({
         manager: 'custom.regex', packageName: name, depName: name, datasource: 'github-releases',
         packageFile: 'images/devcontainer/Dockerfile', updateType: 'patch',
@@ -412,6 +431,9 @@ try {
         assert.deepEqual(optedRules.slice(inherited.packageRules.length), normalized(optedRaw).packageRules,
             `${profile}: resolved local package rule order`);
 
+        for (const rules of [inlineRules, optedRules]) {
+            assert.equal(await hasReminder(rules), false, profile + ': root Ubuntu reminder leaked');
+        }
         for (const [manager, name, datasource, packageFile, depType] of dependencies) {
             for (const updateType of [undefined, 'major', 'minor', 'patch', 'pin', 'digest', 'lockFileMaintenance']) {
                 const dep = { manager, depName: name, packageName: name, datasource, packageFile, depType, updateType };

@@ -8,6 +8,40 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.23.0](https://github.com/evanharmon1/harmon-init/compare/v5.22.9...v5.23.0) (2026-12-20)
+
+
+### Features
+
+* **agent-registry:** add finder kinds, CLI ids, version lifecycle states and per-version efforts ([#2281](https://github.com/evanharmon1/harmon-init/issues/2281)) ([faca3d2](https://github.com/evanharmon1/harmon-init/commit/faca3d23a13133bfcd83265a66f10cea6cb6899b))
+* **agent-registry:** refresh the model inventory to the December 2026 vendor line-ups ([#2288](https://github.com/evanharmon1/harmon-init/issues/2288)) ([cc15f4f](https://github.com/evanharmon1/harmon-init/commit/cc15f4f68740ccb1fe6251af81f8be50889671a5))
+* **deps:** automate verified shfmt upgrades and formatting migrations ([#2252](https://github.com/evanharmon1/harmon-init/issues/2252)) ([50eeb0e](https://github.com/evanharmon1/harmon-init/commit/50eeb0ee01a94579bc1620fe011786f45c2613a0))
+* **deps:** update Node and both Linux checksums from signed manifests ([#2239](https://github.com/evanharmon1/harmon-init/issues/2239)) ([629f3ce](https://github.com/evanharmon1/harmon-init/commit/629f3ce61f01c2891585f6cef4377e95cc294b85))
+* **dev-loop:** replace the integrate glyph and extend the stage ledger legend ([#2286](https://github.com/evanharmon1/harmon-init/issues/2286)) ([bbff926](https://github.com/evanharmon1/harmon-init/commit/bbff9264bb820904048365d18732f694da7f1955))
+
+
+### Bug Fixes
+
+* **ci:** update Lighthouse to 13.8.0 and align the retention contract ([#2278](https://github.com/evanharmon1/harmon-init/issues/2278)) ([6e1b6be](https://github.com/evanharmon1/harmon-init/commit/6e1b6becb6b2791b8147762f2d8729b07ee5e52b))
+* **deps:** handle missing Renovate timestamps for Ubuntu digest updates ([#2295](https://github.com/evanharmon1/harmon-init/issues/2295)) ([9fa0af2](https://github.com/evanharmon1/harmon-init/commit/9fa0af2201e389e054bcc77ea8696e897c83729d))
+* **deps:** harden shfmt update verification and migration previews ([#2265](https://github.com/evanharmon1/harmon-init/issues/2265)) ([e1d755a](https://github.com/evanharmon1/harmon-init/commit/e1d755a2e6a83a8a25a88745bdf2bc9100ae2103))
+* **deps:** render exact release tags for pinned GitHub Actions ([#2251](https://github.com/evanharmon1/harmon-init/issues/2251)) ([2f4c504](https://github.com/evanharmon1/harmon-init/commit/2f4c504c526120e4cc4d33beb6afe5776bdf2276))
+* **deps:** report shfmt validation failures with safe file context ([#2271](https://github.com/evanharmon1/harmon-init/issues/2271)) ([c128fd3](https://github.com/evanharmon1/harmon-init/commit/c128fd3374bef8a5ed9c74bc8624aa486b512be4))
+* **deps:** update shfmt to v3.15.0 ([#2258](https://github.com/evanharmon1/harmon-init/issues/2258)) ([f100ed7](https://github.com/evanharmon1/harmon-init/commit/f100ed7dc8dcf46782cbf7d322d50aa961d4efd9))
+* **deps:** verify Node updater PR identity before skipping a release ([#2248](https://github.com/evanharmon1/harmon-init/issues/2248)) ([4319ab9](https://github.com/evanharmon1/harmon-init/commit/4319ab91e907761bfba4a1faae8283f974ab263e))
+* **devcontainer:** surface git pull failures and use GH_TOKEN fallback in init-env.sh ([#2224](https://github.com/evanharmon1/harmon-init/issues/2224)) ([ebd6a37](https://github.com/evanharmon1/harmon-init/commit/ebd6a37534262b597a43f987c47f7f07652cbd5a))
+* **devcontainer:** update shared image to 052197e6 ([#2277](https://github.com/evanharmon1/harmon-init/issues/2277)) ([176cc19](https://github.com/evanharmon1/harmon-init/commit/176cc1943af03cce7bb9c7aec1ce722807f68731))
+* **devcontainer:** update shared image to 2f4c504c ([#2246](https://github.com/evanharmon1/harmon-init/issues/2246)) ([079589b](https://github.com/evanharmon1/harmon-init/commit/079589b16d4c0bda79f63d26a03e01b0447b5692))
+* **devcontainer:** update shared image to eaea6e9a ([#2283](https://github.com/evanharmon1/harmon-init/issues/2283)) ([cf5cf08](https://github.com/evanharmon1/harmon-init/commit/cf5cf08b3a78f0a35a9d6273d2eb636103410e52))
+* **devcontainer:** update shared image to ef6c266d ([#2262](https://github.com/evanharmon1/harmon-init/issues/2262)) ([0fb323e](https://github.com/evanharmon1/harmon-init/commit/0fb323e17d67c71d45d8bc19766ad3cbced32ecb))
+* **tasks:** prefer node_modules/.bin/commitlint in Taskfile and commit hooks ([#2238](https://github.com/evanharmon1/harmon-init/issues/2238)) ([abc4e29](https://github.com/evanharmon1/harmon-init/commit/abc4e2921946cc939e1edb176d4088a1526abea3))
+* **tasks:** stream sync:devkit-release logs live under output: group ([#2244](https://github.com/evanharmon1/harmon-init/issues/2244)) ([0c29fa7](https://github.com/evanharmon1/harmon-init/commit/0c29fa74c042d74530b9c300b325f23a76fe6b8f))
+* **template:** sync harmon-devkit skills to v0.81.1 ([#2242](https://github.com/evanharmon1/harmon-init/issues/2242)) ([5dd312c](https://github.com/evanharmon1/harmon-init/commit/5dd312c77a21b64d3db83efd6dd80c96fab8628e))
+* **template:** sync harmon-devkit skills to v0.82.0 ([#2259](https://github.com/evanharmon1/harmon-init/issues/2259)) ([dd6c323](https://github.com/evanharmon1/harmon-init/commit/dd6c3237a684ea309802f13778298f1c7f76511d))
+* **template:** sync harmon-devkit skills to v0.82.1 ([#2292](https://github.com/evanharmon1/harmon-init/issues/2292)) ([c8e43fb](https://github.com/evanharmon1/harmon-init/commit/c8e43fb29a326af0c37d6a63a94becfcd6545718))
+* **template:** sync harmon-devkit skills to v0.83.0 ([#2298](https://github.com/evanharmon1/harmon-init/issues/2298)) ([a4be9f9](https://github.com/evanharmon1/harmon-init/commit/a4be9f91c5d2c42f6b5d46f910c64d821fecf40b))
+* **tests:** reap background watcher in timeout-direct-child.sh ([#2247](https://github.com/evanharmon1/harmon-init/issues/2247)) ([deaaea4](https://github.com/evanharmon1/harmon-init/commit/deaaea4364bd7cdf9270e665afff816903fdcf30))
+
 ## [5.22.9](https://github.com/evanharmon1/harmon-init/compare/v5.22.8...v5.22.9) (2026-12-16)
 
 
