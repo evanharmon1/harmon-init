@@ -120,7 +120,11 @@
         "docs_only_paths": { "$ref": "#/$defs/strings" }
       }
     },
-    "tier": { "type": "string", "enum": ["local", "economy", "standard", "frontier", "apex"] },
+    "tier": {
+      "description": "One tier_order rung, weakest to strongest: micro, economy, standard, frontier, apex. 'local' is the deprecated alias of 'micro' (ADR 2026-12-20), still accepted so a customized file validates during the transition; it resolves as the bottom rung a policy's tier_order declares.",
+      "type": "string",
+      "enum": ["micro", "economy", "standard", "frontier", "apex", "local"]
+    },
     "tier_matrix": {
       "description": "Issue Tier by Complexity (rows) then Risk (columns), ADR 2026-09-30 D4. Every cell is a tier_order rung; the retired 'adaptive' is not one.",
       "type": "object",

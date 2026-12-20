@@ -108,8 +108,8 @@ rejects constitutional-strategy-gate replace_in_table strategy.oneshot 'human_ga
 rejects inverted-role-tier replace_in_table rigor.cursory 'implementer_tier  = "economy"' 'implementer_tier  = "apex"'
 rejects adaptive-role-tier replace_in_table rigor.standard 'reviewer_tier     = "standard"' 'reviewer_tier     = "adaptive"'
 # [tier.matrix] (ADR 2026-09-30 D4): a closed 5 x 5 grid of tier_order rungs.
-rejects adaptive-matrix-cell replace_in_table tier.matrix 'xs = { trivial = "local"' 'xs = { trivial = "adaptive"'
-rejects unknown-matrix-cell replace_in_table tier.matrix 'xs = { trivial = "local"' 'xs = { trivial = "ultra"'
+rejects adaptive-matrix-cell replace_in_table tier.matrix 'xs = { trivial = "micro"' 'xs = { trivial = "adaptive"'
+rejects unknown-matrix-cell replace_in_table tier.matrix 'xs = { trivial = "micro"' 'xs = { trivial = "ultra"'
 rejects missing-matrix-column replace_in_table tier.matrix 'xl = { trivial = "frontier", ' 'xl = { '
 rejects extra-matrix-column replace_in_table tier.matrix 'xs = { trivial' 'xs = { extreme = "apex", trivial'
 rejects unknown-matrix-row replace_in_table tier.matrix 'xl = {' 'xxl = {'
@@ -179,8 +179,8 @@ rejects_reader non-string-default-strategy replace_once \
     'default_strategy = "plan"' \
     'default_strategy = 1'
 rejects_reader missing-dormant-rigor delete_table rigor.light
-rejects_reader adaptive-matrix-cell replace_in_table tier.matrix 'xs = { trivial = "local"' 'xs = { trivial = "adaptive"'
-rejects_reader unknown-matrix-cell replace_in_table tier.matrix 'xs = { trivial = "local"' 'xs = { trivial = "ultra"'
+rejects_reader adaptive-matrix-cell replace_in_table tier.matrix 'xs = { trivial = "micro"' 'xs = { trivial = "adaptive"'
+rejects_reader unknown-matrix-cell replace_in_table tier.matrix 'xs = { trivial = "micro"' 'xs = { trivial = "ultra"'
 rejects_reader missing-matrix-column replace_in_table tier.matrix 'xl = { trivial = "frontier", ' 'xl = { '
 rejects_reader extra-matrix-column replace_in_table tier.matrix 'xs = { trivial' 'xs = { extreme = "apex", trivial'
 rejects_reader unknown-matrix-row replace_in_table tier.matrix 'xl = {' 'xxl = {'
@@ -619,14 +619,14 @@ PY
 }
 reader_reversion_is_killed council-input-tier \
     unachievable-derived-tier-stays-advisory-under-council \
-    'model.tier === authoredTierOf(resolved.roles.implementer))' \
-    'model.tier === resolved.roles.implementer.tier)'
+    'sameTier(model.tier, authoredTierOf(resolved.roles.implementer)))' \
+    'sameTier(model.tier, resolved.roles.implementer.tier))'
 reader_reversion_is_killed pool-input-tier \
     unachievable-derived-tier-stays-advisory-with-a-stage-pool \
     'tier: authoredTierOf(roleConfig),' \
     'tier: roleConfig.tier,'
 reader_reversion_is_killed role-input-tier \
-    matrix-corner-xs-trivial-derives-local \
+    matrix-corner-xs-trivial-derives-micro \
     'const authoredTier = authoredTierOf(r)' \
     'const authoredTier = r.tier'
 # Each vector must isolate its intended guard, rather than be rejected by
@@ -643,6 +643,19 @@ reader_reversion_is_killed merge-base-registry-required \
     deleted-branch-policy-and-omitted-merge-base-registry-is-indeterminate \
     $'    doc !== null ||\n    usesMergeBase ||' \
     '    doc !== null ||'
+# The bottom-rung alias (ADR 2026-12-20): each guard is killed by its corpus case.
+reader_reversion_is_killed tier-alias-canonicalization \
+    local-matrix-cell-resolves-as-micro \
+    '  return alias !== null && value === alias ? ladder[0] : value' \
+    '  return value'
+reader_reversion_is_killed mixed-tier-order-refusal \
+    tier-order-naming-both-spellings-is-refused \
+    '  if (isAcceptedTierOrder(tierOrder)) return' \
+    '  if (Array.isArray(tierOrder)) return'
+reader_reversion_is_killed legacy-tier-order-acceptance \
+    previous-ladder-with-local-is-accepted-unchanged \
+    '  return sameLadder(order, BUILTIN_TIER_ORDER) || sameLadder(order, LEGACY_TIER_ORDER)' \
+    '  return sameLadder(order, BUILTIN_TIER_ORDER)'
 reader_reversion_is_killed unknown-stage-table \
     unknown-stage-table-is-refused \
     "    requireClosedTable(doc.stage, STAGES, [], '[stage]')" \

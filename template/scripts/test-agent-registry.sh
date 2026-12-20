@@ -85,7 +85,7 @@ schema_version = 2
 default_rigor = "standard"
 default_strategy = "plan"
 rigor_order = ["cursory", "light", "standard", "thorough", "deep", "forensic"]
-tier_order = ["local", "economy", "standard", "frontier", "apex"]
+tier_order = ["micro", "economy", "standard", "frontier", "apex"]
 [rigor.standard]
 rounds = "standard"
 breadth = "standard"
@@ -1514,6 +1514,28 @@ expect(
   'TIER_ORDER excludes adaptive (a config resolution input, never a concrete tier)',
   !TIER_ORDER.includes('adaptive')
 )
+
+// The bottom-rung rename (ADR 2026-12-20): `local` is the deprecated alias of
+// `micro`; a tier:<role>:local label resolves as the declared bottom rung,
+// with a warning, and is never unknown.
+expect('TIER_ORDER is the micro ladder', TIER_ORDER.join(',') === 'micro,economy,standard,frontier,apex')
+const micro = resolveRoleTierLabel('tier:implementer:micro', registry)
+expect('resolves tier:<role>:micro with no warning', micro.ok === true && micro.tier === 'micro' && micro.warning === undefined)
+const alias = resolveRoleTierLabel('tier:implementer:local', registry)
+expect(
+  'resolves tier:<role>:local as micro with a warning naming the rename',
+  alias.ok === true && alias.tier === 'micro' && /renamed from "local" to "micro"/.test(alias.warning ?? '')
+)
+const legacyLadder = ['local', 'economy', 'standard', 'frontier', 'apex']
+const legacyMicro = resolveRoleTierLabel('tier:implementer:micro', registry, legacyLadder)
+expect(
+  'under a policy declaring local, tier:<role>:micro resolves as local with a warning',
+  legacyMicro.ok === true && legacyMicro.tier === 'local' && typeof legacyMicro.warning === 'string'
+)
+const legacyLocal = resolveRoleTierLabel('tier:implementer:local', registry, legacyLadder)
+expect('under a policy declaring local, tier:<role>:local resolves with no warning', legacyLocal.ok === true && legacyLocal.tier === 'local' && legacyLocal.warning === undefined)
+const mixed = resolveRoleTierLabel('tier:implementer:micro', registry, ['micro', 'local', 'economy', 'standard', 'frontier', 'apex'])
+expect('refuses a ladder naming both bottom spellings', mixed.ok === false && /not an accepted tier_order/.test(mixed.error))
 
 for (const requiredRole of ['orchestrator', 'implementer', 'challenger', 'reviewer', 'integrator']) {
   const resolved = resolveRoleTierLabel(`tier:${requiredRole}:standard`, registry)
