@@ -740,12 +740,24 @@ assert_stage_ledger() {
         err "$label stage ledger lets an override settle an open P0/P1 (#965)"
     # The complete legend: every glyph keeps its one meaning.
     for glyph in '🔨 implement' '🧪 verify' '⚔️ challenge' '🔍 review' '🏗️ ci' \
-        '🚢 integrate' '✅ clean/green' '🔴 P0/P1 open' '🟡 P2 deferred' \
-        '⚪ P3 noted' '⏳ waiting on CI or a reviewer' '⛔ blocked/escalating' \
-        '🏁 stage converged'; do
+        '🛡️ security' '🧩 integrate' '✅ clean/green' '🔴 P0/P1 open' \
+        '🟡 P2 deferred' '⚪ P3 noted' '⏳ waiting on CI or a reviewer' \
+        '⛔ blocked/escalating' '🏁 stage converged' '👤 needs the operator' \
+        '❓ question waiting on the operator' '🚀 merge-ready' '📦 parked' \
+        '📝 draft PR' '💤 quiet past the stall threshold' '⏰ past deadline' \
+        '🔁 behind base' '🔧 fix round in progress' \
+        '💬 review thread awaiting a reply' \
+        '🧊 held by a limit (gate concurrency, capacity)' \
+        '♻️ review verdict carried to a new head' '🪫 usage limit reached' \
+        '🔋 where 🪫 does not render' '🎉 merged' \
+        '🟩 🟨 🟥 are reserved for file overlap'; do
         grep -qF "$glyph" <<<"$flat" ||
             err "$label stage-ledger legend is missing '$glyph' (#965)"
     done
+    # The retired integrate glyph must not survive anywhere in this file (#2284).
+    if grep -qF '🚢' "$file"; then
+        err "$label still uses the retired 🚢 integrate glyph (#2284)"
+    fi
 }
 assert_stage_ledger AGENTS.md "rendered AGENTS.md" Taskfile.yml
 assert_stage_ledger "$repo_root/AGENTS.md" "root AGENTS.md" "$repo_root/Taskfile.yml"

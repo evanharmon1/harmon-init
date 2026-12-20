@@ -655,9 +655,15 @@ ledger the confidence stages keep as a file, always in this shape:
 | **Next** | fix P1 → `task verify` → ⚔️ challenge round 3 |
 
 Stage glyphs: 🔨 implement · 🧪 verify · ⚔️ challenge · 🔍 review · 🛡️ security ·
-🏗️ ci · 🚢 integrate. Status glyphs: ✅ clean/green · 🔴 P0/P1 open · 🟡 P2 deferred ·
+🏗️ ci · 🧩 integrate. Status glyphs: ✅ clean/green · 🔴 P0/P1 open · 🟡 P2 deferred ·
 ⚪ P3 noted · ⏳ waiting on CI or a reviewer · ⛔ blocked/escalating · 🏁 stage
-converged — one glyph, one meaning, so a reader can tell the state at a glance
+converged. Lane and PR glyphs: 👤 needs the operator · ❓ question waiting on the
+operator · 🚀 merge-ready · 📦 parked · 📝 draft PR · 💤 quiet past the stall
+threshold · ⏰ past deadline · 🔁 behind base · 🔧 fix round in progress · 💬
+review thread awaiting a reply · 🧊 held by a limit (gate concurrency, capacity)
+· ♻️ review verdict carried to a new head · 🪫 usage limit reached (🔋 where 🪫
+does not render) · 🎉 merged. 🟩 🟨 🟥 are reserved for file overlap and mean
+nothing else. One glyph, one meaning, so a reader can tell the state at a glance
 without parsing prose. `Stage` names the stage and, for a capped one, its round
 as **`round n/cap`** against the `.devflow.toml` cap that bounds *that* work —
 challenge, review, integration (Codex re-review cycles), and remediation
