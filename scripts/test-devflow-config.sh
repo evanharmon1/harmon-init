@@ -107,9 +107,91 @@ for table in [{"file": "docs/review-guidelines.md", "surprise": True}, {"file": 
     fail(f"schema accepted an invalid [review_guidelines] table {str(table)[:80]}")
 print("[review_guidelines] schema cases OK")
 
+# [session_defaults] (harmon-init#2290 / harmon-devkit#2511, #2524): the schema
+# must accept the optional table and every valid value while refusing unknown
+# keys, out-of-range bounds, duplicate or approval-weakening always_ask lists,
+# and invalid teardown_after_merge pairings (worktrees = false without
+# branches = false).
+expected_session_defaults = {
+    "dispatch_order": "orchestrator-choice",
+    "refill_freed_slot": True,
+    "mid_session_additions": "same-milestone",
+    "on_usage_limit": "pause-until-reset",
+    "follow_up_filing": "required-only",
+    "always_ask": ["scope-changes", "cap-overrides"],
+    "lane_permission_prompts": "single-approval-only",
+    "escalation_channel": "push-notification",
+    "teardown_after_merge": {"branches": True, "worktrees": True, "tabs": True},
+    "run_retro": True,
+    "status_board_cadence_minutes": 30,
+    "status_board_style": "combined",
+}
+sd_schema = schema["$defs"]["session_defaults"]
+if schema["properties"].get("session_defaults") != {"$ref": "#/$defs/session_defaults"} or sd_schema.get("additionalProperties") is not False:
+    fail("v2 schema must close [session_defaults] and reference it from the top level")
+if "session_defaults" in schema["required"]:
+    fail("v2 schema must keep [session_defaults] optional")
+for table in [
+    {},
+    expected_session_defaults,
+    {"dispatch_order": "highest-impact", "status_board_cadence_minutes": 1},
+    {"status_board_cadence_minutes": 1440, "always_ask": ["scope-changes", "cap-overrides", "fence-expansions"]},
+    {"teardown_after_merge": {}},
+    {"teardown_after_merge": {"branches": False, "worktrees": False}},
+    {"teardown_after_merge": {"branches": False, "worktrees": True, "tabs": False}},
+]:
+    try: validate_schema(table, sd_schema, schema, "[session_defaults]")
+    except ValueError as err: fail(f"schema refused a valid [session_defaults] table {table}: {err}")
+for table in [
+    {"surprise": True},
+    {"end_condition": "slate-done"},
+    {"end_merge_ready_count": 3},
+    {"end_wall_clock_minutes": 120},
+    {"dispatch_order": "random"},
+    {"refill_freed_slot": "yes"},
+    {"mid_session_additions": "always"},
+    {"on_usage_limit": "ignore"},
+    {"follow_up_filing": "never"},
+    {"always_ask": []},
+    {"always_ask": ["scope-changes"]},
+    {"always_ask": ["cap-overrides", "fence-expansions"]},
+    {"always_ask": ["scope-changes", "cap-overrides", "scope-changes"]},
+    {"always_ask": ["scope-changes", "cap-overrides", "unknown"]},
+    {"lane_permission_prompts": "auto-approve-all"},
+    {"escalation_channel": "none"},
+    {"teardown_after_merge": {"worktrees": False}},
+    {"teardown_after_merge": {"branches": True, "worktrees": False}},
+    {"teardown_after_merge": {"extra": True}},
+    {"teardown_after_merge": {"branches": "yes"}},
+    {"run_retro": 1},
+    {"status_board_cadence_minutes": 0},
+    {"status_board_cadence_minutes": 1441},
+    {"status_board_cadence_minutes": 1.5},
+    {"status_board_cadence_minutes": True},
+    {"status_board_style": "json"},
+]:
+    try: validate_schema(table, sd_schema, schema, "[session_defaults]")
+    except ValueError: continue
+    fail(f"schema accepted an invalid [session_defaults] table {table}")
+for rel_path in [
+    ".devflow.schema.json",
+    "template/.devflow.schema.json",
+    ".devflow.toml",
+    "template/.devflow.toml.jinja",
+    "AGENTS.md",
+    "template/AGENTS.md.jinja",
+    "docs/guides/devflow.md",
+    "template/docs/guides/devflow.md",
+]:
+    content = (root / rel_path).read_text()
+    for retired in ("end_condition", "end_merge_ready_count", "end_wall_clock_minutes"):
+        if retired in content:
+            fail(f"{rel_path} must not mention retired session key {retired}")
+print("[session_defaults] schema and retired-key checks OK")
+
 floor_match = re.search(r'^_min_harmon_devkit_skills: "v(\d+)\.(\d+)\.(\d+)"$', (root / "copier.yml").read_text(), re.M)
-if not floor_match or tuple(map(int, floor_match.groups())) < (0, 63, 1):
-    fail("finder policies and readiness require harmon-devkit skills v0.63.1 or newer")
+if not floor_match or tuple(map(int, floor_match.groups())) < (0, 83, 1):
+    fail("[session_defaults] without retired end-condition keys requires harmon-devkit skills v0.83.1 or newer")
 
 taskfile = (root / "Taskfile.yml").read_text()
 registry = json.loads((root / "agent-registry.json").read_text())
@@ -196,8 +278,10 @@ for rel, text in policy_text.items():
     if cfg.get("schema_version") != 2:
         fail(f"{rel}: schema_version=2 is required; migrate legacy v1 configuration")
     expected = {"schema_version", "default_rigor", "default_strategy", "rigor_order", "tier_order", "rigor", "rounds", "breadth", "run", "gates", "convergence", "role", "stage", "strategy"}
-    extra = set(cfg) - expected - {"spend", "tier", "review_guidelines"}
+    extra = set(cfg) - expected - {"spend", "tier", "review_guidelines", "session_defaults"}
     if extra: fail(f"{rel}: unsupported top-level keys: {sorted(extra)}")
+    if cfg.get("session_defaults") != expected_session_defaults:
+        fail(f"{rel}: [session_defaults] drifted from documented defaults")
     if "tier" in cfg:
         if set(cfg["tier"]) != {"matrix"}: fail(f"{rel}: [tier] may hold only [tier.matrix], got {sorted(cfg['tier'])}")
         matrix = cfg["tier"]["matrix"]
@@ -308,6 +392,8 @@ with tempfile.TemporaryDirectory() as tmp:
         # operator disabled; a render is the only place that case is reachable,
         # since no shipped level sets integration = 0.
         resolved_policy = json.loads(run.stdout)
+        if resolved_policy.get("session_defaults") != expected_session_defaults:
+            fail(f"{label}: vendored reader resolved unexpected session_defaults: {resolved_policy.get('session_defaults')}")
         if resolved_policy["stages"]["integration"].get("review_trigger") != "after-ci":
             fail(f"{label}: resolved stages.integration.review_trigger must be after-ci")
         resolved_rounds = resolved_policy["rounds"]
@@ -496,6 +582,91 @@ doc = clone(); doc.review = { file: 'docs/review-guidelines.md' }
 assert.equal(root.detectShape(doc).shape, 'mixed')
 assert.equal(vendored.detectShape(doc).shape, 'mixed')
 console.log('review_guidelines reader cases OK')
+JS
+
+# [session_defaults] (harmon-init#2290 / harmon-devkit#2511, #2524): the root
+# reader fork and the vendored harmon-devkit >= v0.83.1 reader must resolve and
+# refuse the exact same [session_defaults] inputs.
+node --input-type=module <<'JS'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { parseToml } from './scripts/lib/toml-lite.mjs'
+import * as root from './scripts/devflow-policy.mjs'
+import * as vendored from './.claude/skills/dev-flow-support/assets/devflow-policy.mjs'
+const base = parseToml(readFileSync('.devflow.toml', 'utf8'))
+const clone = () => structuredClone(base)
+const defaults = {
+  dispatch_order: 'orchestrator-choice',
+  refill_freed_slot: true,
+  mid_session_additions: 'same-milestone',
+  on_usage_limit: 'pause-until-reset',
+  follow_up_filing: 'required-only',
+  always_ask: ['scope-changes', 'cap-overrides'],
+  lane_permission_prompts: 'single-approval-only',
+  escalation_channel: 'push-notification',
+  teardown_after_merge: { branches: true, worktrees: true, tabs: true },
+  run_retro: true,
+  status_board_cadence_minutes: 30,
+  status_board_style: 'combined',
+}
+for (const reader of [root, vendored]) {
+  assert.deepEqual(reader.resolvePolicy(clone()).session_defaults, defaults)
+  assert.deepEqual(reader.resolveAbsentPolicy().session_defaults, defaults)
+  let doc = clone(); delete doc.session_defaults
+  assert.deepEqual(reader.resolvePolicy(doc).session_defaults, defaults)
+  doc = clone(); doc.session_defaults = {}
+  assert.deepEqual(reader.resolvePolicy(doc).session_defaults, defaults)
+  doc = clone()
+  doc.session_defaults = {
+    dispatch_order: 'highest-impact',
+    refill_freed_slot: false,
+    always_ask: ['scope-changes', 'cap-overrides', 'family-fallback'],
+    teardown_after_merge: { branches: false, worktrees: false },
+    status_board_cadence_minutes: 15,
+    status_board_style: 'cards-only',
+  }
+  assert.deepEqual(reader.resolvePolicy(doc).session_defaults, {
+    ...defaults,
+    dispatch_order: 'highest-impact',
+    refill_freed_slot: false,
+    always_ask: ['scope-changes', 'cap-overrides', 'family-fallback'],
+    teardown_after_merge: { branches: false, worktrees: false, tabs: true },
+    status_board_cadence_minutes: 15,
+    status_board_style: 'cards-only',
+  })
+  const mergeBase = clone(); mergeBase.session_defaults.dispatch_order = 'largest'
+  doc = clone(); doc.session_defaults.dispatch_order = 'smallest'
+  assert.equal(reader.resolvePolicy(doc, { mergeBaseDoc: mergeBase }).session_defaults.dispatch_order, 'largest')
+  const refused = [
+    { surprise: true },
+    { end_condition: 'slate-done' },
+    { end_merge_ready_count: 2 },
+    { end_wall_clock_minutes: 60 },
+    { dispatch_order: 'random' },
+    { refill_freed_slot: 'yes' },
+    { mid_session_additions: 'always' },
+    { on_usage_limit: 'ignore' },
+    { follow_up_filing: 'never' },
+    { always_ask: ['scope-changes'] },
+    { always_ask: ['scope-changes', 'cap-overrides', 'scope-changes'] },
+    { always_ask: ['scope-changes', 'cap-overrides', 'unknown'] },
+    { lane_permission_prompts: 'auto-approve-all' },
+    { escalation_channel: 'none' },
+    { teardown_after_merge: { worktrees: false } },
+    { teardown_after_merge: { branches: true, worktrees: false } },
+    { teardown_after_merge: { extra: true } },
+    { run_retro: 1 },
+    { status_board_cadence_minutes: 0 },
+    { status_board_cadence_minutes: 1441 },
+    { status_board_cadence_minutes: 1.5 },
+    { status_board_style: 'json' },
+  ]
+  for (const table of refused) {
+    doc = clone(); doc.session_defaults = table
+    assert.throws(() => reader.resolvePolicy(doc), reader.PolicyError, `reader accepted ${JSON.stringify(table)}`)
+  }
+}
+console.log('session_defaults root and vendored reader parity cases OK')
 JS
 
 # Per-reviewer settings must resolve identically in the root and pinned readers.

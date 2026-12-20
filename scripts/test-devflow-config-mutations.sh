@@ -122,6 +122,15 @@ rejects review-guidelines-unknown-key replace_in_table review_guidelines 'review
 rejects review-guidelines-both-sources replace_in_table review_guidelines 'review_focus    = ""' $'review_focus    = ""\ntext = "inline"'
 rejects review-guidelines-dotdot-path replace_in_table review_guidelines 'file            = "docs/review-guidelines.md"' 'file            = "../docs/review-guidelines.md"'
 rejects review-table-is-v1-marker replace_once $'\n[review_guidelines]\n' $'\n[review]\n'
+# [session_defaults] (harmon-init#2290): closed optional table with bounded
+# enums, integer cadence, mandatory always_ask approvals, and cross-field
+# teardown validation.
+rejects session-defaults-unknown-key replace_in_table session_defaults 'status_board_style           = "combined"' $'status_board_style           = "combined"\nsurprise = true'
+rejects session-defaults-retired-end-condition replace_in_table session_defaults 'status_board_style           = "combined"' $'status_board_style           = "combined"\nend_condition = "slate-done"'
+rejects session-defaults-cadence-zero replace_in_table session_defaults 'status_board_cadence_minutes = 30' 'status_board_cadence_minutes = 0'
+rejects session-defaults-cadence-too-large replace_in_table session_defaults 'status_board_cadence_minutes = 30' 'status_board_cadence_minutes = 1441'
+rejects session-defaults-always-ask-drops-mandatory replace_in_table session_defaults 'always_ask                   = ["scope-changes", "cap-overrides"]   # (all-of)' 'always_ask                   = ["scope-changes"]'
+rejects session-defaults-teardown-invalid-pairing replace_in_table session_defaults 'teardown_after_merge         = { branches = true, worktrees = true, tabs = true }' 'teardown_after_merge         = { branches = true, worktrees = false, tabs = true }'
 
 # Exercise the shipped JS parser directly. Python's tomllib also rejects
 # these mutations in test-devflow-config.sh, but that would let a regression
@@ -185,6 +194,22 @@ rejects_reader missing-matrix-column replace_in_table tier.matrix 'xl = { trivia
 rejects_reader extra-matrix-column replace_in_table tier.matrix 'xs = { trivial' 'xs = { extreme = "apex", trivial'
 rejects_reader unknown-matrix-row replace_in_table tier.matrix 'xl = {' 'xxl = {'
 rejects_reader tier-table-without-matrix replace_once $'\n[tier.matrix]\n' $'\n[tier.grid]\n'
+rejects_reader session-defaults-unknown-key replace_in_table session_defaults 'status_board_style           = "combined"' $'status_board_style           = "combined"\nsurprise = true'
+rejects_reader session-defaults-retired-end-condition replace_in_table session_defaults 'status_board_style           = "combined"' $'status_board_style           = "combined"\nend_condition = "slate-done"'
+rejects_reader session-defaults-retired-merge-ready-count replace_in_table session_defaults 'status_board_style           = "combined"' $'status_board_style           = "combined"\nend_merge_ready_count = 2'
+rejects_reader session-defaults-retired-wall-clock replace_in_table session_defaults 'status_board_style           = "combined"' $'status_board_style           = "combined"\nend_wall_clock_minutes = 60'
+rejects_reader session-defaults-cadence-zero replace_in_table session_defaults 'status_board_cadence_minutes = 30' 'status_board_cadence_minutes = 0'
+rejects_reader session-defaults-cadence-too-large replace_in_table session_defaults 'status_board_cadence_minutes = 30' 'status_board_cadence_minutes = 1441'
+rejects_reader session-defaults-cadence-fractional replace_in_table session_defaults 'status_board_cadence_minutes = 30' 'status_board_cadence_minutes = 1.5'
+rejects_reader session-defaults-always-ask-drops-mandatory replace_in_table session_defaults 'always_ask                   = ["scope-changes", "cap-overrides"]   # (all-of)' 'always_ask                   = ["scope-changes"]'
+rejects_reader session-defaults-teardown-branches-without-worktrees replace_in_table session_defaults 'teardown_after_merge         = { branches = true, worktrees = true, tabs = true }' 'teardown_after_merge         = { branches = true, worktrees = false, tabs = true }'
+rejects_reader session-defaults-teardown-default-branches-without-worktrees replace_in_table session_defaults 'teardown_after_merge         = { branches = true, worktrees = true, tabs = true }' 'teardown_after_merge         = { worktrees = false }'
+
+# [session_defaults] is optional: deleting the table resolves cleanly to the
+# documented defaults.
+reset_policy
+delete_table session_defaults
+resolve_reader
 
 # The matrix is optional: a policy without it is valid, and only an issue
 # that carries a classification finds its derived-Tier rung indeterminate

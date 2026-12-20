@@ -330,6 +330,68 @@ configured pool must be capable of supplying the requested number of distinct
 families. The policy reader validates strategy shape and its compatibility
 with the resolved breadth envelope.
 
+## Session defaults
+
+The optional `[session_defaults]` table records repository-level defaults for
+the start-of-session `/orchestrate` intake answers. Every key is optional; a
+policy file that omits the table or omits individual keys — as well as the
+absent-policy fallback and historical merge-base decode — resolves to the
+documented defaults below.
+
+**Reader support ahead of intake consumers.** `devflow-policy.mjs` (from
+`harmon-devkit` `v0.83.1` onward) resolves and validates `[session_defaults]`,
+while the start-of-session intake (`evanharmon1/harmon-devkit#2514`) and status
+board renderer (`evanharmon1/harmon-devkit#2515`) are its planned consumers.
+Until those consumers read the table, setting any key in `[session_defaults]`
+changes no orchestrator behavior, including post-merge teardown.
+
+**Per-slate override contract.** When those consumers read `[session_defaults]`,
+the resolved values supply the recommended intake defaults, and an operator's
+per-slate answer overrides the policy default (recorded in the slate plan and
+disclosed as an off-default resolution in the pull request body). The session
+end condition is a per-slate answer with slate done as the default.
+
+| Key | Allowed values / bounds | Default |
+| --- | --- | --- |
+| `dispatch_order` | `orchestrator-choice`, `highest-impact`, `largest`, `smallest`, `priority-labels`, `as-listed` | `orchestrator-choice` |
+| `refill_freed_slot` | boolean | `true` |
+| `mid_session_additions` | `none`, `same-milestone`, `any-ready`, `ask` | `same-milestone` |
+| `on_usage_limit` | `pause-until-reset`, `switch-family`, `wrap-up` | `pause-until-reset` |
+| `follow_up_filing` | `required-only`, `anything-useful`, `ask-each-time` (discretionary follow-up filings only; no value suppresses a policy-required filing such as a flake's second sighting or a deferred finding settled by filing) | `required-only` |
+| `always_ask` | array of unique strings from `scope-changes`, `cap-overrides`, `fence-expansions`, `family-fallback`, `follow-up-issues`, `off-default-rigor`; must include `scope-changes` and `cap-overrides` | `["scope-changes", "cap-overrides"]` |
+| `lane_permission_prompts` | `single-approval-only`, `ask-operator` | `single-approval-only` |
+| `escalation_channel` | `chat-only`, `push-notification` | `push-notification` |
+| `teardown_after_merge` | table of optional booleans `branches`, `worktrees`, `tabs`; `branches = true` requires `worktrees = true` (after defaults apply) | `{ branches = true, worktrees = true, tabs = true }` |
+| `run_retro` | boolean | `true` |
+| `status_board_cadence_minutes` | integer in `1..1440`; status board posting cadence only (distinct from `lane-watch.sh --heartbeat-minutes`, and changes nothing about the watcher) | `30` |
+| `status_board_style` | `combined`, `table-only`, `cards-only` | `combined` |
+
+For `status_board_cadence_minutes`, the TOML parser reads an integral float
+(such as `1.0`) as its integer value and refuses fractional numbers (such as
+`1.5`).
+
+**Cross-field rule.** In `teardown_after_merge`, setting `worktrees = false`
+while `branches` is `true` (explicitly or by default) is refused because a
+branch checked out in a retained worktree cannot be deleted.
+
+**Session behavior only, never gates.** No key or value in `[session_defaults]`
+can disable a deterministic gate, a handoff-check condition, a policy-required
+follow-up filing, or a mandatory human approval. The reader refuses unknown
+keys, wrong types, out-of-range values, duplicate `always_ask` entries, and
+gate- or approval-weakening values (such as removing `scope-changes` or
+`cap-overrides` from `always_ask`, widening `lane_permission_prompts`, or
+silencing `escalation_channel`).
+
+**Merge-base rule and compatibility.** `.devflow.schema.json` is closed, and
+older `harmon-devkit` readers predating `v0.83.1` either do not validate
+`[session_defaults]` or refuse unknown keys; repositories rendering the table
+require a `harmon-devkit` skills pin of `v0.83.1` or later. Under the
+merge-base rule, a branch editing `[session_defaults]` is governed by the
+merge-base copy once a table-aware reader is the merge-base reader.
+
+The reader exposes the resolved table under `session_defaults` in JSON and on
+its `session_defaults:` text line.
+
 ## Result contracts
 
 Agent results are wrapped in `ai/schemas/result.envelope.schema.json` and use
