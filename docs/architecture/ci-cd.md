@@ -745,6 +745,20 @@ organization-wide walk mints an App installation token in its own job and
 pins its script's source by a `ref:` that Renovate does not bump.
 Third-party actions are pinned by commit SHA and bumped by Renovate.
 
+## Bootstrap Ubuntu digest updates
+
+Renovate normally waits three days before proposing an update. For Ubuntu
+digest updates in the root `.github/workflows/remote-bootstrap.yml` only,
+`timestamp-optional` keeps that wait when a timestamp is available. A missing
+timestamp can otherwise leave the age check pending indefinitely
+([Renovate #45236](https://github.com/renovatebot/renovate/issues/45236)).
+
+Without a timestamp Renovate can propose a fresh digest immediately. Before
+merging, match the proposed digest to the Ubuntu 24.04 tag on Docker Hub and
+confirm it was published at least three days ago. If the age cannot be
+verified, hold the PR. Remove the exception once Renovate reliably reports
+the digest timestamp. Generated projects do not inherit this exception.
+
 ## Releases
 
 release-please opens a rolling release PR from conventional commits; merging it
