@@ -357,7 +357,8 @@ export async function loadReader(root, candidates = READER_CANDIDATES) {
  */
 export function derivationFrom(bundle, policyText) {
   if (bundle.underivable) return { derive: null, underivable: bundle.underivable, bottomTier: null }
-  if (policyText === null) return { derive: null, underivable: 'no .devflow.toml', bottomTier: null }
+  if (policyText === null)
+    return { derive: null, underivable: 'no .devflow.toml', bottomTier: null }
   try {
     const resolved = bundle.reader.resolvePolicy(bundle.parseToml(policyText))
     const declared = Array.isArray(resolved?.tier_order) ? resolved.tier_order[0] : null
