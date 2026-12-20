@@ -635,7 +635,7 @@ switch (mutation) {
     break
   // ── model tier defaults (#635) ─────────────────────────────────────────
   case 'tier-rung-no-default':
-    delete modelOf('qwen', 'coder-plus').default
+    delete modelOf('qwen', 'plus').default
     break
   case 'tier-rung-multi-default':
     modelOf('qwen', 'coder-next').default = true
@@ -779,6 +779,18 @@ switch (mutation) {
     registry.effort_ladder = registry.effort_ladder.filter((effort) => effort !== 'minimal')
     for (const entry of registry.harnesses) {
       entry.efforts = entry.efforts.filter((effort) => effort !== 'minimal')
+    }
+    for (const family of registry.families) {
+      for (const model of family.models) {
+        for (const version of model.versions) {
+          if (version.efforts) {
+            version.efforts = version.efforts.filter((effort) => effort !== 'minimal')
+          }
+          if (version.default_effort === 'minimal') {
+            delete version.default_effort
+          }
+        }
+      }
     }
     break
   default:
