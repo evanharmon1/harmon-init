@@ -432,7 +432,7 @@
             {
               "slug": "5.3",
               "display_name": "5.3",
-              "status": "current",
+              "status": "superseded",
               "efforts": ["low", "high", "max"],
               "default_effort": "max"
             },
@@ -532,7 +532,7 @@
             {
               "slug": "3",
               "display_name": "M3",
-              "status": "current"
+              "status": "superseded"
             }
           ]
         },
@@ -591,7 +591,7 @@
               "display_name": "4 Neon",
               "status": "current",
               "efforts": ["low", "medium", "high", "xhigh"],
-              "default_effort": "high"
+              "default_effort": "medium"
             }
           ]
         },
@@ -655,7 +655,7 @@
               "display_name": "4 Hydrogen",
               "status": "current",
               "efforts": ["low", "medium", "high", "xhigh"],
-              "default_effort": "high"
+              "default_effort": "medium"
             }
           ]
         },

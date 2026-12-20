@@ -375,14 +375,29 @@ for (const [status, retired, reason] of [
     line.versions.push({ slug: '0', display_name: 'Older', status, retired })
   }, reason)
 }
-for (const fields of [{ efforts: ['minimal'] }, { default_effort: 'minimal' }]) {
+for (const [fields, detail] of [
+  [{ efforts: ['minimal'] }, 'declares effort(s) minimal that are not on effort_ladder'],
+  [{ default_effort: 'minimal' }, 'default_effort is not on effort_ladder']
+]) {
   check((registry, line, version) => {
     registry.effort_ladder = registry.effort_ladder.filter((e) => e !== 'minimal')
     for (const harness of registry.harnesses) {
       harness.efforts = harness.efforts.filter((e) => e !== 'minimal')
     }
+    for (const family of registry.families) {
+      for (const model of family.models) {
+        for (const release of model.versions) {
+          if (release.efforts) {
+            release.efforts = release.efforts.filter((e) => e !== 'minimal')
+          }
+          if (release.default_effort === 'minimal') {
+            delete release.default_effort
+          }
+        }
+      }
+    }
     Object.assign(version, fields)
-  }, 'not on effort_ladder')
+  }, `family gpt model line ${base.families.find((f) => f.slug === 'gpt').models[0].slug} version 1 ${detail}`)
 }
 // A slug may be current on one line and historical on another. Reversing
 // those lines must preserve one neutral label and both statuses in the docs.
