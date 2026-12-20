@@ -93,7 +93,7 @@ jobs:
           echo "::notice::CI_APP_CLIENT_ID is not set — floors were computed but no PR is opened." \
             "Set CI_APP_CLIENT_ID and CI_APP_PRIVATE_KEY (repo or org variables) to enable" \
             "the remediation PR. See docs/CHECKLIST.md."
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.fix.outputs.patch == 'true'
         with:
           name: security-audit-fix
@@ -110,7 +110,7 @@ jobs:
       # CI GitHub App token, not GITHUB_TOKEN: a PR opened by GITHUB_TOKEN
       # never triggers CI, and branch protection requires those checks before
       # the remediation PR can merge.
-      - uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app-token
         with:
           client-id: ${{ vars.CI_APP_CLIENT_ID }}
@@ -123,7 +123,7 @@ jobs:
           # The helper authenticates each origin operation with a one-shot
           # credential helper; nothing is persisted into .git/config.
           persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: security-audit-fix
           path: ${{ runner.temp }}/security-audit-fix

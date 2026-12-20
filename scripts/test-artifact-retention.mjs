@@ -70,7 +70,7 @@ function webContract(workflow, astro) {
     const action = job.steps.find(lighthouse)
     // This immutable action runs assertions and sets failure annotations. Keep
     // that contract instead of replacing audits with a non-gating collect step.
-    assert.equal(action.uses, 'treosh/lighthouse-ci-action@3e7e23fb74242897f95c0ba9cabad3d0227b9b18')
+    assert.equal(action.uses, 'treosh/lighthouse-ci-action@f7e634c1119b73c70851271c2182a2be93d762a1')
     assert.equal(action.id, 'lighthouse')
     assert.equal(action.with.configPath, './lighthouserc.json')
     assert.equal(action.with.temporaryPublicStorage, true)
