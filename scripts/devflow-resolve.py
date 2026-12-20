@@ -211,6 +211,10 @@ import sys
 import tomllib
 from pathlib import Path
 
+# Schema-version-1 vocabulary, deliberately unchanged: this resolver reads only
+# v1 policies, whose ladder and `endpoint = "local"` binding are spelled
+# `local`. The v2 rename of the bottom rung to `micro` (ADR 2026-12-20) lives in
+# scripts/devflow-policy.mjs and scripts/lib/tier-ladder.mjs.
 LADDER = ("local", "economy", "standard", "frontier", "apex")
 LADDER_RANK = {tier: i for i, tier in enumerate(LADDER)}
 SUPPORTED_SCHEMA_VERSION = 1

@@ -93,14 +93,16 @@ Issues become cheap to classify and route, for humans and agents alike:
 - [ ] `area:*` family — harmon-init values (template, devcontainer, ci, tasks, skills, foreman,
       codex, worktree, release, security, pm, docs); generic template starter (ci, docs, deps,
       build). Rule: area = solution space, domain = problem space, layer = stack slice. (#854)
-- [ ] `tier:*` ladder `local → economy → standard → frontier → apex` (`adaptive`, once a
-      sixth value, is retired — ADR 2026-09-30 D8; see the fallback item below); `apex` =
+- [ ] `tier:*` ladder `micro → economy → standard → frontier → apex` (the bottom rung was
+      `local` until ADR 2026-12-20 renamed it: each rung is a capability, independent of
+      where the model runs, and `local` is a deprecated alias for `micro` until #2299;
+      `adaptive`, once a sixth value, is retired — ADR 2026-09-30 D8; see the fallback item below); `apex` =
       mythos-class (fable, sol), `frontier` = opus-class. `.devflow.toml` carries
       `tier_order` and `[tier.matrix]` (Risk × Complexity → Tier, ADR 2026-09-30 D4); model
       mapping is `agent-registry.json`'s (each model carries its `tier`), and escalation is
       one rung up `tier_order` (#1047, schema v2 — the v1 `[tier.<value>]` tables,
       `escalate_to` chains, and `endpoint = "local"` are gone).
-      `tier:local` escalates to economy; privacy-pinning is a future separate concern label,
+      `tier:micro` escalates to economy; privacy-pinning is a future separate concern label,
       not a tier semantic. (#855; re-scoped #1047 — there is no `default_tier`: each
       `[rigor.*]` level names `orchestrator_tier`/`implementer_tier`/`reviewer_tier`
       directly, and those three values are the default for every role absent an override.
@@ -117,9 +119,9 @@ Issues become cheap to classify and route, for humans and agents alike:
       select only among vendors/harnesses the operator has already configured and
       authenticated — the shipped defaults therefore create no account, trial, or paid-SaaS
       dependency (Hard Rule preserved), and escalation can never switch a repo to a vendor it
-      does not already use. The `local` tier's machinery binding is explicit: its entries
-      resolve to the registry's `-local` endpoint-variant harnesses (ADR 2026-08-07 D9), and
-      validation fails a local entry whose family has no registered `-local` harness.
+      does not already use. The v1 `local` tier's machinery binding was explicit: its entries
+      resolved to the registry's `-local` endpoint-variant harnesses (ADR 2026-08-07 D9), and
+      validation failed a local entry whose family had no registered `-local` harness.
       `escalate_to` chains validate as referential, acyclic, and monotonic toward `apex`;
       *when* escalation fires (failure, refusal, operator policy — never cost alone) is
       defined in ADR 2026-08-16. Candidate selection is deterministic, also in ADR 2026-08-16: the
