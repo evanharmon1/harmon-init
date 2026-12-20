@@ -470,7 +470,9 @@ if [ "$report_unregistered" = 1 ] || [ "$prune" = 1 ]; then
         # each retired spelling has exactly one destination, its micro twin.
         tier:local) printf '%s' 'tier:micro' ;;
         tier:orchestrator:local | tier:implementer:local | tier:challenger:local | tier:reviewer:local | tier:integrator:local)
-            suffix="${source#tier:}"
+            # Not ${source#tier:}: a live label can be mixed case, and prefix
+            # removal is case-sensitive even under nocasematch.
+            suffix="${source#*:}"
             printf 'tier:%s:micro' "${suffix%%:*}"
             ;;
         claim:codex:*)

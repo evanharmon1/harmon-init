@@ -1037,7 +1037,7 @@ api)
                 map(map(. + {color:"abcdef",description:"fixture",node_id:(.name + "-id")})) |
                 (if $scenario == "comma-name" then .[0] += [{name:"legacy,comma",color:"abcdef",description:"fixture",node_id:"legacy,comma-id"}] else . end) |
                 (if $scenario == "fixed-source" then .[1] += [{name:"agent:codex",color:"abcdef",description:"fixture",node_id:"agent:codex-id"},{name:"claim:codex",color:"abcdef",description:"fixture",node_id:"claim:codex-id"},{name:"Claim:Codex:Sol",color:"abcdef",description:"fixture",node_id:"Claim:Codex:Sol-id"}] else . end) |
-                (if ($scenario == "fixed-source" or $scenario == "tier-rename") then .[1] += [{name:"tier:local",color:"abcdef",description:"fixture",node_id:"tier:local-id"},{name:"tier:micro",color:"abcdef",description:"fixture",node_id:"tier:micro-id"},{name:"tier:orchestrator:local",color:"abcdef",description:"fixture",node_id:"tier:orchestrator:local-id"},{name:"tier:implementer:local",color:"abcdef",description:"fixture",node_id:"tier:implementer:local-id"},{name:"tier:challenger:local",color:"abcdef",description:"fixture",node_id:"tier:challenger:local-id"},{name:"tier:reviewer:local",color:"abcdef",description:"fixture",node_id:"tier:reviewer:local-id"},{name:"tier:integrator:local",color:"abcdef",description:"fixture",node_id:"tier:integrator:local-id"},{name:"tier:orchestrator:micro",color:"abcdef",description:"fixture",node_id:"tier:orchestrator:micro-id"},{name:"tier:implementer:micro",color:"abcdef",description:"fixture",node_id:"tier:implementer:micro-id"},{name:"tier:challenger:micro",color:"abcdef",description:"fixture",node_id:"tier:challenger:micro-id"},{name:"tier:reviewer:micro",color:"abcdef",description:"fixture",node_id:"tier:reviewer:micro-id"},{name:"tier:integrator:micro",color:"abcdef",description:"fixture",node_id:"tier:integrator:micro-id"}] else . end) |
+                (if ($scenario == "fixed-source" or $scenario == "tier-rename") then .[1] += [{name:"tier:local",color:"abcdef",description:"fixture",node_id:"tier:local-id"},{name:"tier:micro",color:"abcdef",description:"fixture",node_id:"tier:micro-id"},{name:"tier:orchestrator:local",color:"abcdef",description:"fixture",node_id:"tier:orchestrator:local-id"},{name:"tier:implementer:local",color:"abcdef",description:"fixture",node_id:"tier:implementer:local-id"},{name:"tier:challenger:local",color:"abcdef",description:"fixture",node_id:"tier:challenger:local-id"},{name:"Tier:Reviewer:Local",color:"abcdef",description:"fixture",node_id:"tier:reviewer:local-id"},{name:"tier:integrator:local",color:"abcdef",description:"fixture",node_id:"tier:integrator:local-id"},{name:"tier:orchestrator:micro",color:"abcdef",description:"fixture",node_id:"tier:orchestrator:micro-id"},{name:"tier:implementer:micro",color:"abcdef",description:"fixture",node_id:"tier:implementer:micro-id"},{name:"tier:challenger:micro",color:"abcdef",description:"fixture",node_id:"tier:challenger:micro-id"},{name:"tier:reviewer:micro",color:"abcdef",description:"fixture",node_id:"tier:reviewer:micro-id"},{name:"tier:integrator:micro",color:"abcdef",description:"fixture",node_id:"tier:integrator:micro-id"}] else . end) |
                 (if ($scenario == "completed-migration" or $scenario == "completed-migration-missing-destination") then map(map(select(.name != "enhancement"))) else . end) |
                 (if $scenario == "completed-migration-missing-destination" then map(map(select(.name != "feature"))) else . end) |
                 if $created == "" then . else .[1] += [{name:$created,color:"abcdef",description:"fixture",node_id:($created + "-id")}] end'
@@ -1049,7 +1049,7 @@ api)
                 map(map(. + {color:"abcdef",description:"fixture",node_id:(.name + "-id")})) |
                 (if $scenario == "comma-name" then .[0] += [{name:"legacy,comma",color:"abcdef",description:"fixture",node_id:"legacy,comma-id"}] else . end) |
                 (if $scenario == "fixed-source" then .[1] += [{name:"agent:codex",color:"abcdef",description:"fixture",node_id:"agent:codex-id"},{name:"claim:codex",color:"abcdef",description:"fixture",node_id:"claim:codex-id"},{name:"Claim:Codex:Sol",color:"abcdef",description:"fixture",node_id:"Claim:Codex:Sol-id"}] else . end) |
-                (if ($scenario == "fixed-source" or $scenario == "tier-rename") then .[1] += [{name:"tier:local",color:"abcdef",description:"fixture",node_id:"tier:local-id"},{name:"tier:micro",color:"abcdef",description:"fixture",node_id:"tier:micro-id"},{name:"tier:orchestrator:local",color:"abcdef",description:"fixture",node_id:"tier:orchestrator:local-id"},{name:"tier:implementer:local",color:"abcdef",description:"fixture",node_id:"tier:implementer:local-id"},{name:"tier:challenger:local",color:"abcdef",description:"fixture",node_id:"tier:challenger:local-id"},{name:"tier:reviewer:local",color:"abcdef",description:"fixture",node_id:"tier:reviewer:local-id"},{name:"tier:integrator:local",color:"abcdef",description:"fixture",node_id:"tier:integrator:local-id"},{name:"tier:orchestrator:micro",color:"abcdef",description:"fixture",node_id:"tier:orchestrator:micro-id"},{name:"tier:implementer:micro",color:"abcdef",description:"fixture",node_id:"tier:implementer:micro-id"},{name:"tier:challenger:micro",color:"abcdef",description:"fixture",node_id:"tier:challenger:micro-id"},{name:"tier:reviewer:micro",color:"abcdef",description:"fixture",node_id:"tier:reviewer:micro-id"},{name:"tier:integrator:micro",color:"abcdef",description:"fixture",node_id:"tier:integrator:micro-id"}] else . end) |
+                (if ($scenario == "fixed-source" or $scenario == "tier-rename") then .[1] += [{name:"tier:local",color:"abcdef",description:"fixture",node_id:"tier:local-id"},{name:"tier:micro",color:"abcdef",description:"fixture",node_id:"tier:micro-id"},{name:"tier:orchestrator:local",color:"abcdef",description:"fixture",node_id:"tier:orchestrator:local-id"},{name:"tier:implementer:local",color:"abcdef",description:"fixture",node_id:"tier:implementer:local-id"},{name:"tier:challenger:local",color:"abcdef",description:"fixture",node_id:"tier:challenger:local-id"},{name:"Tier:Reviewer:Local",color:"abcdef",description:"fixture",node_id:"tier:reviewer:local-id"},{name:"tier:integrator:local",color:"abcdef",description:"fixture",node_id:"tier:integrator:local-id"},{name:"tier:orchestrator:micro",color:"abcdef",description:"fixture",node_id:"tier:orchestrator:micro-id"},{name:"tier:implementer:micro",color:"abcdef",description:"fixture",node_id:"tier:implementer:micro-id"},{name:"tier:challenger:micro",color:"abcdef",description:"fixture",node_id:"tier:challenger:micro-id"},{name:"tier:reviewer:micro",color:"abcdef",description:"fixture",node_id:"tier:reviewer:micro-id"},{name:"tier:integrator:micro",color:"abcdef",description:"fixture",node_id:"tier:integrator:micro-id"}] else . end) |
                 (if ($scenario == "completed-migration" or $scenario == "completed-migration-missing-destination") then map(map(select(.name != "enhancement"))) else . end) |
                 (if $scenario == "completed-migration-missing-destination" then map(map(select(.name != "feature"))) else . end) |
                 if $created == "" then . else .[1] += [{name:$created,color:"abcdef",description:"fixture",node_id:($created + "-id")}] end'
@@ -1312,6 +1312,9 @@ STUB
             fail "retired migration destination $retired_destination reached a write path"
     done
 
+    # The live reviewer label is mixed case in the fixture: the destination
+    # must still be its micro twin, never a tier:Tier:micro built from a
+    # case-sensitive prefix strip.
     for fixed_case in \
         'agent:codex=claim:claude|claim:gpt' \
         'claim:codex=claim:claude|claim:gpt' \
@@ -1321,7 +1324,7 @@ STUB
         'tier:orchestrator:local=tier:orchestrator:economy|tier:orchestrator:micro' \
         'tier:implementer:local=tier:micro|tier:implementer:micro' \
         'tier:challenger:local=tier:reviewer:micro|tier:challenger:micro' \
-        'tier:reviewer:local=tier:reviewer:apex|tier:reviewer:micro' \
+        'Tier:Reviewer:Local=tier:reviewer:apex|tier:Reviewer:micro' \
         'tier:integrator:local=tier:integrator:standard|tier:integrator:micro'; do
         fixed_spec="${fixed_case%%|*}"
         fixed_destination="${fixed_case#*|}"
@@ -1354,7 +1357,9 @@ STUB
         fail "the six local-to-micro tier migrations were refused: $tier_rename_out"
     fi
     for tier_rename_old in tier:local tier:orchestrator:local tier:implementer:local tier:challenger:local tier:reviewer:local tier:integrator:local; do
-        grep -Fqx "delete $tier_rename_old" "$maintenance_log" ||
+        # -i: the fixture's live reviewer label is mixed case, and the prune
+        # deletes a label under its live name.
+        grep -Fqxi "delete $tier_rename_old" "$maintenance_log" ||
             fail "the retired $tier_rename_old was not pruned after its migration to ${tier_rename_old%:local}:micro"
         ! grep -Fqx "delete ${tier_rename_old%:local}:micro" "$maintenance_log" ||
             fail "the provisioned ${tier_rename_old%:local}:micro was pruned"
