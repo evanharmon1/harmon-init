@@ -466,6 +466,13 @@ if [ "$report_unregistered" = 1 ] || [ "$prune" = 1 ]; then
         agent:kimi-k2) printf '%s' 'claim:kimi' ;;
         agent:qwen-code) printf '%s' 'claim:qwen' ;;
         claim:codex) printf '%s' 'claim:gpt' ;;
+        # The bottom Tier rung was renamed from local to micro (ADR 2026-12-20):
+        # each retired spelling has exactly one destination, its micro twin.
+        tier:local) printf '%s' 'tier:micro' ;;
+        tier:orchestrator:local | tier:implementer:local | tier:challenger:local | tier:reviewer:local | tier:integrator:local)
+            suffix="${source#tier:}"
+            printf 'tier:%s:micro' "${suffix%%:*}"
+            ;;
         claim:codex:*)
             suffix="${source#*:}"
             printf 'claim:gpt:%s' "${suffix#*:}"
