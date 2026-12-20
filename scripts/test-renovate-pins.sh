@@ -529,6 +529,27 @@ except json.JSONDecodeError as exc:
 # Bare version inputs must exclude YAML syntax from the version while keeping
 # annotation metadata. Run the shipped patterns, selected by their file scope.
 preset_cfg = json.loads(pathlib.Path("renovate/default.json").read_text(encoding="utf-8"))
+
+# Only the root bootstrap image may proceed without a release timestamp.
+bootstrap_exception = {
+    "matchDatasources": ["docker"],
+    "matchUpdateTypes": ["digest"],
+    "matchPackageNames": ["ubuntu"],
+    "matchFileNames": [".github/workflows/remote-bootstrap.yml"],
+    "minimumReleaseAgeBehaviour": "timestamp-optional",
+}
+for label, cfg in (("root", root_cfg), ("preset", preset_cfg), ("template", tmpl_on),
+                   ("template-off", tmpl_off), ("template-no-python", tmpl_python_off)):
+    if cfg is None:
+        continue
+    exceptions = [
+        {key: value for key, value in rule.items() if key != "description"}
+        for rule in [cfg, *cfg.get("packageRules", [])]
+        if rule.get("minimumReleaseAgeBehaviour") == "timestamp-optional"
+    ]
+    if exceptions != ([bootstrap_exception] if label == "root" else []):
+        errors.append(f"{label}: timestamp-optional must be confined to root bootstrap Ubuntu digests")
+
 bare_patterns = set()
 for label, cfg in (("root", root_cfg), ("preset", preset_cfg), ("template", tmpl_on)):
     if cfg is None:
@@ -673,7 +694,7 @@ def check_lockfile_policy(label, cfg):
             # name as its depName, as Renovate does for these managers.
             if "matchDepNames" in rule and package not in rule["matchDepNames"]:
                 continue
-            result.update({k: rule[k] for k in ("groupName", "enabled", "allowedVersions", "dependencyDashboardApproval") if k in rule})
+            result.update({k: rule[k] for k in ("groupName", "enabled", "allowedVersions", "dependencyDashboardApproval", "minimumReleaseAge", "minimumReleaseAgeBehaviour") if k in rule})
             result["prBodyNotes"].extend(rule.get("prBodyNotes", []))
         return result
     cases = [("npm", "prettier", "package.json", "devDependencies", "npm", "npm dependencies"),
@@ -731,6 +752,9 @@ def check_lockfile_policy(label, cfg):
         # on renovate/major-docker-images, with nothing filtered.
         for package, update in DOCKER_GROUP_CASES:
             got = resolve("github-actions", update, package, ".github/workflows/remote-bootstrap.yml", "container", "docker")
+            optional = got.get("minimumReleaseAgeBehaviour") == "timestamp-optional"
+            if got.get("minimumReleaseAge") != "3 days" or optional != (package == "ubuntu" and update == "digest"):
+                errors.append(f"{label}: incorrect release age policy for bootstrap {package} {update}")
             if got["groupName"] != "Docker images":
                 errors.append(f"{label}: Docker image {package} {update} in .github/workflows/remote-bootstrap.yml resolves to {got['groupName']!r}, expected 'Docker images'")
             if got["enabled"] is not True:

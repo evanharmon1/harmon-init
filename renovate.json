@@ -129,6 +129,14 @@
       "groupName": "Docker images"
     },
     {
+      "description": "Allow missing digest timestamps only for the bootstrap Ubuntu image (renovatebot/renovate#45236)",
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["digest"],
+      "matchPackageNames": ["ubuntu"],
+      "matchFileNames": [".github/workflows/remote-bootstrap.yml"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
       "description": "Keep Ubuntu pinned to 24.04 LTS for remote-bootstrap environment parity; digest updates only",
       "matchPackageNames": ["ubuntu"],
       "matchUpdateTypes": ["major"],
