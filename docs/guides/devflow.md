@@ -381,10 +381,11 @@ silencing `escalation_channel`).
 
 **Merge-base rule and compatibility.** `.devflow.schema.json` is closed, and
 older `harmon-devkit` readers predating `v0.83.1` either do not validate
-`[session_defaults]` or refuse unknown keys; repositories rendering the table
-require a `harmon-devkit` skills pin of `v0.83.1` or later. Under the
-merge-base rule, a branch editing `[session_defaults]` is governed by the
-merge-base copy once a table-aware reader is the merge-base reader.
+`[session_defaults]` or refuse unknown keys; repositories that vendor
+`harmon-devkit` skills and render the table require a `harmon-devkit` skills
+pin of `v0.83.1` or later. Under the merge-base rule, a branch editing
+`[session_defaults]` is governed by the merge-base copy once a table-aware
+reader is the merge-base reader.
 
 The reader exposes the resolved table under `session_defaults` in JSON and on
 its `session_defaults:` text line.

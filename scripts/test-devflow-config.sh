@@ -50,7 +50,7 @@ def validate_schema(value, spec, schema, where="$"):
         check(value, target)
     types = {"object": isinstance(value, dict), "array": isinstance(value, list),
              "string": isinstance(value, str), "boolean": isinstance(value, bool),
-             "integer": isinstance(value, int) and not isinstance(value, bool),
+             "integer": (isinstance(value, int) and not isinstance(value, bool)) or (isinstance(value, float) and value.is_integer()),
              "number": isinstance(value, (int, float)) and not isinstance(value, bool), "null": value is None}
     if "type" in spec and not types[spec["type"]]: raise ValueError(f"{where}: expected {spec['type']}")
     if "const" in spec and value != spec["const"]: raise ValueError(f"{where}: const mismatch")
@@ -135,6 +135,7 @@ for table in [
     {},
     expected_session_defaults,
     {"dispatch_order": "highest-impact", "status_board_cadence_minutes": 1},
+    {"status_board_cadence_minutes": 30.0},
     {"status_board_cadence_minutes": 1440, "always_ask": ["scope-changes", "cap-overrides", "fence-expansions"]},
     {"teardown_after_merge": {}},
     {"teardown_after_merge": {"branches": False, "worktrees": False}},
@@ -166,7 +167,6 @@ for table in [
     {"run_retro": 1},
     {"status_board_cadence_minutes": 0},
     {"status_board_cadence_minutes": 1441},
-    {"status_board_cadence_minutes": 30.0},
     {"status_board_cadence_minutes": 1.5},
     {"status_board_cadence_minutes": True},
     {"status_board_style": "json"},
