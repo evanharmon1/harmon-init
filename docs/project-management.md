@@ -1312,9 +1312,10 @@ unverified for the models their wrappers resolve:
   reasoning to this model; [LM Studio's Messages documentation](https://lmstudio.ai/docs/developer/anthropic-compat)
   establishes no effort levels for it. Keep `[]` for this configuration.
 - **`antigravity`**: the Antigravity CLI (`agy`) exposes `low`, `medium`,
-  `high`, and `xhigh` (`max` is not offered). Only `hydrogen` accepts `xhigh`,
-  and the registry's flat harness list cannot express per-model exclusions, so
-  the harness declares all four and `agy` rejects `xhigh` for other models.
+  `high`, and `xhigh` (`max` is not offered). Only `neon`, `helium`, and
+  `hydrogen` accept `xhigh`, and the registry's flat harness list cannot
+  express per-model exclusions, so the harness declares all four and `agy`
+  rejects `xhigh` for other models.
 - **`copilot-cli`**: GitHub's [CLI command reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)
   documents `--effort` / `--reasoning-effort`: `low`, `medium`, `high`,
   `xhigh`, `max`, subject to the selected model.
@@ -1427,16 +1428,17 @@ provisions the vocabulary.
 
 | Family | Name | Model lines and version status |
 | --- | --- | --- |
-| `claude` | Claude | `fable` 5.2 (current), 5.1 (retired) · `opus` 5.5 (current) · `sonnet` 5.5 (current) · `haiku` 5.5 (current) |
-| `gpt` | GPT | `astra` 6.3 (current), 6.2 (current), 6 (retired) · `sol` 6.2 (current), 6.1 (retired), 5.6 (retired) · `terra` 6.1 (current), 5.6 (retired) · `luna` 6 (current) |
+| `claude` | Claude | `fable` 5.2 (current), 5.1 (superseded) · `opus` 5.5 (current) · `sonnet` 5.5 (current) · `haiku` 5.5 (current) |
+| `gpt` | GPT | `astra` 6.3 (current), 6.2 (superseded), 6 (superseded) · `sol` 6.2 (current), 6.1 (superseded), 5.6 (retired) · `terra` 6.1 (current), 5.6 (retired) · `luna` 6 (current) |
 | `mai` | MAI | `code` 2 (current) · `thinking` 1 (current) · `code-flash` 2 (current), 1.1 (retired) |
-| `qwen` | Qwen | `max` 4 (current), 3.8 (retired) · `coder-plus` 3 (current) · `coder` 3 (current) · `flash` 3.8 (current) · `coder-next` 3 (current) · `coder-30b` 3 (current) |
+| `qwen` | Qwen | `max` 4 (current), 3.8 (superseded) · `plus` 3.7 (current) · `coder-plus` 3 (current) · `coder` 3 (current) · `flash` 3.8 (current) · `coder-next` 3 (current) · `coder-30b` 3 (current) |
 | `deepseek` | DeepSeek | `flash` 4.1 (current), 4 (retired) · `pro` 4 (current) |
-| `glm` | GLM | `glm` 5.3 (current), 5.2 (retired) · `flash` 5.3 (current), 4.7 (retired) |
+| `glm` | GLM | `glm` 5.4 (current), 5.3 (superseded), 5.2 (superseded) · `flash` 5.3 (current), 4.7 (retired) |
 | `kimi` | Kimi | `k-pro` 3.1 (current) · `k` 3 (current) |
-| `minimax` | MiniMax | `m` 3 (current) · `flash` 3.1 (current) |
-| `gemini` | Gemini | `carbon` 4 (current) · `neon` 4 (current) · `argon` 4 (current) · `pro` 3.1 (current) · `hydrogen` 4 (current) · `flash` 3.8 (current), 3.7 (retired), 3.6 (retired) · `flash-lite` 3.5 (current) |
-| `mistral` | Mistral | `large` 4 (current) · `medium` 3.5 (current) · `small` 4 (current) · `devstral-small` 2 (current) |
+| `minimax` | MiniMax | `m` 4 (current), 3 (superseded) · `flash` 3.1 (current) |
+| `gemini` | Gemini | `carbon` 4 (current) · `neon` 4 (current) · `argon` 4 (current) · `pro` 3.1 (current) · `helium` 1 (current) · `hydrogen` 4 (current) · `flash` 3.8 (current), 3.7 (retired), 3.6 (retired) · `flash-lite` 3.5 (current) |
+| `mistral` | Mistral | `large` 4 (current) · `medium` 3.5 (current) · `small` 4 (current) · `flash` 5 (current) · `nano` 5 (current) · `devstral-small` 2 (current) |
+| `meta` | Meta | `muse-wonder` 1.0 (current) · `muse-spark` 1.3 (current) · `muse-ember` 1.1 (current) · `muse-glimmer` 1.5 (current) |
 
 `Model selected by` values:
 
