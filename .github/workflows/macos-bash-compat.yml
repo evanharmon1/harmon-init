@@ -83,7 +83,7 @@ jobs:
           actionlint_version="$(read_pin ACTIONLINT_VERSION)"
           yamllint_version="$(read_pin YAMLLINT_VERSION)"
           # renovate: datasource=github-releases depName=mikefarah/yq extractVersion=^v?(?<version>.+)$
-          YQ_VERSION=4.54.3 # pin-pair: yq
+          YQ_VERSION=4.55.1 # pin-pair: yq
           [ "$SHFMT_VERSION" = "$(read_pin SHFMT_VERSION)" ] || {
             echo "::error::SHFMT_VERSION in macos-bash-compat.yml drifted from .github/actions/setup/action.yml" >&2
             exit 1
@@ -102,8 +102,8 @@ jobs:
               shfmt_sha256=443074cbeda9421d3733e33f2600f918f92a0e3386dfd012379a7c933f06e89d # pin-pair: shfmt
               actionlint_arch=amd64
               yq_arch=amd64
-              # renovate: datasource=github-release-attachments depName=mikefarah/yq digestVersion=v4.54.3
-              yq_sha256=96d5105ffd693d6845c54fbd825b2d1bbdb8619e0a2ce6af95e5654e841e0984 # pin-pair: yq
+              # renovate: datasource=github-release-attachments depName=mikefarah/yq digestVersion=v4.55.1
+              yq_sha256=112156510d0b78a31ed1a6dc7277bf6c7e7b8914a5792e6df3864614e2947a4d # pin-pair: yq
               ;;
             ARM64|arm64|aarch64)
               shellcheck_arch=aarch64
@@ -112,8 +112,8 @@ jobs:
               shfmt_sha256=f47c095e05b61181986ae2043ff5025b6b7232ac194a75f519ab3f8e364653a9 # pin-pair: shfmt
               actionlint_arch=arm64
               yq_arch=arm64
-              # renovate: datasource=github-release-attachments depName=mikefarah/yq digestVersion=v4.54.3
-              yq_sha256=a2aebb93b5bdcb61bb76f630e42a0ef6a3ee10842a6516cd7b9e4080786ec593 # pin-pair: yq
+              # renovate: datasource=github-release-attachments depName=mikefarah/yq digestVersion=v4.55.1
+              yq_sha256=62907c8dd0e5b1679716271c7f9b1e21f09678f0a2d3b02cbad27d86b3189c13 # pin-pair: yq
               ;;
             *)
               echo "::error::Unsupported runner architecture for Darwin lint tools: ${runner_arch}" >&2
