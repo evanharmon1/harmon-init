@@ -338,18 +338,19 @@ policy file that omits the table or omits individual keys — as well as the
 absent-policy fallback and historical merge-base decode — resolves to the
 documented defaults below.
 
-**Reader support ahead of intake consumers.** `devflow-policy.mjs` (from
-`harmon-devkit` `v0.83.1` onward) resolves and validates `[session_defaults]`,
-while the start-of-session intake (`evanharmon1/harmon-devkit#2514`) and status
-board renderer (`evanharmon1/harmon-devkit#2515`) are its planned consumers.
-Until those consumers read the table, setting any key in `[session_defaults]`
-changes no orchestrator behavior, including post-merge teardown.
+**Consumer status.** `devflow-policy.mjs` (from `harmon-devkit` `v0.83.1`
+onward) resolves and validates `[session_defaults]`, and the vendored
+`/orchestrate` skill reads `status_board_cadence_minutes` for its status board
+cadence now. The remaining keys are resolved and validated by the reader and
+wait for the start-of-session intake (`evanharmon1/harmon-devkit#2514`); until
+intake reads them, setting those keys changes no orchestrator behavior,
+including post-merge teardown.
 
-**Per-slate override contract.** When those consumers read `[session_defaults]`,
-the resolved values supply the recommended intake defaults, and an operator's
-per-slate answer overrides the policy default (recorded in the slate plan and
-disclosed as an off-default resolution in the pull request body). The session
-end condition is a per-slate answer with slate done as the default.
+**Per-slate override contract.** Resolved `[session_defaults]` values supply
+the recommended intake defaults, and an operator's per-slate answer overrides
+the policy default (recorded in the slate plan and disclosed as an off-default
+resolution in the pull request body). The session end condition is a per-slate
+answer with slate done as the default.
 
 | Key | Allowed values / bounds | Default |
 | --- | --- | --- |
@@ -365,10 +366,6 @@ end condition is a per-slate answer with slate done as the default.
 | `run_retro` | boolean | `true` |
 | `status_board_cadence_minutes` | integer in `1..1440`; status board posting cadence only (distinct from `lane-watch.sh --heartbeat-minutes`, and changes nothing about the watcher) | `30` |
 | `status_board_style` | `combined`, `table-only`, `cards-only` | `combined` |
-
-For `status_board_cadence_minutes`, the TOML parser reads an integral float
-(such as `1.0`) as its integer value and refuses fractional numbers (such as
-`1.5`).
 
 **Cross-field rule.** In `teardown_after_merge`, setting `worktrees = false`
 while `branches` is `true` (explicitly or by default) is refused because a

@@ -166,6 +166,7 @@ for table in [
     {"run_retro": 1},
     {"status_board_cadence_minutes": 0},
     {"status_board_cadence_minutes": 1441},
+    {"status_board_cadence_minutes": 30.0},
     {"status_board_cadence_minutes": 1.5},
     {"status_board_cadence_minutes": True},
     {"status_board_style": "json"},
