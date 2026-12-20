@@ -1437,12 +1437,9 @@ esac
 echo "PASS: rejects boolean items schemas"
 
 # ── Astra 6.3 is a recordable implementer version (#2222) ────────────────────
-# A consumer records the model that implemented a change with the implement
-# skill's record-implementer.sh, which refuses any version this registry does
-# not list. Run the script's own validation against this checkout's registry so
-# a registry that drops the version fails here, not at a pull request's
-# promotion. Skips where the skill is not vendored or the registry has no
-# gpt/astra line.
+# Check membership directly. Newer skills can record unlisted versions and
+# older skills lack --require-registered. Keep the runtime smoke test below
+# for consumers that vendor the skill.
 record_implementer=""
 for candidate in .agents/skills/implement/assets/record-implementer.sh \
     .claude/skills/implement/assets/record-implementer.sh \
@@ -1457,6 +1454,10 @@ const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
 const gpt = (r.families || []).find((f) => f.slug === "gpt")
 const astra = gpt && (gpt.models || []).find((m) => m.slug === "astra")
 const codex = (r.harnesses || []).find((h) => h.slug === "codex-cli")
+if (astra && codex && !astra.versions.some((version) => version.slug === "6.3")) {
+  console.error("TEST FAIL: gpt/astra 6.3 must be registered in " + process.argv[1])
+  process.exit(1)
+}
 process.stdout.write(astra && codex ? "yes" : "no")
 ' "$registry")"
 if [ -n "$record_implementer" ] && [ "$has_astra" = "yes" ]; then
