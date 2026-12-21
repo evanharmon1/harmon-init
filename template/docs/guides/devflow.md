@@ -19,7 +19,10 @@ at an interpretation. The frozen `.devflow-conformance-v1.json` remains a v1
 compatibility artifact. `.devflow-conformance-v2.json` is the corpus for v2
 readers.
 
-The reference reader is `scripts/devflow-policy.mjs`. It parses TOML, accepts
+The reference reader is `scripts/devflow-policy.mjs` (where a repository carries
+one; it reads schema v2 only). Generated repositories receive the policy reader
+through the vendored skills at
+`.claude/skills/dev-flow-support/assets/devflow-policy.mjs`. It parses TOML, accepts
 an already-authorized rigor/strategy request, resolves the selected profile,
 and cross-validates registry and Taskfile references. It deliberately does not
 authenticate GitHub actors, read labels, reconcile label conflicts, or arm a
@@ -38,7 +41,11 @@ reader is distributed separately at a pinned harmon-devkit release.
 
 ## Schema v3 (in progress)
 
-At harmon-devkit `v0.84.0`, the vendored reader and harmon-devkit's own
+This section describes the vendored `dev-flow-support` reader
+(`.claude/skills/dev-flow-support/assets/devflow-policy.mjs`) at harmon-devkit
+`v0.84.0` — a repository's own reference reader `scripts/devflow-policy.mjs`,
+where one exists, reads v2 only. At `v0.84.0`, that vendored reader and
+harmon-devkit's own
 [`.devflow.schema.json`](https://github.com/evanharmon1/harmon-devkit/blob/v0.84.0/.devflow.schema.json)
 also accept `schema_version = 3`, the shape in
 [`specs/dev-flow-v3.md`](https://github.com/evanharmon1/harmon-devkit/blob/v0.84.0/specs/dev-flow-v3.md)
@@ -48,14 +55,16 @@ remains `schema_version = 2` only until the template migrates to v3.
 The stage skills accept a v3 policy but do not operate under it yet
 ([evanharmon1/harmon-devkit#2268](https://github.com/evanharmon1/harmon-devkit/issues/2268)).
 `detect` reports a v3 file as shape `v3` and exits 0, or as `mixed` (exit 1)
-when it also carries an older-shape key, and every vendored skill that ships a
-`policy-contract.json` (`integrate`, `orchestrate`, and `review`) lists
-versions 2 and 3. A stage that resolves the policy (the exit engine,
-`record-pass.sh`, `dispatch-preflight.mjs`, and `drive-handoff.mjs`) stops on a
-v3 resolution as **indeterminate** (the exit engine returns `policy-v3-indeterminate`;
-`drive-handoff.mjs` stops blocked with that message), naming the semantics that
-are not resolved yet (full registry cross-validation, tier offsets, and gate
-semantics:
+when it also carries legacy or v1 markers (a v3 file carrying `[run.*]` tables
+still reports `v3`, exit 0, and is caught only by `resolve`), and every
+vendored skill that ships a `policy-contract.json` (`integrate`, `orchestrate`,
+and `review`) lists versions 2 and 3. A stage that resolves the policy (the exit
+engine, `record-pass.sh`, `dispatch-preflight.mjs`, and `drive-handoff.mjs`)
+stops on a v3 resolution as **indeterminate** (the exit engine returns code
+`policy-v3-indeterminate`; when promoting, `drive-handoff.mjs` stops blocked
+with `policy.json: schema v3 policy accepted, but the stage cannot operate
+under it yet — …`), naming the semantics that are not resolved yet (full
+registry cross-validation, tier offsets, and gate semantics:
 [evanharmon1/harmon-devkit#2263](https://github.com/evanharmon1/harmon-devkit/issues/2263)
 and
 [evanharmon1/harmon-devkit#2265](https://github.com/evanharmon1/harmon-devkit/issues/2265)).
@@ -66,19 +75,20 @@ that names its stray keys.
 ([evanharmon1/harmon-devkit#2261](https://github.com/evanharmon1/harmon-devkit/issues/2261))
 into the spec's two scopes for one orchestration and one lane:
 
-- **`orchestration`**: `[orchestration]` (`tier`, `lanes`, `max_lanes`,
-  `max_in_flight`, `max_filling_batches`, defaulting to `1` when omitted),
-  overridden by the selected `[profile.<name>]`, plus `profile` and
-  `max_concurrent_full_gates` (`null` when unset). `--profile <name>` selects
-  it. `[profile.*]` replaces v2's `[run.*]`: a v3 file containing `[run.*]`,
-  or `--run` against a v3 file, is refused with a message naming `[profile.*]`.
+- **`orchestration`**: `[orchestration]` (required: `tier`, `lanes`,
+  `max_lanes`, `max_in_flight`; optional: `max_filling_batches`, defaulting to
+  `1` when omitted), overridden by the selected `[profile.<name>]`, plus
+  `profile` and `max_concurrent_full_gates` (`null` when unset). `--profile
+  <name>` selects it. `[profile.*]` replaces v2's `[run.*]`: a v3 file
+  containing `[run.*]`, or `--run` against a v3 file, is refused with a message
+  naming `[profile.*]`.
 - **`run`**: the rigor level and strategy, and the `[rounds.*]`, `[breadth.*]`
   and `[gates.<name>]` tables the level selects, plus its checker keys under
   `run.roles` (`challenger_tier`, `reviewer_tier`, `integrator_tier`, `effort`,
   `implementer_tier_bump`). The fix-push cap is read from `[rounds.*].fix_pushes`
   and reported under that name only (alongside `full_gate_runs`, `null` when
-  unset). A v3 `remediation` key under `[rounds.*]` is refused, naming
-  `fix_pushes`.
+  unset). A v3 `remediation` key in the `[rounds.*]` table selected by the
+  resolved rigor is refused, naming `fix_pushes`.
 
 Every value is reported as `{ "value": …, "source": … }`. The source is one of:
 
@@ -89,10 +99,12 @@ Every value is reported as `{ "value": …, "source": … }`. The source is one 
   `[rigor.by_risk]` of the effective Risk;
 - `default`: the repository's own `[orchestration]` or `default_*` value.
 
-When a value differs from what it replaced, it records the replaced
-`{ "value": …, "source": … }` under `overrides`. That covers `--lanes <auto|n>`,
-`--max-in-flight <n>`, `--orchestration-rigor`, `--rigor`, `--strategy`,
-`--breadth`, `--full-gate-runs`, and `--max-concurrent-full-gates`. An operator
+Operator selections (and a profile's `rigor`) record the replaced
+`{ "value": …, "source": … }` under `overrides` when the value differs:
+`--lanes <auto|n>`, `--max-in-flight <n>`, `--orchestration-rigor`, `--rigor`,
+`--strategy`, `--breadth`, `--full-gate-runs`, and
+`--max-concurrent-full-gates`. A profile replacing an orchestration value, or
+a label `strategy` or `breadth`, records no `overrides` entry. An operator
 lane count above `max_lanes` raises `max_lanes` with it, so eight lanes under
 `max_lanes = 5` means eight. An operator value wins over the profile. A profile
 replaces a different label value with a `profile-override` warning.
@@ -159,9 +171,12 @@ the same shape is validated under those selections; one of the other shape is
 validated with none of them, because they name the governing document's tables.
 A branch that moves the policy to v3 therefore resolves the merge base's v2
 values, and `--run` or `--breadth` reaches that v2 base. A v3 candidate's
-`finder-list-short` warnings and finder validation errors appear under
-`branch_cross_validation`. They are advisory. Only the governing registry
-can constrain the run's selection or supply its prompt paths.
+`finder-list-short` warnings and registry finder validation errors appear under
+`branch_cross_validation` and are advisory. Candidate availability failures
+(such as an empty finder list for an enabled stage, or a configured shortfall
+under `on_shortfall = "refuse"`) still refuse with exit 1 and emit no
+`branch_cross_validation`. Only the governing registry can constrain the run's
+selection or supply its prompt paths.
 
 That holds only when the merge base already contains this reader. A v3
 migration branch whose merge base predates it is governed by an older reader,
@@ -182,10 +197,10 @@ marker, and `--finder-evidence` only when it carries
 drop them.
 
 The `orchestration`/`run` output comes only from the command line. A library
-caller of `resolvePolicy` receives it only with `acceptSchemaV3: true`. Every
-other caller, including the stage entry points that import the reader, goes
-through `resolveStagePolicy`: they accept a v3 file and stop on its resolution
-as indeterminate (see above).
+caller of `resolvePolicy` receives it only with `acceptSchemaV3: true`;
+without that option, `resolvePolicy` refuses a v3 file as a non-v2 shape
+(`PolicyError`). Stage entry points go through `resolveStagePolicy`, which
+accepts a v3 file and stops on its resolution as indeterminate (see above).
 
 ### Rigor from Risk (v3)
 
@@ -220,9 +235,9 @@ start Risk and the accepted Risk is a decrease. It is ignored until
 `--risk-decrease-confirmed <risk|none>` names the current value. An issue with
 no Risk at the start ran at `default_rigor`. A first Risk that derives a lower
 level therefore holds the rigor at `default_rigor` until the maintainer
-confirms that Risk (when Risk or default selects the rigor; an operator,
-profile, or label level overrides the hold), while the effective Risk itself
-still rises.
+confirms that Risk with `--risk-decrease-confirmed` naming that Risk (when Risk
+or default selects the rigor; an operator, profile, or label level overrides
+the hold), while the effective Risk itself still rises.
 
 The output carries `run.risk`: `current`, `start`, `accepted`,
 `effective { value, source }`, `ignored_decrease`, `confirmed_decrease`,
@@ -470,9 +485,11 @@ proposer and add one run only for synthesis. V2 also checks council's
 distinct-family requirement against the configured implementation pool, the
 implementer role's eligible families and tier, and the registry. V3 does not
 yet check that requirement. Confidence passes spend the rounds envelope rather
-than decrementing implementation breadth, but fail-closed validation still
-requires the numeric allowance to cover each configured primary finder's one
-retry so no shipped rigor begins with an impossible finder contract.
+than decrementing implementation breadth. The repository's own reference
+reader (`scripts/devflow-policy.mjs`, not shipped to generated repositories)
+still enforces a numeric retry allowance covering each configured primary
+finder's one retry for v2; the vendored `dev-flow-support` reader excludes
+confidence passes from that check for both v2 and v3.
 
 Optional `[spend.*]` tables are declarative ceilings, selected by an optional
 `spend` pointer on each `[rigor.*]` profile. A missing pointer or measurement
