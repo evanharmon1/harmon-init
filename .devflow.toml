@@ -33,6 +33,11 @@ rigor_order = ["cursory", "light", "standard", "thorough", "deep", "forensic"]
 # capability). An unqualified tier:<value> label is not a role override: it is
 # the issue's stored Tier — a cache of the derived Tier, or the pinned Tier when
 # tier:pinned is also present.
+# The bottom rung is `micro`: the smallest qualified model, hosted or
+# self-hosted — a capability, not where the model runs (that is the registry's
+# `-local` harness variants). `local` is its deprecated alias (ADR 2026-12-20):
+# a policy may still declare it in place of `micro`, and the other spelling,
+# wherever it appears, resolves as the declared rung with a warning.
 # `adaptive` is retired (ADR 2026-09-30 D8): it is not a rung, a leftover
 # tier:adaptive label resolves as if absent with a warning, and `adaptive` as
 # a configured or operator tier is rejected. Escalation climbs one rung at a time in
@@ -40,7 +45,7 @@ rigor_order = ["cursory", "light", "standard", "thorough", "deep", "forensic"]
 # only where the resolved rigor's tier_escalation allows it, and never
 # switches family or vendor (family fallback is [role.*].families' separate,
 # horizontal axis). An exhausted ladder stops with a report.
-tier_order = ["local", "economy", "standard", "frontier", "apex"]
+tier_order = ["micro", "economy", "standard", "frontier", "apex"]
 
 # ── Resolution ──────────────────────────────────────────────────────────────
 #   explicit operator instruction (attributable channel; never issue/PR text)
@@ -580,8 +585,8 @@ description = "Strategy: human owns central decisions; AI does bounded pieces"
 # implementer tier only; the other roles keep the resolved profile's tiers.
 # Absent matrix + a classified issue = indeterminate, never a guess.
 [tier.matrix]
-xs = { trivial = "local",    low = "local",    medium = "economy",  high = "standard", critical = "frontier" }
-s  = { trivial = "local",    low = "economy",  medium = "standard", high = "standard", critical = "frontier" }
+xs = { trivial = "micro",    low = "micro",    medium = "economy",  high = "standard", critical = "frontier" }
+s  = { trivial = "micro",    low = "economy",  medium = "standard", high = "standard", critical = "frontier" }
 m  = { trivial = "economy",  low = "standard", medium = "standard", high = "frontier", critical = "apex" }
 l  = { trivial = "standard", low = "standard", medium = "frontier", high = "frontier", critical = "apex" }
 xl = { trivial = "frontier", low = "frontier", medium = "frontier", high = "apex",     critical = "apex" }
@@ -599,8 +604,8 @@ xl = { trivial = "frontier", low = "frontier", medium = "frontier", high = "apex
 #       { "slug": "haiku",  "display_name": "Haiku",  "tier": "economy"  }
 #   - escalation chains → derived: one rung up tier_order (see top of file)
 #   - local endpoint binding → the registry's `-local` harness variants
-#     (ADR 2026-08-07) already carry it; `local`-tier models are those served by a
-#     registered local harness
+#     (ADR 2026-08-07) already carry it; where a model runs is a harness fact,
+#     independent of its rung (a `micro` model may be hosted or self-hosted)
 # Adding a model is now ONE edit in ONE file (the registry); this file never
 # names a concrete model. Both files resolve under the merge-base rule when
 # edited by the change under review.

@@ -274,10 +274,83 @@ const BUILTIN_ABSENT_BREADTH = Object.freeze({
   max_parallel_agents: 3
 })
 // tier_order is a spec-pinned constant (specs/dev-flow-v2.md § Configuration:
-// "tier_order is local → economy → standard → frontier → apex and is the
+// "tier_order is micro → economy → standard → frontier → apex and is the
 // only definition of one-rung escalation"), not a per-repo choice — using it
 // here is citing the spec, not inventing a default.
-const BUILTIN_TIER_ORDER = Object.freeze(['local', 'economy', 'standard', 'frontier', 'apex'])
+//
+// The bottom rung was renamed from `local` to `micro` (ADR 2026-12-20): it
+// names a capability, the smallest qualified model, hosted or self-hosted;
+// where a model runs is a harness fact. `local` is a deprecated ALIAS for a
+// transition window, and the rule is: a policy's declared tier_order names
+// the bottom rung, and the other spelling, wherever it appears, is an alias
+// for that rung. A policy still declaring the previous ladder therefore
+// resolves exactly as it always did. Removing the alias is tracked by
+// evanharmon1/harmon-init#2299. scripts/lib/tier-ladder.mjs states the same
+// ladder for the scripts that ship without this reader, and
+// test-devflow-config.sh fails when the two disagree.
+const BOTTOM_TIER = 'micro'
+const BOTTOM_TIER_ALIAS = 'local' // deprecated alias; removal: #2299
+export const BUILTIN_TIER_ORDER = Object.freeze([BOTTOM_TIER, 'economy', 'standard', 'frontier', 'apex'])
+export const LEGACY_TIER_ORDER = Object.freeze([BOTTOM_TIER_ALIAS, ...BUILTIN_TIER_ORDER.slice(1)])
+export const BOTTOM_TIER_SPELLINGS = Object.freeze([BOTTOM_TIER, BOTTOM_TIER_ALIAS])
+
+function sameLadder(a, b) {
+  return Array.isArray(a) && a.length === b.length && a.every((v, i) => v === b[i])
+}
+
+// True for exactly the two accepted ladders: the canonical one and the
+// previous one with `local` at the bottom.
+export function isAcceptedTierOrder(order) {
+  return sameLadder(order, BUILTIN_TIER_ORDER) || sameLadder(order, LEGACY_TIER_ORDER)
+}
+
+// The bottom-rung spelling a ladder does NOT declare, or null for a ladder
+// whose bottom rung is neither spelling.
+export function tierAliasOf(ladder) {
+  const bottom = Array.isArray(ladder) ? ladder[0] : undefined
+  if (bottom === BOTTOM_TIER) return BOTTOM_TIER_ALIAS
+  if (bottom === BOTTOM_TIER_ALIAS) return BOTTOM_TIER
+  return null
+}
+
+// A tier value in the spelling `ladder` declares: the other bottom-rung
+// spelling becomes the ladder's bottom rung, and every other value is
+// returned unchanged.
+export function canonicalTier(value, ladder) {
+  const alias = tierAliasOf(ladder)
+  return alias !== null && value === alias ? ladder[0] : value
+}
+
+// Two tier values name the same rung: equal, or the two bottom spellings.
+function sameTier(a, b) {
+  return a === b || (BOTTOM_TIER_SPELLINGS.includes(a) && BOTTOM_TIER_SPELLINGS.includes(b))
+}
+
+// A rung's position on the canonical ladder, either bottom spelling counting
+// as the bottom rung; -1 for a value on no ladder.
+function tierRank(value) {
+  return BUILTIN_TIER_ORDER.indexOf(canonicalTier(value, BUILTIN_TIER_ORDER))
+}
+
+function tierAliasMessage(value, ladder, where) {
+  return `${where} names "${value}", which this policy's tier_order spells "${ladder[0]}"; it resolves as "${ladder[0]}" (the bottom rung was renamed from "${BOTTOM_TIER_ALIAS}" to "${BOTTOM_TIER}", and "${BOTTOM_TIER_ALIAS}" is a deprecated alias)`
+}
+
+// Refuse a tier_order that is not one of the two accepted ladders, always
+// naming the canonical one.
+function requireAcceptedTierOrder(tierOrder) {
+  if (isAcceptedTierOrder(tierOrder)) return
+  const canonical = `[${BUILTIN_TIER_ORDER.join(', ')}]`
+  const got = Array.isArray(tierOrder) ? `, got [${tierOrder.join(', ')}]` : ''
+  if (Array.isArray(tierOrder) && BOTTOM_TIER_SPELLINGS.every((s) => tierOrder.includes(s))) {
+    throw new PolicyError(
+      `policy's tier_order names both "${BOTTOM_TIER}" and "${BOTTOM_TIER_ALIAS}", which are one rung ("${BOTTOM_TIER_ALIAS}" is the deprecated alias of "${BOTTOM_TIER}"); it must be exactly ${canonical} (weakest to strongest)${got}`
+    )
+  }
+  throw new PolicyError(
+    `policy's tier_order must be exactly ${canonical} (weakest to strongest; "${BOTTOM_TIER_ALIAS}" in place of "${BOTTOM_TIER}" is accepted as a deprecated alias)${got}`
+  )
+}
 // The issue-classification scales the [tier.matrix] is keyed by
 // (ADR 2026-09-30 D2): rows are Complexity, columns Risk. Like tier_order they
 // are vocabulary, not a per-repo choice; only the cells are retunable.
@@ -1257,7 +1330,7 @@ function resolveConvergence(doc, levelName) {
   return { converged: overConverged, diverging: overDiverging, overridden: true }
 }
 
-function resolveRoles(doc, profile, levelName, tierOrder) {
+function resolveRoles(doc, profile, levelName, tierOrder, warnings = []) {
   if (!doc.role || typeof doc.role !== 'object' || Array.isArray(doc.role)) {
     throw new PolicyError('policy has no [role.*] tables')
   }
@@ -1277,7 +1350,9 @@ function resolveRoles(doc, profile, levelName, tierOrder) {
     const roleTable = doc.role[role]
     const errorPath = `[role.${role}]`
     requireClosedTable(roleTable, ['tier', 'families'], ['harnesses'], errorPath)
-    if (!tierOrder.includes(roleTable.tier)) {
+    // The other bottom-rung spelling is the declared rung (BUILTIN_TIER_ORDER).
+    const baselineTier = canonicalTier(roleTable.tier, tierOrder)
+    if (!tierOrder.includes(baselineTier)) {
       throw new PolicyError(
         `${errorPath}.tier must be a concrete tier in [${tierOrder.join(', ')}], got ${JSON.stringify(roleTable.tier)}`
       )
@@ -1297,7 +1372,12 @@ function resolveRoles(doc, profile, levelName, tierOrder) {
       }
     }
     const fromProfile = profile[profileKey]
-    const tier = fromProfile !== undefined ? fromProfile : roleTable.tier
+    let tier = fromProfile !== undefined ? fromProfile : roleTable.tier
+    if (canonicalTier(tier, tierOrder) !== tier) {
+      const where = fromProfile !== undefined ? `[rigor.${levelName}].${profileKey}` : `[role.${role}].tier`
+      warnings.push(tierWarning('tier-alias', `role.${role}`, tierAliasMessage(tier, tierOrder, where)))
+      tier = canonicalTier(tier, tierOrder)
+    }
     if (typeof tier !== 'string') {
       throw new PolicyError(
         `role "${role}" has no resolvable tier: [rigor.${levelName}].${profileKey} and [role.${role}].tier are both absent`
@@ -1776,7 +1856,7 @@ function hasExecutableTuple({
     const family = familyBySlug.get(familySlug)
     if (!family) return false
     if (Array.isArray(family.models)) {
-      if (!family.models.some((model) => model.tier === tier)) return false
+      if (!family.models.some((model) => sameTier(model.tier, tier))) return false
     } else if (requireModel) {
       return false
     }
@@ -2017,7 +2097,7 @@ export function crossValidate(
       const tierEligibleFamilies = knownFamilies.filter(({ family }) => {
         if (!tierAware) return true
         return (
-          Array.isArray(family.models) && family.models.some((model) => model.tier === authoredTier)
+          Array.isArray(family.models) && family.models.some((model) => sameTier(model.tier, authoredTier))
         )
       })
       if (knownFamilies.length > 0 && tierEligibleFamilies.length === 0) {
@@ -2166,7 +2246,7 @@ export function crossValidate(
         const familySlug = harness.family_constraint.family
         if (!resolved.roles.implementer.families.includes(familySlug)) continue
         const family = familyBySlug.get(familySlug)
-        if (!family?.models?.some((model) => model.tier === authoredTierOf(resolved.roles.implementer))) {
+        if (!family?.models?.some((model) => sameTier(model.tier, authoredTierOf(resolved.roles.implementer)))) {
           continue
         }
         eligibleFamilies.add(familySlug)
@@ -2294,17 +2374,19 @@ export function resolveV2(doc, opts = {}) {
       'reviewer_tier',
       'integrator_tier'
     ]
+    // Either bottom-rung spelling is a rung here; resolveRoles maps the
+    // selected profile's values onto the declared ladder, with a warning.
     for (const key of profileTierKeys) {
-      if (!BUILTIN_TIER_ORDER.includes(candidate[key])) {
+      if (tierRank(candidate[key]) === -1) {
         throw new PolicyError(
           `${errorPath}.${key} must be a concrete tier in [${BUILTIN_TIER_ORDER.join(', ')}], got ${JSON.stringify(candidate[key])}`
         )
       }
     }
-    const implementerIndex = BUILTIN_TIER_ORDER.indexOf(candidate.implementer_tier)
+    const implementerIndex = tierRank(candidate.implementer_tier)
     for (const role of ['orchestrator', 'challenger', 'reviewer']) {
       const roleTier = candidate[`${role}_tier`]
-      if (BUILTIN_TIER_ORDER.indexOf(roleTier) < implementerIndex) {
+      if (tierRank(roleTier) < implementerIndex) {
         throw new PolicyError(
           `${errorPath} violates the role-tier floor: ${role}_tier (${roleTier}) must be >= implementer_tier (${candidate.implementer_tier}) in tier_order`
         )
@@ -2333,19 +2415,14 @@ export function resolveV2(doc, opts = {}) {
   // not merely be nonempty. Shepherd-stage cloud finding, confirmed: a
   // reversed list, or one containing only `local`, resolved with no
   // cross-validation error, letting strongest-wins conflicts and one-rung
-  // escalation silently select weaker tiers or lose required rungs.
-  if (
-    tierOrder.length !== BUILTIN_TIER_ORDER.length ||
-    tierOrder.some((v, i) => v !== BUILTIN_TIER_ORDER[i])
-  ) {
-    throw new PolicyError(
-      `policy's tier_order must be exactly [${BUILTIN_TIER_ORDER.join(', ')}] (weakest to strongest), got [${tierOrder.join(', ')}]`
-    )
-  }
-  const roles = resolveRoles(doc, profile, level, tierOrder)
+  // escalation silently select weaker tiers or lose required rungs. The one
+  // permitted variation is the bottom rung's spelling (BUILTIN_TIER_ORDER's
+  // comment): the previous ladder, `local` at the bottom, is still accepted.
+  requireAcceptedTierOrder(tierOrder)
+  const roles = resolveRoles(doc, profile, level, tierOrder, runWarnings)
   const stages = resolveStages(doc)
   const strategy = resolveStrategy(doc, requestedStrategy)
-  const tierMatrix = resolveTierMatrix(doc, tierOrder)
+  const tierMatrix = resolveTierMatrix(doc, tierOrder, runWarnings)
   const reviewGuidelines = resolveReviewGuidelines(doc)
   const sessionDefaults = resolveSessionDefaults(doc)
 
@@ -2431,7 +2508,7 @@ function resolveReviewGuidelines(doc) {
 // tier_order rung — whether or not this invocation classifies an issue, so a
 // malformed matrix fails at authoring time, not on the first issue that hits
 // the bad cell.
-function resolveTierMatrix(doc, tierOrder) {
+function resolveTierMatrix(doc, tierOrder, warnings = []) {
   if (!Object.hasOwn(doc, 'tier')) return null
   requireClosedTable(doc.tier, ['matrix'], [], '[tier]')
   const matrix = doc.tier.matrix
@@ -2442,7 +2519,17 @@ function resolveTierMatrix(doc, tierOrder) {
     requireClosedTable(matrix[complexity], RISK_SCALE, [], errorPath)
     result[complexity] = {}
     for (const risk of RISK_SCALE) {
-      const cell = matrix[complexity][risk]
+      let cell = matrix[complexity][risk]
+      if (canonicalTier(cell, tierOrder) !== cell) {
+        warnings.push(
+          tierWarning(
+            'tier-alias',
+            `tier.matrix.${complexity}.${risk}`,
+            tierAliasMessage(cell, tierOrder, `${errorPath}.${risk}`)
+          )
+        )
+        cell = canonicalTier(cell, tierOrder)
+      }
       if (cell === RETIRED_TIER) {
         throw new PolicyError(
           `${errorPath}.${risk} is "${RETIRED_TIER}", which is retired (ADR 2026-09-30 D8); every cell must be one of [${tierOrder.join(', ')}]`
@@ -2627,13 +2714,13 @@ function decodeHistoricalBudget(doc, levelName, { required = false } = {}) {
 
 function decodeHistoricalTierOrder(doc) {
   const order = doc.tier && typeof doc.tier === 'object' ? Object.keys(doc.tier) : []
-  if (order.length === 0) return [...BUILTIN_TIER_ORDER]
-  if (
-    order.length !== BUILTIN_TIER_ORDER.length ||
-    order.some((value, index) => value !== BUILTIN_TIER_ORDER[index])
-  ) {
+  // A v1 or legacy document predates the rename (ADR 2026-12-20): one without
+  // [tier.*] tables spells its ladder the way it was written, `local` at the
+  // bottom, and one with them decodes as written under either accepted ladder.
+  if (order.length === 0) return [...LEGACY_TIER_ORDER]
+  if (!isAcceptedTierOrder(order)) {
     throw new PolicyError(
-      `merge-base v1 [tier.*] tables must preserve [${BUILTIN_TIER_ORDER.join(', ')}], got [${order.join(', ')}]`
+      `merge-base v1 [tier.*] tables must preserve [${BUILTIN_TIER_ORDER.join(', ')}] ("${BOTTOM_TIER_ALIAS}" in place of "${BOTTOM_TIER}" is accepted), got [${order.join(', ')}]`
     )
   }
   return order
@@ -2654,17 +2741,19 @@ function decodeHistoricalRoles(doc, levelName, tierOrder, { required = false } =
       }
       continue
     }
-    if (!tierOrder.includes(profile[key])) {
+    // Either bottom-rung spelling decodes as the ladder's own (ADR 2026-12-20).
+    const tier = canonicalTier(profile[key], tierOrder)
+    if (!tierOrder.includes(tier)) {
       throw new PolicyError(
         `merge-base v1 [rigor.${levelName}].${key} must be in [${tierOrder.join(', ')}], got ${JSON.stringify(profile[key])}`
       )
     }
-    result[role] = { ...result[role], tier: profile[key], source: `merge-base-v1:${key}` }
+    result[role] = { ...result[role], tier, source: `merge-base-v1:${key}` }
   }
   if (profile.reviewer_tier !== undefined) {
     result.challenger = {
       ...result.challenger,
-      tier: profile.reviewer_tier,
+      tier: canonicalTier(profile.reviewer_tier, tierOrder),
       source: 'merge-base-v1:reviewer_tier'
     }
   }
@@ -2793,6 +2882,13 @@ function normalizeTierMap(input, source, ladder, warnings) {
         `${source} tier input names unknown role ${JSON.stringify(role)}; roles are ${ROLES.join(', ')}`
       )
     }
+    if (canonicalTier(tier, ladder) !== tier) {
+      const where =
+        source === 'operator' ? `the operator tier instruction for ${role}` : `a tier:${role}:${tier} label`
+      warnings.push(tierWarning('tier-alias', `tier:${role}`, tierAliasMessage(tier, ladder, where)))
+      result[role] = canonicalTier(tier, ladder)
+      continue
+    }
     if (tier === RETIRED_TIER) {
       if (source === 'operator') {
         throw new PolicyError(
@@ -2838,7 +2934,11 @@ function resolvePinInput(input, ladder, warnings) {
       throw new PolicyError(`pinnedTier.${key} must be a boolean`)
     }
   }
-  const { tier } = input
+  let { tier } = input
+  if (canonicalTier(tier, ladder) !== tier) {
+    warnings.push(tierWarning('tier-alias', 'pin', tierAliasMessage(tier, ladder, 'the pinned Tier')))
+    tier = canonicalTier(tier, ladder)
+  }
   if (tier === RETIRED_TIER) {
     warnings.push(
       tierWarning(
@@ -2882,7 +2982,7 @@ function resolvePinInput(input, ladder, warnings) {
 // Complexity every time, so a partial write that updated an input but not
 // the stored Tier can never be read as current. The stored Tier is a cache
 // to compare against, never an input — not even when the inputs are absent.
-function resolveIssueTierInput(input, matrix, pin, warnings) {
+function resolveIssueTierInput(input, matrix, pin, warnings, ladder) {
   // The pin suppresses cache warnings; applyTierInputs records its cache
   // state after the classification status has been decided.
   const pinned = pin.status === 'honored'
@@ -2900,6 +3000,16 @@ function resolveIssueTierInput(input, matrix, pin, warnings) {
   const risk = input.risk ?? null
   const complexity = input.complexity ?? null
   let storedTier = input.tier ?? null
+  if (storedTier !== null && canonicalTier(storedTier, ladder) !== storedTier) {
+    warnings.push(
+      tierWarning(
+        'tier-alias',
+        'issue.tier',
+        tierAliasMessage(storedTier, ladder, `the stored Tier (a tier:${storedTier} label)`)
+      )
+    )
+    storedTier = canonicalTier(storedTier, ladder)
+  }
   // A leftover tier:adaptive label is a stored-Tier value that no longer
   // names a rung (ADR 2026-09-30 D8): it resolves as if absent.
   if (storedTier === RETIRED_TIER) {
@@ -2981,7 +3091,7 @@ function applyTierInputs(resolved, opts = {}) {
   const operator = normalizeTierMap(tierOverrides, 'operator', ladder, warnings)
   const labels = normalizeTierMap(tierLabels, 'label', ladder, warnings)
   const pin = resolvePinInput(pinnedTier, ladder, warnings)
-  let issue = resolveIssueTierInput(issueTier, matrix, pin, warnings)
+  let issue = resolveIssueTierInput(issueTier, matrix, pin, warnings, ladder)
   // No .devflow.toml at all: the built-in fallback keeps tiers inert
   // (ADR 2026-08-16 D5, specs/issue-strategy.md "Built-in fallbacks"), so a
   // classified issue is recorded, never applied — and never indeterminate,
@@ -3080,11 +3190,37 @@ function applyTierInputs(resolved, opts = {}) {
   }
 }
 
+// A registry model whose `tier` is the other bottom-rung spelling serves the
+// declared bottom rung (sameTier, in every capability check above); this
+// names each one so the rename stays visible (BUILTIN_TIER_ORDER). Only a
+// policy that DECLARES a tier_order names a spelling: the absent-policy
+// fallback and a historical decode declare none, so neither warns.
+export function registryTierAliasWarnings(resolved, registryDoc) {
+  if (!registryDoc || !Array.isArray(registryDoc.families)) return []
+  if (resolved?.decodedFrom !== undefined) return []
+  const ladder = resolved?.tier_order
+  const alias = tierAliasOf(ladder)
+  if (alias === null) return []
+  const warnings = []
+  for (const family of registryDoc.families) {
+    if (!Array.isArray(family?.models)) continue
+    for (const model of family.models) {
+      if (model?.tier !== alias) continue
+      const field = (value) => (typeof value === 'string' ? value : JSON.stringify(value))
+      const name = `${field(family.slug)}/${field(model.slug ?? model.id ?? '?')}`
+      warnings.push(
+        tierWarning('tier-alias', `registry.${name}`, tierAliasMessage(alias, ladder, `registry model ${name}`))
+      )
+    }
+  }
+  return warnings
+}
+
 /**
  * Report an input-driven role tier that none of the role's declared families
  * has a model for. Advisory, not a cross-validation error: the AUTHORED
  * profile is still validated hard by crossValidate; an issue whose derived
- * tier (say `local`) this repository cannot serve is a dispatch-time fact,
+ * tier (say `micro`) this repository cannot serve is a dispatch-time fact,
  * escalated on failure where tier_escalation allows or stopped with a report.
  */
 export function tierAchievabilityWarnings(resolved, registryDoc) {
@@ -3332,9 +3468,16 @@ function parseTierMapOption(value, option) {
     }
     result[role] = tier
   }
-  return option === 'tier-overrides'
-    ? normalizeTierMap(result, 'operator', BUILTIN_TIER_ORDER, [])
-    : result
+  // Before the governing policy is known, either bottom-rung spelling is a
+  // rung: the value is validated here but kept as given, and applyTierInputs
+  // maps it onto the governing policy's own ladder.
+  if (option === 'tier-overrides') {
+    for (const [role, tier] of Object.entries(result)) {
+      const ladder = tier === BOTTOM_TIER_ALIAS ? LEGACY_TIER_ORDER : BUILTIN_TIER_ORDER
+      normalizeTierMap({ [role]: tier }, 'operator', ladder, [])
+    }
+  }
+  return result
 }
 
 function tierInputsFromArgs(args) {
@@ -3586,7 +3729,11 @@ function cliResolve(args) {
     ...resolved.tier_indeterminate
   ]
   const hardErrors = crossErrors.filter((e) => !e.startsWith('indeterminate:'))
-  const warnings = [...resolved.warnings, ...tierAchievabilityWarnings(resolved, registryDoc)]
+  const warnings = [
+    ...resolved.warnings,
+    ...registryTierAliasWarnings(resolved, registryDoc),
+    ...tierAchievabilityWarnings(resolved, registryDoc)
+  ]
 
   // `resolved` above is always the MERGE-BASE's own resolution when one is
   // in play (resolvePolicy's own contract) — cross_validation therefore

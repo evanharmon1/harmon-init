@@ -713,6 +713,7 @@ cp "$script" "$tmp/noreg/scripts/setup-github-issue-fields.sh"
 cp "$PWD/scripts/lib/output.sh" "$tmp/noreg/scripts/lib/output.sh"
 cp "$PWD/scripts/validate-agent-registry.mjs" "$tmp/noreg/scripts/"
 cp "$PWD/scripts/lib/json-schema-subset.mjs" "$tmp/noreg/scripts/lib/"
+cp "$PWD/scripts/lib/tier-ladder.mjs" "$tmp/noreg/scripts/lib/"
 cp "$PWD/agent-registry.schema.json" "$tmp/noreg/"
 [ ! -d "$PWD/ai" ] || cp -R "$PWD/ai" "$tmp/noreg/ai"
 for reg in missing invalid empty empty-versions empty-models; do

@@ -118,6 +118,18 @@ an organization issue field), which a consumer passes as `--stored-tier` — the
 cache the derived Tier is compared against — or, beside `tier:pinned`, as the
 pinned value. Every off-profile role choice is visible in the PR body.
 
+The ladder is `micro` → `economy` → `standard` → `frontier` → `apex`. Each rung
+is a capability, independent of where the model runs: `micro` is the smallest
+qualified model, hosted or self-hosted. `local` is a deprecated alias for the
+bottom rung (ADR 2026-12-20; removal tracked by #2299). A policy's declared
+`tier_order` names the bottom rung — the canonical ladder, or the previous one
+with `local` at the bottom, which resolves exactly as before. The other
+spelling, wherever it appears (a role or profile tier, a matrix cell, a registry
+model tier, a stored `tier:local`, a `tier:<role>:local` label, a pin, or an
+operator instruction), resolves as the declared rung with a `tier-alias`
+warning, never as unknown. A `tier_order` naming both spellings, or either one
+above the bottom, is refused, naming the canonical ladder.
+
 `adaptive` is retired as a tier value (ADR 2026-09-30 D8). A leftover
 `tier:adaptive` label — a stored-Tier value that names no rung — resolves as if
 absent, with a `tier-retired` warning;

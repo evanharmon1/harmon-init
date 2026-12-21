@@ -103,3 +103,6 @@ record is still open to edits.
 - [2026-10-28-remove-process-termination-hard-rule.md](2026-10-28-remove-process-termination-hard-rule.md)
   — remove the general process-termination approval rule at the maintainer's request
   (Accepted; amends 2026-09-02).
+- [2026-12-20-rename-the-bottom-model-tier-to-micro.md](2026-12-20-rename-the-bottom-model-tier-to-micro.md)
+  — rename the bottom model tier from `local` to `micro`, keeping `local` as a deprecated
+  alias until #2299 (Accepted; amends 2026-08-16 and 2026-09-30).

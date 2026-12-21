@@ -422,7 +422,7 @@ above.
 | **Impact** | minimal, low, medium, high, massive | AI or human | yes | issue field | `impact:*` label |
 | **Risk** | trivial, low, medium, high, critical | AI or human | yes | issue field | `risk:*` label |
 | **Complexity** | xs, s, m, l, xl | AI or human | yes | issue field | `complexity:*` label |
-| **Tier** | local, economy, standard, frontier, apex | derived from Risk × Complexity; a human may pin it | no — a cache | `tier:*` label | `tier:*` label |
+| **Tier** | micro, economy, standard, frontier, apex | derived from Risk × Complexity; a human may pin it | no — a cache | `tier:*` label | `tier:*` label |
 | **Priority** | urgent, high, medium, low | human only | no, but the Agent queue requires it | issue field (GitHub's built-in) | `priority:*` label |
 | **Priority (AI)** | p0, p1, p2, p3, p4 | agent or human, as a suggestion | no | issue field | `priority-ai:*` label |
 | **Effort** | 1, 2, 3, 5, 8, 13, 20 | human only, and only on a human task | no | issue field | `effort:*` label |
@@ -496,7 +496,7 @@ a reading that is not in one of them.
 | | `m` | moderate; several components and some design choices |
 | | `l` | large; cross-cutting, with real design and wide verification |
 | | `xl` | very large or uncertain; likely to grow or need splitting |
-| **Tier** | `local` | work a small self-hosted model can do, possibly slowly |
+| **Tier** | `micro` | smallest qualified model, wherever it runs; escalation allowed |
 | | `economy` | cheapest qualified hosted model first; escalation allowed |
 | | `standard` | reliable general-purpose coding model first |
 | | `frontier` | opus-class heavyweights; no warm-up on weaker models |
@@ -627,6 +627,12 @@ says where the operator steps are.
 - **`tier:adaptive`** has no rung on the Tier scale. Remove the label from every
   issue, pull request and discussion that carries it, and an issue then
   resolves through its derived Tier.
+- **`tier:local` and the five `tier:<role>:local` labels** are renamed to
+  `tier:micro` and `tier:<role>:micro` (ADR 2026-12-20). The bottom rung names
+  a capability, the smallest qualified model, independent of where the model
+  runs; `local` stays a deprecated alias that readers resolve as the bottom
+  rung, with a warning, until the alias is removed (#2299). See
+  [Renaming the bottom Tier rung](#renaming-the-bottom-tier-rung).
 - **A hand-managed `needs-triage` or Tier.** Both are derived now (`needs-triage`
   is added at filing, then maintained). A human who wants a different Tier pins
   it, and an existing repository pins any
@@ -1028,6 +1034,30 @@ record. Remove the label from every issue, pull request and discussion that
 carries it (an issue then resolves through its derived Tier), then rerun
 `--prune`, which offers the now-unassociated label for deletion.
 
+#### Renaming the bottom Tier rung
+
+The six labels `tier:local`, `tier:orchestrator:local`, `tier:implementer:local`,
+`tier:challenger:local`, `tier:reviewer:local` and `tier:integrator:local` are
+renamed to their `micro` spellings. Rename each **in place**, before the first
+provisioning run at the release that ships `micro`, so every issue and pull
+request keeps its association and nothing is relabeled:
+
+```bash
+for old in tier:local tier:orchestrator:local tier:implementer:local \
+  tier:challenger:local tier:reviewer:local tier:integrator:local; do
+  gh label edit "$old" --repo <owner/repo> --name "${old%:local}:micro"
+done
+```
+
+Where provisioning has already run and both spellings exist, move the
+associations with guarded maintenance instead, one `--migrate` per live source:
+`--prune --migrate tier:local=tier:micro` and, for each role,
+`--migrate tier:<role>:local=tier:<role>:micro`. Each retired spelling is
+accepted only with its `micro` twin as the destination; any other destination is
+refused. During the alias window the reconciler also collapses an unpinned issue
+carrying both `tier:local` and `tier:micro` to the spelling the repository's
+`.devflow.toml` declares, writing that spelling before it removes the other.
+
 **Fixed legacy mappings are authoritative.** Use the association-migration path
 for these fixed sources: `agent:claude-code` → `claim:claude`,
 `agent:codex` → `claim:gpt`, `agent:gemini-cli` → `claim:gemini`, `agent:kimi-k2` → `claim:kimi`,
@@ -1223,10 +1253,20 @@ deliberately leaves it alone.
 | `priority-ai:{p0,p1,p2,p3,p4}` | agents or humans — the AI's suggestion, never required; a review finding filed as an issue carries its adjudicated badge (P0→p0, P1→p1, P2→p2, P3→p3; nothing from a review maps to p4) | humans, saved views; the effective priority, which is the human `priority` when set and else this suggestion; in the agent queue it only orders issues within a `priority` rung and admits nothing | provisioned; **advisory** — the AI's suggestion, overridden by the human `priority` family; arms nothing | written by an agent or human when classifying or filing the issue; changed as the AI learns more; the human `priority` overrides it without clearing it |
 | `effort:{1,2,3,5,8,13,20}` | humans only, on a human task — agent work carries Complexity instead | humans, saved views | provisioned; **advisory** — a human estimate; arms nothing | set by a human when estimating a human task; agent issues never carry it |
 | `rigor:{cursory,light,standard,thorough,deep,forensic}` | humans, at triage — **never an agent on itself** | agents, when entering the Dev Loop | provisioned; **read by agents** — selects a rounds policy, five role tiers, and a breadth envelope; arms nothing | set when the default rigor is wrong for the change; survives the work |
-| `tier:{local,economy,standard,frontier,apex}` | agents, in the write that sets Risk or Complexity, and the GitHub Actions reconciler; humans may set one, and pin it with `tier:pinned` | humans and agents — the issue's derived (or pinned) Tier, an input to the implementer tier; models are classified in `agent-registry.json` (ADR 2026-09-30) | provisioned; **read by agents** — a pin outranks the derived Tier and both rank below an operator instruction; resolved against `.devflow.toml`'s `tier_order`; arms nothing | a materialized cache — rewritten whenever Risk or Complexity changes and by the scheduled reconciler (daily on personal-account repositories, monthly on organization ones), recomputed by readers when absent; never rewritten while `tier:pinned` is present |
+| `tier:{micro,economy,standard,frontier,apex}` | agents, in the write that sets Risk or Complexity, and the GitHub Actions reconciler; humans may set one, and pin it with `tier:pinned` | humans and agents — the issue's derived (or pinned) Tier, an input to the implementer tier; models are classified in `agent-registry.json` (ADR 2026-09-30) | provisioned; **read by agents** — a pin outranks the derived Tier and both rank below an operator instruction; resolved against `.devflow.toml`'s `tier_order`; arms nothing | a materialized cache — rewritten whenever Risk or Complexity changes and by the scheduled reconciler (daily on personal-account repositories, monthly on organization ones), recomputed by readers when absent; never rewritten while `tier:pinned` is present |
 | `tier:pinned` | humans only, from the GitHub UI, together with setting the Tier | agents and automation — a pinned Tier is never rewritten | provisioned; **provenance-checked** — an interactive session confirms a pin the operator has not authorized, and unattended automation honors one only after verifying who applied it (ADR 2026-09-30 D5) | added with the Tier value; removed to hand the Tier back to derivation; a human pinning a different tier replaces the existing Tier label first, since two tier values at once is a conflict for the reader to resolve, never one a writer creates |
 | `tier:adaptive` (**retired**) | nobody — retired 2026-10-01 | humans — retired, see the derived Tier (`tier:<value>`) | retired — no rung on the Tier scale (ADR 2026-09-30 D8); never provisioned | remove the label from each issue — it then resolves through its derived Tier — then use guarded `--prune` |
-| `tier:orchestrator:local`, `tier:orchestrator:economy`, `tier:orchestrator:standard`, `tier:orchestrator:frontier`, `tier:orchestrator:apex`, `tier:implementer:local`, `tier:implementer:economy`, `tier:implementer:standard`, `tier:implementer:frontier`, `tier:implementer:apex`, `tier:reviewer:local`, `tier:reviewer:economy`, `tier:reviewer:standard`, `tier:reviewer:frontier`, `tier:reviewer:apex`, `tier:challenger:local`, `tier:challenger:economy`, `tier:challenger:standard`, `tier:challenger:frontier`, `tier:challenger:apex`, `tier:integrator:local`, `tier:integrator:economy`, `tier:integrator:standard`, `tier:integrator:frontier`, `tier:integrator:apex` | humans, at triage or planning — never an agent on itself | humans and agents — targets exactly the role it names; models are classified in `agent-registry.json` (ADR 2026-08-16/2026-08-24), unlike the unqualified `tier:<value>`, which is the issue's stored Tier rather than a role override | provisioned; **advisory** — resolved against `.devflow.toml`'s `tier_order`; arms nothing | set when one role's tier should differ from the rigor's own profile; strongest-wins per role |
+| `tier:local` (**retired**) | nobody — renamed | readers still resolve it as the bottom rung during the alias window | retired — renamed to `tier:micro` (ADR 2026-12-20); never provisioned | rename the label in place to `tier:micro` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate tier:local=tier:micro` |
+| `tier:orchestrator:micro`, `tier:orchestrator:economy`, `tier:orchestrator:standard`, `tier:orchestrator:frontier`, `tier:orchestrator:apex` | humans, at triage or planning — never an agent on itself | humans and agents — targets exactly the role it names; models are classified in `agent-registry.json` (ADR 2026-08-16/2026-08-24), unlike the unqualified `tier:<value>`, which is the issue's stored Tier rather than a role override | provisioned; **advisory** — resolved against `.devflow.toml`'s `tier_order`; arms nothing | set when one role's tier should differ from the rigor's own profile; strongest-wins per role |
+| `tier:orchestrator:local` (**retired**) | nobody — renamed | humans and agents — targets exactly the role it names; models are classified in `agent-registry.json` (ADR 2026-08-16/2026-08-24), unlike the unqualified `tier:<value>`, which is the issue's stored Tier rather than a role override | retired — renamed to `tier:orchestrator:micro` (ADR 2026-12-20); never provisioned | rename the label in place to `tier:orchestrator:micro` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate tier:orchestrator:local=tier:orchestrator:micro` |
+| `tier:implementer:micro`, `tier:implementer:economy`, `tier:implementer:standard`, `tier:implementer:frontier`, `tier:implementer:apex` | humans, at triage or planning — never an agent on itself | humans and agents — targets exactly the role it names; models are classified in `agent-registry.json` (ADR 2026-08-16/2026-08-24), unlike the unqualified `tier:<value>`, which is the issue's stored Tier rather than a role override | provisioned; **advisory** — resolved against `.devflow.toml`'s `tier_order`; arms nothing | set when one role's tier should differ from the rigor's own profile; strongest-wins per role |
+| `tier:implementer:local` (**retired**) | nobody — renamed | humans and agents — targets exactly the role it names; models are classified in `agent-registry.json` (ADR 2026-08-16/2026-08-24), unlike the unqualified `tier:<value>`, which is the issue's stored Tier rather than a role override | retired — renamed to `tier:implementer:micro` (ADR 2026-12-20); never provisioned | rename the label in place to `tier:implementer:micro` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate tier:implementer:local=tier:implementer:micro` |
+| `tier:reviewer:micro`, `tier:reviewer:economy`, `tier:reviewer:standard`, `tier:reviewer:frontier`, `tier:reviewer:apex` | humans, at triage or planning — never an agent on itself | humans and agents — targets exactly the role it names; models are classified in `agent-registry.json` (ADR 2026-08-16/2026-08-24), unlike the unqualified `tier:<value>`, which is the issue's stored Tier rather than a role override | provisioned; **advisory** — resolved against `.devflow.toml`'s `tier_order`; arms nothing | set when one role's tier should differ from the rigor's own profile; strongest-wins per role |
+| `tier:reviewer:local` (**retired**) | nobody — renamed | humans and agents — targets exactly the role it names; models are classified in `agent-registry.json` (ADR 2026-08-16/2026-08-24), unlike the unqualified `tier:<value>`, which is the issue's stored Tier rather than a role override | retired — renamed to `tier:reviewer:micro` (ADR 2026-12-20); never provisioned | rename the label in place to `tier:reviewer:micro` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate tier:reviewer:local=tier:reviewer:micro` |
+| `tier:challenger:micro`, `tier:challenger:economy`, `tier:challenger:standard`, `tier:challenger:frontier`, `tier:challenger:apex` | humans, at triage or planning — never an agent on itself | humans and agents — targets exactly the role it names; models are classified in `agent-registry.json` (ADR 2026-08-16/2026-08-24), unlike the unqualified `tier:<value>`, which is the issue's stored Tier rather than a role override | provisioned; **advisory** — resolved against `.devflow.toml`'s `tier_order`; arms nothing | set when one role's tier should differ from the rigor's own profile; strongest-wins per role |
+| `tier:challenger:local` (**retired**) | nobody — renamed | humans and agents — targets exactly the role it names; models are classified in `agent-registry.json` (ADR 2026-08-16/2026-08-24), unlike the unqualified `tier:<value>`, which is the issue's stored Tier rather than a role override | retired — renamed to `tier:challenger:micro` (ADR 2026-12-20); never provisioned | rename the label in place to `tier:challenger:micro` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate tier:challenger:local=tier:challenger:micro` |
+| `tier:integrator:micro`, `tier:integrator:economy`, `tier:integrator:standard`, `tier:integrator:frontier`, `tier:integrator:apex` | humans, at triage or planning — never an agent on itself | humans and agents — targets exactly the role it names; models are classified in `agent-registry.json` (ADR 2026-08-16/2026-08-24), unlike the unqualified `tier:<value>`, which is the issue's stored Tier rather than a role override | provisioned; **advisory** — resolved against `.devflow.toml`'s `tier_order`; arms nothing | set when one role's tier should differ from the rigor's own profile; strongest-wins per role |
+| `tier:integrator:local` (**retired**) | nobody — renamed | humans and agents — targets exactly the role it names; models are classified in `agent-registry.json` (ADR 2026-08-16/2026-08-24), unlike the unqualified `tier:<value>`, which is the issue's stored Tier rather than a role override | retired — renamed to `tier:integrator:micro` (ADR 2026-12-20); never provisioned | rename the label in place to `tier:integrator:micro` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate tier:integrator:local=tier:integrator:micro` |
 | `method:{oneshot,plan,plan-approved,orchestrate,council,human-led}` (**retired**) | nobody — renamed to strategy:* | humans — retired, see `strategy:*` | retired — execution topology renamed to the `strategy` family; never provisioned | migrate each with guarded `--prune` and repeatable `--migrate method:<v>=strategy:<v>` |
 | `strategy:{oneshot,plan,plan-approved,orchestrate,council,human-led}` | humans, at triage or planning — never an agent on itself | agents, when entering the Dev Loop — Foreman does not consume it yet (out of scope here) | provisioned; **read by agents** — selects an execution topology, arms nothing | set when the default strategy is wrong for the change; survives the work |
 | `suggest:<family>` (**retired**) | nobody — superseded by the derived Tier | humans — retired, see `tier:*` | retired — superseded by the derived Tier; never provisioned and no longer rendered from the agent registry | remove the label from each issue — it then resolves through its derived Tier — then use guarded `--prune` (no `--migrate`: nothing replaces a family suggestion one-to-one) |

@@ -17,7 +17,10 @@ roles = {"orchestrator", "implementer", "challenger", "reviewer", "integrator"}
 stages = {"implement", "challenge", "review", "integration"}
 # harmon-init#1571: [stage.integration].review_trigger, the one scalar stage key.
 review_triggers = ["after-ci", "with-push", "after-ci-first"]
-tiers = ["local", "economy", "standard", "frontier", "apex"]
+# The shipped policies declare the canonical ladder (ADR 2026-12-20); `local`
+# is the deprecated alias of `micro`, still accepted by the schema and readers.
+tiers = ["micro", "economy", "standard", "frontier", "apex"]
+tier_alias = "local"
 # ADR 2026-09-30 D2/D4: [tier.matrix] rows are Complexity, columns Risk.
 complexities = ["xs", "s", "m", "l", "xl"]
 risks = ["trivial", "low", "medium", "high", "critical"]
@@ -429,7 +432,8 @@ for profile in ("stage_profile", "integration_stage_profile"):
             fail(f"v2 schema must permit an explicit empty stage.{key} list ({profile})")
 if "minItems" in schema["$defs"]["strings_allow_empty"]:
     fail("v2 schema's empty stage-list definition must not require minItems")
-if schema["$defs"]["tier"].get("enum") != tiers: fail("v2 schema's tier enum must be exactly tier_order (no retired adaptive)")
+if schema["$defs"]["tier"].get("enum") != tiers + [tier_alias]: fail("v2 schema's tier enum must be exactly tier_order plus the deprecated local alias (no retired adaptive)")
+if "deprecated" not in schema["$defs"]["tier"].get("description", ""): fail("v2 schema must describe local as a deprecated tier alias")
 tier_schema = schema["properties"].get("tier", {})
 if tier_schema.get("additionalProperties") is not False or tier_schema.get("required") != ["matrix"] or set(tier_schema.get("properties", {})) != {"matrix"}: fail("v2 schema must close [tier] to a required matrix")
 if "tier" in schema["required"]: fail("v2 schema must keep [tier.matrix] optional (an absent matrix is indeterminate, not invalid)")
@@ -446,6 +450,12 @@ python3 scripts/test-devflow-conformance.py \
 python3 scripts/test-devflow-conformance.py \
     --fixture template/.devflow-conformance-v2.json \
     --config .devflow.toml
+# Both readers answer the corpus alike: the one vendored at the skills pin is
+# held to the same cases, the bottom-rung alias ones included (ADR 2026-12-20).
+python3 scripts/test-devflow-conformance.py \
+    --fixture .devflow-conformance-v2.json \
+    --config .devflow.toml \
+    --reader .claude/skills/dev-flow-support/assets/devflow-policy.mjs
 
 unsupported_v2_case="$(mktemp)"
 unsupported_v2_output="$(mktemp)"
@@ -744,4 +754,132 @@ for (const patch of [{ budget: -1 }, { rounds: {} }, { rounds: 0 },
   assert.notEqual(engine.validate(candidate.stage.integration.finder[0], finderSchema, '$finder').length, 0)
 }
 console.log('root and vendored per-reviewer finder parity and schema cases OK')
+JS
+
+# The bottom-rung rename (ADR 2026-12-20). One ladder: the reader, the shared
+# scripts/lib/tier-ladder.mjs the reconciler and registry helpers import, and
+# the reader vendored at the skills pin must all state the same rungs and
+# alias, and the role-tier enums of the brief, plan and result schemas must
+# match their vendored copies. Then the reader's alias behaviour, library-level.
+node --input-type=module <<'JS'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { parseToml } from './scripts/lib/toml-lite.mjs'
+import * as reader from './scripts/devflow-policy.mjs'
+import * as ladder from './scripts/lib/tier-ladder.mjs'
+import * as vendored from './.claude/skills/dev-flow-support/assets/devflow-policy.mjs'
+import { TIER_ORDER as registryRolesOrder } from './scripts/lib/registry-roles.mjs'
+import { TIER_VALUES as reconcileValues } from './scripts/classification-reconcile.mjs'
+
+for (const [name, other] of [['scripts/lib/tier-ladder.mjs', ladder.TIER_ORDER], ['scripts/lib/registry-roles.mjs', registryRolesOrder], ['the vendored reader', vendored.BUILTIN_TIER_ORDER]]) {
+  assert.deepEqual([...other], [...reader.BUILTIN_TIER_ORDER], `${name} disagrees with the reader's ladder`)
+}
+assert.deepEqual([...ladder.LEGACY_TIER_ORDER], [...reader.LEGACY_TIER_ORDER], 'tier-ladder.mjs disagrees with the reader on the previous ladder')
+assert.deepEqual([...vendored.LEGACY_TIER_ORDER], [...reader.LEGACY_TIER_ORDER], 'the vendored reader disagrees on the previous ladder')
+assert.deepEqual([...ladder.BOTTOM_TIER_SPELLINGS], [...reader.BOTTOM_TIER_SPELLINGS], 'tier-ladder.mjs disagrees with the reader on the bottom-rung spellings')
+assert.deepEqual([...reconcileValues].sort(), [...new Set([...reader.BUILTIN_TIER_ORDER, ...reader.LEGACY_TIER_ORDER])].sort(), 'classification-reconcile.mjs disagrees with the reader on the Tier label values')
+for (const order of [reader.BUILTIN_TIER_ORDER, reader.LEGACY_TIER_ORDER, ['micro', 'local'], ['local', 'micro', 'economy', 'standard', 'frontier', 'apex'], []]) {
+  assert.equal(ladder.isAcceptedTierOrder(order), reader.isAcceptedTierOrder(order), `isAcceptedTierOrder disagrees on [${order}]`)
+  for (const value of ['micro', 'local', 'economy', 'apex', 'adaptive']) {
+    assert.equal(ladder.canonicalTier(value, order), reader.canonicalTier(value, order), `canonicalTier disagrees on ${value} under [${order}]`)
+  }
+}
+
+// Role-tier enums: ai/schemas/ (and their template twins) against the copies
+// vendored at the skills pin, compared as data, not bytes (formatting differs).
+const roleTierEnums = (doc) => {
+  const found = []
+  const walk = (node, path) => {
+    if (Array.isArray(node)) return node.forEach((item, i) => walk(item, `${path}[${i}]`))
+    if (!node || typeof node !== 'object') return
+    if (Array.isArray(node.enum) && node.enum.includes('apex')) found.push([path, node.enum])
+    for (const [key, value] of Object.entries(node)) walk(value, `${path}.${key}`)
+  }
+  walk(doc, '$')
+  return found
+}
+for (const name of ['brief.envelope', 'plan', 'result', 'result.envelope']) {
+  const vendoredEnums = roleTierEnums(JSON.parse(readFileSync(`.claude/skills/dev-flow-support/assets/schemas/${name}.schema.json`, 'utf8')))
+  assert.ok(vendoredEnums.length > 0, `${name}: no role-tier enum found in the vendored copy`)
+  for (const file of [`ai/schemas/${name}.schema.json`, `template/ai/schemas/${name}.schema.json`]) {
+    const enums = roleTierEnums(JSON.parse(readFileSync(file, 'utf8')))
+    assert.deepEqual(enums, vendoredEnums, `${file}: role-tier enums differ from the vendored copy`)
+    for (const [path, values] of enums) {
+      assert.ok(values.includes('micro') && values.includes('local'), `${file} ${path} must accept micro and the deprecated local`)
+    }
+  }
+}
+
+// The shipped registries rename the rung, and no model changes rung: the two
+// models that were `local` are now `micro`, and nothing is spelled `local`.
+for (const file of ['agent-registry.json']) {
+  const doc = JSON.parse(readFileSync(file, 'utf8'))
+  const atBottom = doc.families.flatMap((f) => (f.models ?? []).filter((m) => ['micro', 'local'].includes(m.tier)).map((m) => `${f.slug}/${m.slug}:${m.tier}`)).sort()
+  assert.deepEqual(atBottom, ['meta/muse-glimmer:micro', 'qwen/coder-30b:micro'], `${file}: bottom-rung models`)
+}
+assert.ok(!/"tier": "local"/.test(readFileSync('template/agent-registry.json.jinja', 'utf8')), 'template/agent-registry.json.jinja still spells a model tier local')
+
+// Reader alias behaviour.
+const base = parseToml(readFileSync('.devflow.toml', 'utf8'))
+assert.deepEqual(base.tier_order, ['micro', 'economy', 'standard', 'frontier', 'apex'])
+const codes = (result, code) => (result.warnings ?? []).filter((w) => w.code === code).map((w) => w.subject)
+// The canonical ladder resolves with no diagnostic about the tier name.
+let result = reader.resolvePolicy(structuredClone(base), { issueTier: { risk: 'trivial', complexity: 'xs' } })
+assert.deepEqual(codes(result, 'tier-alias'), [])
+assert.equal(result.issue_tier.tier, 'micro')
+// The previous ladder still resolves, in its own spelling and with no alias warning.
+const legacy = structuredClone(base)
+legacy.tier_order = [...reader.LEGACY_TIER_ORDER]
+for (const row of Object.values(legacy.tier.matrix)) for (const [risk, cell] of Object.entries(row)) if (cell === 'micro') row[risk] = 'local'
+result = reader.resolvePolicy(structuredClone(legacy), { issueTier: { risk: 'trivial', complexity: 'xs' } })
+assert.deepEqual(codes(result, 'tier-alias'), [])
+assert.equal(result.issue_tier.tier, 'local')
+assert.deepEqual(result.tier_order, [...reader.LEGACY_TIER_ORDER])
+// A mixed ladder, or either spelling off the bottom, is refused naming the canonical ladder.
+for (const order of [['micro', 'local', 'economy', 'standard', 'frontier', 'apex'], ['local', 'micro', 'economy', 'standard', 'frontier', 'apex'], ['economy', 'micro', 'standard', 'frontier', 'apex'], ['economy', 'standard', 'frontier', 'apex', 'local']]) {
+  const doc = structuredClone(base)
+  doc.tier_order = order
+  assert.throws(() => reader.resolvePolicy(doc), (err) => err.message.includes('[micro, economy, standard, frontier, apex]'), `[${order}] was not refused naming the canonical ladder`)
+}
+// Each alias input resolves as micro with a tier-alias warning, never unknown.
+let doc = structuredClone(base)
+doc.role.implementer.tier = 'local'
+doc.rigor.standard.implementer_tier = 'local'
+doc.rigor.standard.orchestrator_tier = 'local'
+doc.rigor.standard.challenger_tier = 'local'
+doc.rigor.standard.reviewer_tier = 'local'
+doc.rigor.standard.integrator_tier = 'local'
+result = reader.resolvePolicy(doc)
+assert.equal(result.roles.implementer.tier, 'micro')
+assert.ok(codes(result, 'tier-alias').includes('role.implementer'))
+doc = structuredClone(base)
+doc.tier.matrix.m.trivial = 'local'
+result = reader.resolvePolicy(doc, { issueTier: { risk: 'trivial', complexity: 'm' } })
+assert.equal(result.tier_matrix.m.trivial, 'micro')
+assert.equal(result.issue_tier.tier, 'micro')
+assert.deepEqual(codes(result, 'tier-alias'), ['tier.matrix.m.trivial'])
+result = reader.resolvePolicy(structuredClone(base), { issueTier: { risk: 'trivial', complexity: 'xs', tier: 'local' } })
+assert.equal(result.issue_tier.stored_tier, 'micro')
+assert.equal(result.issue_tier.cache, 'match')
+assert.deepEqual(codes(result, 'tier-alias'), ['issue.tier'])
+result = reader.resolvePolicy(structuredClone(base), { tierLabels: { reviewer: 'local' } })
+assert.equal(result.roles.reviewer.tier, 'micro')
+assert.equal(result.roles.reviewer.source, 'label')
+assert.deepEqual(codes(result, 'tier-alias'), ['tier:reviewer'])
+assert.deepEqual(codes(result, 'tier-unknown'), [])
+result = reader.resolvePolicy(structuredClone(base), { pinnedTier: { tier: 'local', markerTrusted: true, valueTrusted: true } })
+assert.equal(result.pin.status, 'honored')
+assert.equal(result.pin.tier, 'micro')
+assert.deepEqual(codes(result, 'tier-alias'), ['pin'])
+// A registry model tier in the other spelling serves the rung and is named.
+const registry = JSON.parse(readFileSync('agent-registry.json', 'utf8'))
+const resolved = reader.resolvePolicy(structuredClone(base))
+assert.deepEqual(reader.registryTierAliasWarnings(resolved, registry), [])
+const aliasRegistry = structuredClone(registry)
+const micro = aliasRegistry.families.flatMap((f) => (f.models ?? []).map((m) => [f, m])).filter(([, m]) => m.tier === 'micro')
+assert.ok(micro.length > 0, 'the registry has no micro model to alias')
+for (const [, m] of micro) m.tier = 'local'
+assert.deepEqual(reader.registryTierAliasWarnings(resolved, aliasRegistry).map((w) => w.code), micro.map(() => 'tier-alias'))
+assert.deepEqual(reader.registryTierAliasWarnings(reader.resolvePolicy(structuredClone(legacy)), aliasRegistry), [])
+console.log('tier ladder: one definition, vendored schema enums and reader alias cases OK')
 JS

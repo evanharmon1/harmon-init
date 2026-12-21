@@ -5,6 +5,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { createSchemaValidator } from './lib/json-schema-subset.mjs'
+import { canonicalTier } from './lib/tier-ladder.mjs'
 
 // REPO_ROOT — resolved from this script's own location, not the caller's cwd,
 // so a role/finder's repo-relative result_schema path (e.g.
@@ -548,7 +549,8 @@ if (errors.length === 0) {
   for (const family of registry.families) {
     const rungs = new Map()
     for (const model of family.models) {
-      const key = model.tier
+      // `local` is the deprecated spelling of the `micro` rung: one rung.
+      const key = canonicalTier(model.tier)
       const rung = rungs.get(key) ?? []
       rung.push(model)
       rungs.set(key, rung)

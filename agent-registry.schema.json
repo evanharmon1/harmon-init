@@ -117,8 +117,8 @@
           "additionalProperties": true
         },
         "tier": {
-          "description": "The model stratum (specs/dev-flow-v2.md, #635) — seeded from this repo's .devflow.toml [tier.*] tables, which harmon-init#1081 removes once resolution reads this field instead. It is the tier of the line's current versions: the policy readers reason about tiers per line, so a version may carry its own tier only once it is retired (see modelVersion.tier).",
-          "enum": ["local", "economy", "standard", "frontier", "apex"]
+          "description": "The model stratum (specs/dev-flow-v2.md, #635) — seeded from this repo's .devflow.toml [tier.*] tables, which harmon-init#1081 removes once resolution reads this field instead. It is the tier of the line's current versions: the policy readers reason about tiers per line, so a version may carry its own tier only once it is retired (see modelVersion.tier). 'local' is the deprecated alias of 'micro' (ADR 2026-12-20), still accepted so a customized file validates during the transition; it resolves as the bottom rung a policy's tier_order declares.",
+          "enum": ["micro", "economy", "standard", "frontier", "apex", "local"]
         },
         "default": {
           "description": "Required true on exactly one model when its family has more than one model at the same tier; omitted (or true) on a singleton family-tier rung, where it is unambiguous. Cross-file validation (scripts/validate-agent-registry.mjs) enforces both directions: no family-tier rung may have zero OR more than one default.",
@@ -160,8 +160,8 @@
         },
         "default_effort": { "$ref": "#/$defs/effort" },
         "tier": {
-          "description": "Historical override of the line's tier, permitted ONLY on a retired version (cross-file validation rejects it on a current one). The policy readers read the line tier alone, so an override on a current version would be invisible to tier achievability; per-version current tiers wait on reader support (harmon-devkit#1268).",
-          "enum": ["local", "economy", "standard", "frontier", "apex"]
+          "description": "Historical override of the line's tier, permitted ONLY on a retired version (cross-file validation rejects it on a current one). The policy readers read the line tier alone, so an override on a current version would be invisible to tier achievability; per-version current tiers wait on reader support (harmon-devkit#1268). 'local' is the deprecated alias of 'micro' (ADR 2026-12-20), still accepted so a customized file validates during the transition; it resolves as the bottom rung a policy's tier_order declares.",
+          "enum": ["micro", "economy", "standard", "frontier", "apex", "local"]
         }
       }
     },
@@ -322,7 +322,7 @@
           "minLength": 1
         },
         "model": { "type": "string", "minLength": 1 },
-        "tier": { "enum": ["local", "economy", "standard", "frontier", "apex"] },
+        "tier": { "enum": ["micro", "economy", "standard", "frontier", "apex", "local"] },
         "effort": { "$ref": "#/$defs/effort" },
         "normalizer": { "const": "role-agent" },
         "surface": {
