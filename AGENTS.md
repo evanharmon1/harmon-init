@@ -399,7 +399,8 @@ Binding on every stage, skill, and harness, whatever rigor resolved:
   and the PR's required CI will run the full gate on that exact head, and with
   a PR-body disclosure naming the commit the last full gate ran on and what
   changed since.
-  Every other push keeps the full round gate or stops and asks the operator: for
+  Once the budget is spent, every other code push keeps the full round gate or
+  stops and asks the operator: for
   example a PR whose required gate jobs are skipped (an untrusted fork PR), a
   push carrying a base merge (the catch-up rule below), or a push through the
   review stage's round-push broker (`review/assets/push-fix-round.sh`), which

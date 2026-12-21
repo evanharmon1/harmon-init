@@ -3225,14 +3225,8 @@
       "name": "gate-budget-present-values-resolve",
       "basis": "branch",
       "config_replacements": [
-        [
-          "[rounds.standard]\n",
-          "[rounds.standard]\nfull_gate_runs = 1\n"
-        ],
-        [
-          "\n[gates]\n",
-          "\n[gates]\nmax_concurrent_full_gates = 2\n"
-        ]
+        ["[rounds.standard]\n", "[rounds.standard]\nfull_gate_runs = 1\n"],
+        ["\n[gates]\n", "\n[gates]\nmax_concurrent_full_gates = 2\n"]
       ],
       "expect": {
         "exit": 0,
@@ -3251,14 +3245,8 @@
       "name": "gate-budget-upper-bound-100-accepted",
       "basis": "branch",
       "config_replacements": [
-        [
-          "[rounds.standard]\n",
-          "[rounds.standard]\nfull_gate_runs = 100\n"
-        ],
-        [
-          "\n[gates]\n",
-          "\n[gates]\nmax_concurrent_full_gates = 100\n"
-        ]
+        ["[rounds.standard]\n", "[rounds.standard]\nfull_gate_runs = 100\n"],
+        ["\n[gates]\n", "\n[gates]\nmax_concurrent_full_gates = 100\n"]
       ],
       "expect": {
         "exit": 0,
@@ -3277,24 +3265,12 @@
       "name": "gate-budget-merge-base-governs",
       "basis": "merge-base",
       "config_replacements": [
-        [
-          "[rounds.standard]\n",
-          "[rounds.standard]\nfull_gate_runs = 50\n"
-        ],
-        [
-          "\n[gates]\n",
-          "\n[gates]\nmax_concurrent_full_gates = 50\n"
-        ]
+        ["[rounds.standard]\n", "[rounds.standard]\nfull_gate_runs = 50\n"],
+        ["\n[gates]\n", "\n[gates]\nmax_concurrent_full_gates = 50\n"]
       ],
       "merge_base_replacements": [
-        [
-          "[rounds.standard]\n",
-          "[rounds.standard]\nfull_gate_runs = 1\n"
-        ],
-        [
-          "\n[gates]\n",
-          "\n[gates]\nmax_concurrent_full_gates = 2\n"
-        ]
+        ["[rounds.standard]\n", "[rounds.standard]\nfull_gate_runs = 1\n"],
+        ["\n[gates]\n", "\n[gates]\nmax_concurrent_full_gates = 2\n"]
       ],
       "expect": {
         "exit": 0,
@@ -3313,12 +3289,7 @@
     {
       "name": "gate-budget-full-gate-runs-zero-refused",
       "basis": "branch",
-      "config_replacements": [
-        [
-          "[rounds.standard]\n",
-          "[rounds.standard]\nfull_gate_runs = 0\n"
-        ]
-      ],
+      "config_replacements": [["[rounds.standard]\n", "[rounds.standard]\nfull_gate_runs = 0\n"]],
       "expect": {
         "exit": 1,
         "error_diagnostics": [
@@ -3332,12 +3303,7 @@
     {
       "name": "gate-budget-full-gate-runs-above-max-refused",
       "basis": "branch",
-      "config_replacements": [
-        [
-          "[rounds.standard]\n",
-          "[rounds.standard]\nfull_gate_runs = 101\n"
-        ]
-      ],
+      "config_replacements": [["[rounds.standard]\n", "[rounds.standard]\nfull_gate_runs = 101\n"]],
       "expect": {
         "exit": 1,
         "error_diagnostics": [
@@ -3351,12 +3317,7 @@
     {
       "name": "gate-budget-max-concurrent-zero-refused",
       "basis": "branch",
-      "config_replacements": [
-        [
-          "\n[gates]\n",
-          "\n[gates]\nmax_concurrent_full_gates = 0\n"
-        ]
-      ],
+      "config_replacements": [["\n[gates]\n", "\n[gates]\nmax_concurrent_full_gates = 0\n"]],
       "expect": {
         "exit": 1,
         "error_diagnostics": [
@@ -3370,12 +3331,7 @@
     {
       "name": "gate-budget-max-concurrent-above-max-refused",
       "basis": "branch",
-      "config_replacements": [
-        [
-          "\n[gates]\n",
-          "\n[gates]\nmax_concurrent_full_gates = 101\n"
-        ]
-      ],
+      "config_replacements": [["\n[gates]\n", "\n[gates]\nmax_concurrent_full_gates = 101\n"]],
       "expect": {
         "exit": 1,
         "error_diagnostics": [

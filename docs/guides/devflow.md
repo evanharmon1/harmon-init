@@ -290,8 +290,9 @@ itself may pass the lighter gate instead — `[gates].round_docs`, targeted test
 for the touched files, and `[gates].secret_scan`, on a clean tree — only where
 `[gates].round_docs` names a different target than `[gates].round_code` and the
 PR's required CI will run the full gate on that exact head, with a PR-body
-disclosure naming the last full-gate commit and what changed since. Every other push keeps
-the full round gate or stops and asks the operator (for example, a PR whose
+disclosure naming the last full-gate commit and what changed since. Once the
+budget is spent, every other code push keeps the full round gate or stops and
+asks the operator (for example, a PR whose
 required gate jobs are skipped such as an untrusted fork PR, a push carrying a
 base merge, or a push through `review/assets/push-fix-round.sh`, which runs
 `[gates].round_code` on every code diff because it does not read
