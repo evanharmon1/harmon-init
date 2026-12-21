@@ -206,8 +206,9 @@ description       = "Rigor: maximum scrutiny at every role — irreversible fail
 # full_gate_runs (optional, integer 1..100): per-issue ceiling on full
 # definition-of-done gate runs ([gates].round_code). Absent (the shipped
 # default) = unbounded. A spent budget is a ceiling on work and never a
-# verdict: a gate that last ran red or indeterminate stays red. Uncomment in a
-# [rounds.*] table to cap full gate runs (e.g. `full_gate_runs = 1`).
+# verdict: a gate that last ran red or indeterminate stays red. Add to a
+# [rounds.*] table to cap full gate runs (e.g. `full_gate_runs = 1`); requires
+# harmon-devkit v0.84.0 or later (older policy readers silently ignore it).
 # A fully-disabled custom policy (all caps 0) remains schema-valid for repos
 # that want zero AI review at a level; no shipped level uses one.
 
@@ -335,7 +336,8 @@ pre_pr          = "security"          # after asserting a round-gate marker on
 # classification from the diff — never trusts the caller's word for it.
 docs_only_paths = ["docs/**", "specs/**", "*.md"]   # (allowlist)
 # Optional slate-wide concurrency ceiling on full gate runs (integer 1..100);
-# absent (the shipped default) = unbounded.
+# absent (the shipped default) = unbounded. Requires harmon-devkit v0.84.0 or
+# later (older policy readers silently ignore it).
 # max_concurrent_full_gates = 1
 
 # ── Review guidelines — what every reviewer is told, from one file ──────────

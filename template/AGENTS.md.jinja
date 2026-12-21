@@ -185,11 +185,12 @@ Binding on every stage, skill, and harness, whatever rigor resolved:
   hook runs what it can, otherwise run them yourself. `task ci` stays on demand.
   When the resolved `[rounds.*].full_gate_runs` budget is spent and the issue's
   last full gate run concluded **green**, a fix commit the agent pushes itself
-  may pass the lighter gate instead — `[gates].round_docs` (only when it names a
-  different target than `[gates].round_code`), targeted tests for the touched
-  files, then `[gates].secret_scan`, on a clean tree — but only where the PR's
-  required CI will run the full gate on that exact head, and with a PR-body
-  disclosure naming the commit the last full gate ran on and what changed since.
+  may pass the lighter gate instead — `[gates].round_docs`, targeted tests for
+  the touched files, then `[gates].secret_scan`, on a clean tree — but only
+  where `[gates].round_docs` names a different target than `[gates].round_code`
+  and the PR's required CI will run the full gate on that exact head, and with
+  a PR-body disclosure naming the commit the last full gate ran on and what
+  changed since.
   Every other push keeps the full round gate or stops and asks the operator: for
   example a PR whose required gate jobs are skipped (an untrusted fork PR), a
   push carrying a base merge (the catch-up rule below), or a push through the

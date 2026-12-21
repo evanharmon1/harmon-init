@@ -286,11 +286,11 @@ orchestrator and agents follow rather than a separate enforcement wrapper: the
 pre-push hook does not enforce the full-gate budget, and required CI checks on
 the pull request remain authoritative. Once an issue has spent its
 `full_gate_runs` budget after a green full gate, a fix commit the agent pushes
-itself may pass the lighter gate instead — `[gates].round_docs` (only when it
-names a different target than `[gates].round_code`), targeted tests for the
-touched files, and `[gates].secret_scan`, on a clean tree — only where the PR's
-required CI will run the full gate on that exact head, with a PR-body disclosure
-naming the last full-gate commit and what changed since. Every other push keeps
+itself may pass the lighter gate instead — `[gates].round_docs`, targeted tests
+for the touched files, and `[gates].secret_scan`, on a clean tree — only where
+`[gates].round_docs` names a different target than `[gates].round_code` and the
+PR's required CI will run the full gate on that exact head, with a PR-body
+disclosure naming the last full-gate commit and what changed since. Every other push keeps
 the full round gate or stops and asks the operator (for example, a PR whose
 required gate jobs are skipped such as an untrusted fork PR, a push carrying a
 base merge, or a push through `review/assets/push-fix-round.sh`, which runs
