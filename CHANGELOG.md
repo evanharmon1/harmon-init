@@ -8,6 +8,21 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.24.0](https://github.com/evanharmon1/harmon-init/compare/v5.23.0...v5.24.0) (2026-12-21)
+
+
+### Features
+
+* **devflow-policy:** render the session-defaults table in the template policy, schema, guide and agent instructions ([#2307](https://github.com/evanharmon1/harmon-init/issues/2307)) ([d7d8a37](https://github.com/evanharmon1/harmon-init/commit/d7d8a37f8fc7cbf7b4f0904743bb0cfa1e4b0c2b)), refs [#2290](https://github.com/evanharmon1/harmon-init/issues/2290)
+* **devflow:** rename the bottom model tier from local to micro ([#2305](https://github.com/evanharmon1/harmon-init/issues/2305)) ([6447f34](https://github.com/evanharmon1/harmon-init/commit/6447f34404d4f717b5220cd9cd20ccfb2067da99))
+
+
+### Bug Fixes
+
+* **devcontainer:** update shared image to 82c1fcac ([#2302](https://github.com/evanharmon1/harmon-init/issues/2302)) ([18fe6fc](https://github.com/evanharmon1/harmon-init/commit/18fe6fcc1c73fe41789188312ef7ac1bcaa436eb))
+* enforce Astra 6.3 registration and flag Ubuntu digest age checks ([#2303](https://github.com/evanharmon1/harmon-init/issues/2303)) ([86f20ab](https://github.com/evanharmon1/harmon-init/commit/86f20abf9e8e5fb214432ef5c7c6f55096da552d))
+* **template:** sync harmon-devkit skills to v0.84.0 ([#2308](https://github.com/evanharmon1/harmon-init/issues/2308)) ([92b74a2](https://github.com/evanharmon1/harmon-init/commit/92b74a2acb7133652f5aef802b7c8bc9c87e1fa8))
+
 ## [5.23.0](https://github.com/evanharmon1/harmon-init/compare/v5.22.9...v5.23.0) (2026-12-20)
 
 
