@@ -106,7 +106,7 @@
       }
     },
     {
-      "name": "matrix-corner-xs-trivial-derives-local",
+      "name": "matrix-corner-xs-trivial-derives-micro",
       "basis": "branch",
       "issue": {
         "risk": "trivial",
@@ -117,13 +117,13 @@
         "result": {
           "tiers": {
             "implementer": {
-              "value": "local",
+              "value": "micro",
               "source": "derived"
             }
           },
           "issue_tier": {
             "status": "derived",
-            "value": "local",
+            "value": "micro",
             "cache": "absent"
           },
           "disclosures": [
@@ -958,7 +958,7 @@
       }
     },
     {
-      "name": "matrix-cell-xs-low-derives-local",
+      "name": "matrix-cell-xs-low-derives-micro",
       "basis": "branch",
       "issue": {
         "risk": "low",
@@ -969,13 +969,13 @@
         "result": {
           "tiers": {
             "implementer": {
-              "value": "local",
+              "value": "micro",
               "source": "derived"
             }
           },
           "issue_tier": {
             "status": "derived",
-            "value": "local",
+            "value": "micro",
             "cache": "absent"
           },
           "disclosures": [
@@ -1049,7 +1049,7 @@
       }
     },
     {
-      "name": "matrix-cell-s-trivial-derives-local",
+      "name": "matrix-cell-s-trivial-derives-micro",
       "basis": "branch",
       "issue": {
         "risk": "trivial",
@@ -1060,13 +1060,13 @@
         "result": {
           "tiers": {
             "implementer": {
-              "value": "local",
+              "value": "micro",
               "source": "derived"
             }
           },
           "issue_tier": {
             "status": "derived",
-            "value": "local",
+            "value": "micro",
             "cache": "absent"
           },
           "disclosures": [
@@ -1692,7 +1692,7 @@
         "result": {
           "tiers": {
             "implementer": {
-              "value": "local",
+              "value": "micro",
               "source": "derived"
             }
           },
@@ -1735,7 +1735,7 @@
         "result": {
           "tiers": {
             "implementer": {
-              "value": "local",
+              "value": "micro",
               "source": "derived"
             }
           },
@@ -1993,7 +1993,7 @@
       },
       "config_replacements": [
         [
-          "[tier.matrix]\nxs = { trivial = \"local\",    low = \"local\",    medium = \"economy\",  high = \"standard\", critical = \"frontier\" }\ns  = { trivial = \"local\",    low = \"economy\",  medium = \"standard\", high = \"standard\", critical = \"frontier\" }\nm  = { trivial = \"economy\",  low = \"standard\", medium = \"standard\", high = \"frontier\", critical = \"apex\" }\nl  = { trivial = \"standard\", low = \"standard\", medium = \"frontier\", high = \"frontier\", critical = \"apex\" }\nxl = { trivial = \"frontier\", low = \"frontier\", medium = \"frontier\", high = \"apex\",     critical = \"apex\" }",
+          "[tier.matrix]\nxs = { trivial = \"micro\",    low = \"micro\",    medium = \"economy\",  high = \"standard\", critical = \"frontier\" }\ns  = { trivial = \"micro\",    low = \"economy\",  medium = \"standard\", high = \"standard\", critical = \"frontier\" }\nm  = { trivial = \"economy\",  low = \"standard\", medium = \"standard\", high = \"frontier\", critical = \"apex\" }\nl  = { trivial = \"standard\", low = \"standard\", medium = \"frontier\", high = \"frontier\", critical = \"apex\" }\nxl = { trivial = \"frontier\", low = \"frontier\", medium = \"frontier\", high = \"apex\",     critical = \"apex\" }",
           ""
         ]
       ]
@@ -2699,6 +2699,282 @@
               "review_trigger": "after-ci"
             }
           }
+        }
+      }
+    },
+    {
+      "name": "previous-ladder-with-local-is-accepted-unchanged",
+      "basis": "branch",
+      "config_replacements": [
+        [
+          "tier_order = [\"micro\", \"economy\", \"standard\", \"frontier\", \"apex\"]",
+          "tier_order = [\"local\", \"economy\", \"standard\", \"frontier\", \"apex\"]"
+        ],
+        [
+          "xs = { trivial = \"micro\",    low = \"micro\",    medium = \"economy\"",
+          "xs = { trivial = \"local\",    low = \"local\",    medium = \"economy\""
+        ],
+        ["s  = { trivial = \"micro\",", "s  = { trivial = \"local\","]
+      ],
+      "registry_replacements": [
+        ["\"tier\": \"micro\"", "\"tier\": \"local\""],
+        ["\"tier\": \"micro\"", "\"tier\": \"local\""]
+      ],
+      "issue": {
+        "risk": "trivial",
+        "complexity": "xs"
+      },
+      "expect": {
+        "exit": 0,
+        "warning_diagnostics": [
+          {
+            "code": "tier-unachievable",
+            "subject": "implementer"
+          }
+        ],
+        "result": {
+          "tiers": {
+            "implementer": {
+              "value": "local",
+              "source": "derived"
+            }
+          },
+          "issue_tier": {
+            "status": "derived",
+            "value": "local",
+            "cache": "absent"
+          }
+        }
+      }
+    },
+    {
+      "name": "tier-order-naming-both-spellings-is-refused",
+      "basis": "branch",
+      "config_replacements": [
+        [
+          "tier_order = [\"micro\", \"economy\", \"standard\", \"frontier\", \"apex\"]",
+          "tier_order = [\"micro\", \"local\", \"economy\", \"standard\", \"frontier\", \"apex\"]"
+        ]
+      ],
+      "expect": {
+        "exit": 1,
+        "error_diagnostics": [
+          {
+            "code": "invalid_tier_order",
+            "subject": "tier_order"
+          }
+        ]
+      }
+    },
+    {
+      "name": "tier-order-with-local-off-the-bottom-is-refused",
+      "basis": "branch",
+      "config_replacements": [
+        [
+          "tier_order = [\"micro\", \"economy\", \"standard\", \"frontier\", \"apex\"]",
+          "tier_order = [\"economy\", \"local\", \"standard\", \"frontier\", \"apex\"]"
+        ]
+      ],
+      "expect": {
+        "exit": 1,
+        "error_diagnostics": [
+          {
+            "code": "invalid_tier_order",
+            "subject": "tier_order"
+          }
+        ]
+      }
+    },
+    {
+      "name": "tier-order-with-micro-off-the-bottom-is-refused",
+      "basis": "branch",
+      "config_replacements": [
+        [
+          "tier_order = [\"micro\", \"economy\", \"standard\", \"frontier\", \"apex\"]",
+          "tier_order = [\"economy\", \"standard\", \"frontier\", \"apex\", \"micro\"]"
+        ]
+      ],
+      "expect": {
+        "exit": 1,
+        "error_diagnostics": [
+          {
+            "code": "invalid_tier_order",
+            "subject": "tier_order"
+          }
+        ]
+      }
+    },
+    {
+      "name": "local-role-tier-resolves-as-micro",
+      "basis": "branch",
+      "config_replacements": [
+        ["[role.integrator]\ntier      = \"economy\"", "[role.integrator]\ntier      = \"local\""],
+        [
+          "implementer_tier  = \"standard\"\nchallenger_tier   = \"frontier\"\nreviewer_tier     = \"standard\"\nintegrator_tier   = \"economy\"\ntier_escalation   = true",
+          "implementer_tier  = \"standard\"\nchallenger_tier   = \"frontier\"\nreviewer_tier     = \"standard\"\nintegrator_tier   = \"local\"\ntier_escalation   = true"
+        ]
+      ],
+      "registry_replacements": [
+        [
+          "\"claude-code\": \"claude-haiku-5-5\"\n          },\n          \"tier\": \"economy\"",
+          "\"claude-code\": \"claude-haiku-5-5\"\n          },\n          \"tier\": \"micro\""
+        ]
+      ],
+      "expect": {
+        "exit": 0,
+        "warning_diagnostics": [
+          {
+            "code": "tier-alias",
+            "subject": "role.integrator"
+          }
+        ],
+        "result": {
+          "tiers": {
+            "integrator": {
+              "value": "micro",
+              "source": "profile"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "local-matrix-cell-resolves-as-micro",
+      "basis": "branch",
+      "config_replacements": [
+        [
+          "xs = { trivial = \"micro\",    low = \"micro\",    medium = \"economy\"",
+          "xs = { trivial = \"local\",    low = \"micro\",    medium = \"economy\""
+        ]
+      ],
+      "issue": {
+        "risk": "trivial",
+        "complexity": "xs"
+      },
+      "expect": {
+        "exit": 0,
+        "warning_diagnostics": [
+          {
+            "code": "tier-alias",
+            "subject": "tier.matrix.xs.trivial"
+          },
+          {
+            "code": "tier-unachievable",
+            "subject": "implementer"
+          }
+        ],
+        "result": {
+          "tiers": {
+            "implementer": {
+              "value": "micro",
+              "source": "derived"
+            }
+          },
+          "issue_tier": {
+            "status": "derived",
+            "value": "micro"
+          }
+        }
+      }
+    },
+    {
+      "name": "local-registry-model-tier-serves-micro",
+      "basis": "branch",
+      "registry_replacements": [["\"tier\": \"micro\"", "\"tier\": \"local\""]],
+      "issue": {
+        "risk": "trivial",
+        "complexity": "xs"
+      },
+      "expect": {
+        "exit": 0,
+        "warning_diagnostics": [
+          {
+            "code": "tier-alias",
+            "subject": "registry.qwen/coder-30b"
+          },
+          {
+            "code": "tier-unachievable",
+            "subject": "implementer"
+          }
+        ],
+        "result": {
+          "tiers": {
+            "implementer": {
+              "value": "micro",
+              "source": "derived"
+            }
+          },
+          "issue_tier": {
+            "status": "derived",
+            "value": "micro"
+          }
+        }
+      }
+    },
+    {
+      "name": "stored-tier-local-label-resolves-as-micro",
+      "basis": "branch",
+      "authorized_labels": ["tier:local"],
+      "issue": {
+        "risk": "trivial",
+        "complexity": "xs"
+      },
+      "expect": {
+        "exit": 0,
+        "warning_diagnostics": [
+          {
+            "code": "tier-alias",
+            "subject": "issue.tier"
+          },
+          {
+            "code": "tier-unachievable",
+            "subject": "implementer"
+          }
+        ],
+        "result": {
+          "tiers": {
+            "implementer": {
+              "value": "micro",
+              "source": "derived"
+            }
+          },
+          "issue_tier": {
+            "status": "derived",
+            "value": "micro",
+            "cache": "match"
+          }
+        }
+      }
+    },
+    {
+      "name": "role-tier-local-label-resolves-as-micro",
+      "basis": "branch",
+      "authorized_labels": ["tier:integrator:local"],
+      "expect": {
+        "exit": 0,
+        "warning_diagnostics": [
+          {
+            "code": "tier-alias",
+            "subject": "tier:integrator"
+          },
+          {
+            "code": "tier-unachievable",
+            "subject": "integrator"
+          }
+        ],
+        "result": {
+          "tiers": {
+            "integrator": {
+              "value": "micro",
+              "source": "label"
+            }
+          },
+          "disclosures": [
+            {
+              "code": "off-profile-tier",
+              "role": "integrator"
+            }
+          ]
         }
       }
     }

@@ -714,8 +714,8 @@
       "color": "7057FF",
       "values": [
         {
-          "value": "local",
-          "description": "Model tier: work a small self-hosted model can do, possibly slowly"
+          "value": "micro",
+          "description": "Model tier: smallest qualified model, wherever it runs; escalation allowed"
         },
         {
           "value": "economy",
@@ -750,6 +750,15 @@
           "readers": "humans — retired, see the derived Tier (`tier:<value>`)",
           "trust_note": "retired — no rung on the Tier scale (ADR 2026-09-30 D8); never provisioned",
           "lifecycle_note": "remove the label from each issue — it then resolves through its derived Tier — then use guarded `--prune`"
+        },
+        {
+          "value": "local",
+          "description": "Model tier: deprecated spelling of micro",
+          "retired": true,
+          "writer_note": "nobody — renamed",
+          "readers": "readers still resolve it as the bottom rung during the alias window",
+          "trust_note": "retired — renamed to `tier:micro` (ADR 2026-12-20); never provisioned",
+          "lifecycle_note": "rename the label in place to `tier:micro` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate tier:local=tier:micro`"
         }
       ]
     },
@@ -770,8 +779,8 @@
       "color": "7057FF",
       "values": [
         {
-          "value": "tier:orchestrator:local",
-          "description": "Tier override: pin the orchestrator to local — self-hosted endpoint first"
+          "value": "tier:orchestrator:micro",
+          "description": "Tier override: pin the orchestrator to micro — smallest qualified model"
         },
         {
           "value": "tier:orchestrator:economy",
@@ -790,8 +799,16 @@
           "description": "Tier override: pin the orchestrator to apex — mythos-class leading edge"
         },
         {
-          "value": "tier:implementer:local",
-          "description": "Tier override: pin the implementer to local — self-hosted endpoint first"
+          "value": "tier:orchestrator:local",
+          "description": "Tier override: deprecated spelling of tier:orchestrator:micro",
+          "retired": true,
+          "writer_note": "nobody — renamed",
+          "trust_note": "retired — renamed to `tier:orchestrator:micro` (ADR 2026-12-20); never provisioned",
+          "lifecycle_note": "rename the label in place to `tier:orchestrator:micro` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate tier:orchestrator:local=tier:orchestrator:micro`"
+        },
+        {
+          "value": "tier:implementer:micro",
+          "description": "Tier override: pin the implementer to micro — smallest qualified model"
         },
         {
           "value": "tier:implementer:economy",
@@ -810,8 +827,16 @@
           "description": "Tier override: pin the implementer to apex — mythos-class leading edge"
         },
         {
-          "value": "tier:reviewer:local",
-          "description": "Tier override: pin the reviewer to local — self-hosted endpoint first"
+          "value": "tier:implementer:local",
+          "description": "Tier override: deprecated spelling of tier:implementer:micro",
+          "retired": true,
+          "writer_note": "nobody — renamed",
+          "trust_note": "retired — renamed to `tier:implementer:micro` (ADR 2026-12-20); never provisioned",
+          "lifecycle_note": "rename the label in place to `tier:implementer:micro` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate tier:implementer:local=tier:implementer:micro`"
+        },
+        {
+          "value": "tier:reviewer:micro",
+          "description": "Tier override: pin the reviewer to micro — smallest qualified model"
         },
         {
           "value": "tier:reviewer:economy",
@@ -830,8 +855,16 @@
           "description": "Tier override: pin the reviewer to apex — mythos-class leading edge"
         },
         {
-          "value": "tier:challenger:local",
-          "description": "Tier override: pin the challenger to local — self-hosted endpoint first"
+          "value": "tier:reviewer:local",
+          "description": "Tier override: deprecated spelling of tier:reviewer:micro",
+          "retired": true,
+          "writer_note": "nobody — renamed",
+          "trust_note": "retired — renamed to `tier:reviewer:micro` (ADR 2026-12-20); never provisioned",
+          "lifecycle_note": "rename the label in place to `tier:reviewer:micro` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate tier:reviewer:local=tier:reviewer:micro`"
+        },
+        {
+          "value": "tier:challenger:micro",
+          "description": "Tier override: pin the challenger to micro — smallest qualified model"
         },
         {
           "value": "tier:challenger:economy",
@@ -850,8 +883,16 @@
           "description": "Tier override: pin the challenger to apex — mythos-class leading edge"
         },
         {
-          "value": "tier:integrator:local",
-          "description": "Tier override: pin the integrator to local — self-hosted endpoint first"
+          "value": "tier:challenger:local",
+          "description": "Tier override: deprecated spelling of tier:challenger:micro",
+          "retired": true,
+          "writer_note": "nobody — renamed",
+          "trust_note": "retired — renamed to `tier:challenger:micro` (ADR 2026-12-20); never provisioned",
+          "lifecycle_note": "rename the label in place to `tier:challenger:micro` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate tier:challenger:local=tier:challenger:micro`"
+        },
+        {
+          "value": "tier:integrator:micro",
+          "description": "Tier override: pin the integrator to micro — smallest qualified model"
         },
         {
           "value": "tier:integrator:economy",
@@ -868,6 +909,14 @@
         {
           "value": "tier:integrator:apex",
           "description": "Tier override: pin the integrator to apex — mythos-class leading edge"
+        },
+        {
+          "value": "tier:integrator:local",
+          "description": "Tier override: deprecated spelling of tier:integrator:micro",
+          "retired": true,
+          "writer_note": "nobody — renamed",
+          "trust_note": "retired — renamed to `tier:integrator:micro` (ADR 2026-12-20); never provisioned",
+          "lifecycle_note": "rename the label in place to `tier:integrator:micro` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate tier:integrator:local=tier:integrator:micro`"
         }
       ]
     },

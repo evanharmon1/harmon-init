@@ -1708,6 +1708,14 @@ challenge`/`task review` round — see AGENTS.md's shepherd section):
   `rigor_order` already has — previously only non-empty was checked, so a
   reversed or truncated list resolved with no error and could silently
   select a weaker tier or drop a required escalation rung.
+  *Amended by ADR 2026-12-20:* the bottom rung is now `micro`, a capability
+  (the smallest qualified model) independent of where the model runs, so
+  the canonical ladder is `[micro, economy, standard, frontier, apex]`.
+  The previous ladder, with `local` at the bottom, is still accepted and
+  resolves as before; `local` is a deprecated alias for the bottom rung
+  (removal tracked by #2299). The role-tier enums in these schemas accept
+  both spellings and describe `local` as deprecated. A `tier_order` naming
+  both spellings, or either one above the bottom, is refused.
 - **A rigor-level convergence override may add/remove a flat leaf beside
   an untouched nested `any`/`all` node** — narrowing the earlier
   all-or-nothing refusal (any list containing a nested entry anywhere, in
