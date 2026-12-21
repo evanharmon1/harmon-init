@@ -48,7 +48,8 @@
         "round_docs": { "type": "string" },
         "secret_scan": { "type": "string" },
         "pre_pr": { "type": "string" },
-        "docs_only_paths": { "$ref": "#/$defs/strings" }
+        "docs_only_paths": { "$ref": "#/$defs/strings" },
+        "max_concurrent_full_gates": { "type": "integer", "minimum": 1, "maximum": 100 }
       }
     },
     "convergence": {
@@ -291,7 +292,8 @@
         "integration": { "type": "integer", "minimum": 0 },
         "remediation": { "type": "integer", "minimum": 0 },
         "min_rounds": { "type": "integer", "minimum": 0 },
-        "wall_clock_min": { "type": "integer", "minimum": 1 }
+        "wall_clock_min": { "type": "integer", "minimum": 1 },
+        "full_gate_runs": { "type": "integer", "minimum": 1, "maximum": 100 }
       }
     },
     "round_profiles": {

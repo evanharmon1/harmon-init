@@ -49,6 +49,14 @@ V2_CASE_KEYS = {
 }
 
 
+class _MissingKey:
+    def __repr__(self) -> str:
+        return "<missing>"
+
+
+_MISSING = _MissingKey()
+
+
 def fail(message: str) -> None:
     print(f"FAIL: {message}", file=sys.stderr)
 
@@ -272,7 +280,21 @@ def v2_normalize(resolved: dict, sources: dict, basis: str) -> dict:
             "cache": issue.get("cache"),
         },
         "pin": {"status": resolved["pin"]["status"]},
-        "rounds": {"min_rounds": resolved["rounds"].get("min_rounds")},
+        "rounds": {
+            "min_rounds": resolved["rounds"].get("min_rounds"),
+            "full_gate_runs": (
+                resolved["rounds"]["full_gate_runs"]
+                if "full_gate_runs" in resolved["rounds"]
+                else _MISSING
+            ),
+        },
+        "gates": {
+            "max_concurrent_full_gates": (
+                resolved["gates"]["max_concurrent_full_gates"]
+                if "max_concurrent_full_gates" in resolved["gates"]
+                else _MISSING
+            ),
+        },
         "stages": {
             stage: {
                 "finders": entry.get("finders"),
@@ -288,8 +310,23 @@ def v2_normalize(resolved: dict, sources: dict, basis: str) -> dict:
         },
         "session_defaults": resolved["session_defaults"],
         "disclosures": sorted(
-            ({"code": item["code"], "role": item["role"]} for item in resolved["disclosures"]),
-            key=lambda item: (item["code"], V2_ROLES.index(item["role"])),
+            (
+                {"code": item["code"], "role": item["role"]}
+                if "role" in item
+                else {
+                    "code": item["code"],
+                    "setting": item["setting"],
+                    "value": item["value"],
+                    "baseline": item["baseline"],
+                    "source": item["source"],
+                }
+                for item in resolved["disclosures"]
+            ),
+            key=lambda item: (
+                (0, item["code"], V2_ROLES.index(item["role"]))
+                if "role" in item
+                else (1, item["code"], item.get("setting", ""))
+            ),
         ),
     }
 
@@ -479,6 +516,13 @@ def run_v2(repo: Path, fixture: dict, config: Path, reader: Path | None = None) 
             )
         ):
             errors.append({"code": "invalid_value", "subject": invalid.group(1)})
+        elif result.returncode == 1 and (
+            bounded := re.search(
+                r'devflow-policy: (\[[^\]\s]+\]): "([a-z_]+)" must be an integer between \d+ and \d+',
+                result.stderr,
+            )
+        ):
+            errors.append({"code": "invalid_value", "subject": f"{bounded.group(1)}.{bounded.group(2)}"})
         elif result.returncode == 1 and (
             unknown := re.search(
                 r'devflow-policy: (\[[^\]\s]+\](?:\.[a-z_]+)?) contains unknown key\(s\): "([a-z0-9_]+)"',

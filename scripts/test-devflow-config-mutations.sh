@@ -131,6 +131,14 @@ rejects session-defaults-cadence-zero replace_in_table session_defaults 'status_
 rejects session-defaults-cadence-too-large replace_in_table session_defaults 'status_board_cadence_minutes = 30' 'status_board_cadence_minutes = 1441'
 rejects session-defaults-always-ask-drops-mandatory replace_in_table session_defaults 'always_ask                   = ["scope-changes", "cap-overrides"]   # (all-of)' 'always_ask                   = ["scope-changes"]'
 rejects session-defaults-teardown-invalid-pairing replace_in_table session_defaults 'teardown_after_merge         = { branches = true, worktrees = true, tabs = true }' 'teardown_after_merge         = { branches = true, worktrees = false, tabs = true }'
+# Gate budget and concurrency keys (harmon-init#2291): optional bounded integers
+# 1..100 on [rounds.*].full_gate_runs and [gates].max_concurrent_full_gates.
+rejects full-gate-runs-zero replace_in_table rounds.standard 'wall_clock_min = 720' $'wall_clock_min = 720\nfull_gate_runs = 0'
+rejects full-gate-runs-too-large replace_in_table rounds.standard 'wall_clock_min = 720' $'wall_clock_min = 720\nfull_gate_runs = 101'
+rejects full-gate-runs-fractional replace_in_table rounds.standard 'wall_clock_min = 720' $'wall_clock_min = 720\nfull_gate_runs = 1.5'
+rejects max-concurrent-full-gates-zero replace_in_table gates 'round_code      = "verify"' $'round_code      = "verify"\nmax_concurrent_full_gates = 0'
+rejects max-concurrent-full-gates-too-large replace_in_table gates 'round_code      = "verify"' $'round_code      = "verify"\nmax_concurrent_full_gates = 101'
+rejects max-concurrent-full-gates-string replace_in_table gates 'round_code      = "verify"' $'round_code      = "verify"\nmax_concurrent_full_gates = "1"'
 
 # Exercise the shipped JS parser directly. Python's tomllib also rejects
 # these mutations in test-devflow-config.sh, but that would let a regression
@@ -204,6 +212,12 @@ rejects_reader session-defaults-cadence-fractional replace_in_table session_defa
 rejects_reader session-defaults-always-ask-drops-mandatory replace_in_table session_defaults 'always_ask                   = ["scope-changes", "cap-overrides"]   # (all-of)' 'always_ask                   = ["scope-changes"]'
 rejects_reader session-defaults-teardown-branches-without-worktrees replace_in_table session_defaults 'teardown_after_merge         = { branches = true, worktrees = true, tabs = true }' 'teardown_after_merge         = { branches = true, worktrees = false, tabs = true }'
 rejects_reader session-defaults-teardown-default-branches-without-worktrees replace_in_table session_defaults 'teardown_after_merge         = { branches = true, worktrees = true, tabs = true }' 'teardown_after_merge         = { worktrees = false }'
+rejects_reader full-gate-runs-zero replace_in_table rounds.standard 'wall_clock_min = 720' $'wall_clock_min = 720\nfull_gate_runs = 0'
+rejects_reader full-gate-runs-too-large replace_in_table rounds.standard 'wall_clock_min = 720' $'wall_clock_min = 720\nfull_gate_runs = 101'
+rejects_reader full-gate-runs-dormant-invalid replace_in_table rounds.light 'wall_clock_min = 360' $'wall_clock_min = 360\nfull_gate_runs = 0'
+rejects_reader max-concurrent-full-gates-zero replace_in_table gates 'round_code      = "verify"' $'round_code      = "verify"\nmax_concurrent_full_gates = 0'
+rejects_reader max-concurrent-full-gates-too-large replace_in_table gates 'round_code      = "verify"' $'round_code      = "verify"\nmax_concurrent_full_gates = 101'
+rejects_reader max-concurrent-full-gates-string replace_in_table gates 'round_code      = "verify"' $'round_code      = "verify"\nmax_concurrent_full_gates = "1"'
 
 # [session_defaults] is optional: deleting the table resolves cleanly to the
 # documented defaults.
@@ -522,6 +536,8 @@ printf '%s' "$historical_resolved" | jq -e '
     .rigor.tier_escalation == true and
     .rounds.wall_clock_min == 77 and
     .rounds.integration_exempt == 0 and
+    (.rounds | has("full_gate_runs")) and .rounds.full_gate_runs == null and
+    (.gates | has("max_concurrent_full_gates")) and .gates.max_concurrent_full_gates == null and
     .breadth == {policy:"v1:bounded", max_agent_runs:7, max_parallel_agents:2} and
     .roles.orchestrator.tier == "local" and
     .roles.implementer.tier == "local" and
@@ -567,7 +583,9 @@ legacy_resolved="$(node scripts/devflow-policy.mjs resolve \
 printf '%s' "$legacy_resolved" | jq -e '
     .source == "merge-base-historical-decode:legacy" and
     .rounds.integration == 4 and
-    .rounds.integration_exempt == 0
+    .rounds.integration_exempt == 0 and
+    (.rounds | has("full_gate_runs")) and .rounds.full_gate_runs == null and
+    (.gates | has("max_concurrent_full_gates")) and .gates.max_concurrent_full_gates == null
 ' >/dev/null || {
     echo "FAIL: legacy merge-base decode must resolve integration_exempt to 0" >&2
     exit 1
@@ -583,7 +601,9 @@ absent_resolved="$(node scripts/devflow-policy.mjs resolve \
     --json)"
 printf '%s' "$absent_resolved" | jq -e '
     .rounds.integration_exempt == .rounds.integration and
-    .rounds.integration_exempt > 0
+    .rounds.integration_exempt > 0 and
+    (.rounds | has("full_gate_runs")) and .rounds.full_gate_runs == null and
+    (.gates | has("max_concurrent_full_gates")) and .gates.max_concurrent_full_gates == null
 ' >/dev/null || {
     echo "FAIL: absent-policy fallback must expose integration_exempt == integration" >&2
     exit 1

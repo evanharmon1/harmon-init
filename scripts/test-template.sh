@@ -2873,6 +2873,16 @@ policy_text = pathlib.Path(".devflow.toml").read_text()
 assert "## Session defaults" in guide_text
 assert "session end condition is a per-slate answer" in " ".join(guide_text.split())
 assert "[session_defaults]" in agents_text
+# Gate budget and concurrency keys (harmon-init#2291): rendered defaults leave
+# both keys unset (unbounded), while schema, policy comments, guide and agent
+# instructions document both.
+for rounds in policy["rounds"].values():
+    assert "full_gate_runs" not in rounds
+assert "max_concurrent_full_gates" not in policy["gates"]
+assert "full_gate_runs" in policy_text and "max_concurrent_full_gates" in policy_text
+assert "full_gate_runs" in schema_text and "max_concurrent_full_gates" in schema_text
+assert "full_gate_runs" in guide_text and "max_concurrent_full_gates" in guide_text
+assert "full_gate_runs" in agents_text and "max_concurrent_full_gates" in agents_text
 for retired in ("end_condition", "end_merge_ready_count", "end_wall_clock_minutes"):
     assert retired not in policy_text
     assert retired not in schema_text

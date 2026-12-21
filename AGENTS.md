@@ -391,6 +391,23 @@ Binding on every stage, skill, and harness, whatever rigor resolved:
   `[gates]` names them (`verify` for a code push, `check` for a docs-only one,
   `security:secrets` always, `security` before the draft PR); the `pre-push`
   hook runs what it can, otherwise run them yourself. `task ci` stays on demand.
+  When the resolved `[rounds.*].full_gate_runs` budget is spent and the issue's
+  last full gate run concluded **green**, a fix commit the agent pushes itself
+  may pass the lighter gate instead — `[gates].round_docs`, targeted tests for
+  the touched files, then `[gates].secret_scan`, on a clean tree — but only
+  where `[gates].round_docs` names a different target than `[gates].round_code`
+  and the PR's required CI will run the full gate on that exact head, and with
+  a PR-body disclosure naming the commit the last full gate ran on and what
+  changed since.
+  Once the budget is spent, every other code push keeps the full round gate or
+  stops and asks the operator: for
+  example a PR whose required gate jobs are skipped (an untrusted fork PR), a
+  push carrying a base merge (the catch-up rule below), or a push through the
+  review stage's round-push broker (`review/assets/push-fix-round.sh`), which
+  runs `[gates].round_code` on every code diff because it does not read
+  `full_gate_runs`, unless an attributable operator instruction for the run says
+  how that fix is pushed. A spent budget after a red or indeterminate full gate
+  is a blocker; a lighter gate never clears it.
   A head move GitHub makes at your request (the catch-up below) authors no
   bytes; the handoff check's CI condition on the new head governs it instead.
 - **Catch a behind PR up on the server, at the gate.** When the base merges
@@ -729,8 +746,16 @@ back to `default_strategy` with a warning rather than guessing. A
 than guessed at.
 
 The selected `[rounds.*]` table supplies independent `challenge`, `review`,
-`integration`, and `remediation` ceilings plus `min_rounds` and the run's
-wall-clock ceiling. Challenge and review bound confidence passes;
+`integration`, and `remediation` ceilings plus `min_rounds`, the run's
+wall-clock ceiling, and an optional `full_gate_runs` ceiling (integer `1..100`;
+absent = unbounded). `[gates]` supplies the round/pre-PR target names,
+`docs_only_paths`, and an optional slate-wide `max_concurrent_full_gates`
+ceiling (integer `1..100`; absent = unbounded). Both gate-budget keys govern
+how often and how concurrently the full definition-of-done gate
+(`[gates].round_code`) runs: they are policy ceilings followed by the
+orchestrator and agents, governed by the merge-base rule, and never a verdict —
+a full gate that last ran red or indeterminate stays red, and required CI checks
+on the PR remain authoritative. Challenge and review bound confidence passes;
 `integration` bounds current-head Codex review cycles; `remediation` bounds
 integration-stage fix pushes. A server-side catch-up (update-branch) is not a
 fix push and spends no `remediation` round, though it still owes `carry` or a
@@ -1150,7 +1175,8 @@ run, and nothing waits on it.
 3. Fix only confirmed findings; add or improve regression tests where
    appropriate.
 4. Explain why any rejected finding is incorrect or irrelevant.
-5. Re-run `task verify` (and the other relevant gates) after fixes.
+5. Re-run the round gate (`task verify`, or the lighter gate where the
+   spent-budget rule above permits it) and the other relevant gates after fixes.
 6. Post the stage ledger for the round (§ "Stage Ledger"), then finish the
    round with an adjudication table — at minimum finding →
    reviewer priority → **adjudicated** priority → classification → evidence →

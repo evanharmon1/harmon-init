@@ -193,6 +193,41 @@ for rel_path in [
             fail(f"{rel_path} must not mention retired session key {retired}")
 print("[session_defaults] schema and retired-key checks OK")
 
+# Gate budget and concurrency keys (harmon-init#2291 / harmon-devkit#2502):
+# [rounds.*].full_gate_runs and [gates].max_concurrent_full_gates are optional
+# bounded integers in 1..100; absent = unbounded.
+round_schema = schema["$defs"]["round_profile"]
+gates_schema = schema["properties"]["gates"]
+if round_schema["properties"].get("full_gate_runs") != {"type": "integer", "minimum": 1, "maximum": 100}:
+    fail("v2 schema must define [rounds.*].full_gate_runs as integer 1..100")
+if "full_gate_runs" in round_schema["required"]:
+    fail("v2 schema must keep [rounds.*].full_gate_runs optional")
+if gates_schema["properties"].get("max_concurrent_full_gates") != {"type": "integer", "minimum": 1, "maximum": 100}:
+    fail("v2 schema must define [gates].max_concurrent_full_gates as integer 1..100")
+if "max_concurrent_full_gates" in gates_schema["required"]:
+    fail("v2 schema must keep [gates].max_concurrent_full_gates optional")
+if "max_concurrent_full_gates" in schema["$defs"]["run_gate_overrides"]["properties"]:
+    fail("v2 schema must not admit max_concurrent_full_gates under [run.<name>.gates]")
+sample_round = {"challenge": 1, "review": 1, "integration": 1, "remediation": 1, "min_rounds": 1, "wall_clock_min": 60}
+sample_gates = {"round_code": "verify", "round_docs": "check", "secret_scan": "security:secrets", "pre_pr": "security", "docs_only_paths": ["docs/**"]}
+for ok_val in (1, 1.0, 50, 100):
+    try:
+        validate_schema({**sample_round, "full_gate_runs": ok_val}, round_schema, schema, "[rounds.sample]")
+        validate_schema({**sample_gates, "max_concurrent_full_gates": ok_val}, gates_schema, schema, "[gates]")
+    except ValueError as err:
+        fail(f"schema refused valid gate-budget value {ok_val!r}: {err}")
+for bad_val in (0, -1, 101, 1.5, "1", True, None):
+    for label, candidate, target_schema in (
+        ("full_gate_runs", {**sample_round, "full_gate_runs": bad_val}, round_schema),
+        ("max_concurrent_full_gates", {**sample_gates, "max_concurrent_full_gates": bad_val}, gates_schema),
+    ):
+        try:
+            validate_schema(candidate, target_schema, schema, label)
+        except ValueError:
+            continue
+        fail(f"schema accepted invalid {label} value {bad_val!r}")
+print("gate-budget schema cases OK")
+
 floor_match = re.search(r'^_min_harmon_devkit_skills: "v(\d+)\.(\d+)\.(\d+)"$', (root / "copier.yml").read_text(), re.M)
 if not floor_match or tuple(map(int, floor_match.groups())) < (0, 83, 1):
     fail("[session_defaults] without retired end-condition keys requires harmon-devkit skills v0.83.1 or newer")
@@ -326,6 +361,8 @@ for rel, text in policy_text.items():
         value = cfg["gates"].get(key)
         if not isinstance(value, str) or " " in value or "/" in value or not re.search(rf"^  {re.escape(value)}:", taskfile, re.M): fail(f"{rel}: gates.{key} must be a Taskfile target")
     if not cfg["gates"].get("docs_only_paths"): fail(f"{rel}: docs_only_paths must be non-empty")
+    if "max_concurrent_full_gates" in cfg["gates"]:
+        fail(f"{rel}: shipped default must leave gates.max_concurrent_full_gates unset (unbounded)")
     if set(cfg["role"]) != roles: fail(f"{rel}: role tables must match registry roles")
     for role, value in cfg["role"].items():
         if value["tier"] not in tiers or not set(value["families"]) <= families or not set(value.get("harnesses", [])) <= harnesses: fail(f"{rel}: role.{role} has unresolved preferences")
@@ -408,6 +445,10 @@ with tempfile.TemporaryDirectory() as tmp:
                 f"{label}: rounds.integration_exempt ({resolved_rounds['integration_exempt']}) "
                 f"must equal integration ({resolved_rounds['integration']})"
             )
+        if resolved_rounds.get("full_gate_runs") is not None:
+            fail(f"{label}: default rounds.full_gate_runs must resolve to null, got {resolved_rounds.get('full_gate_runs')!r}")
+        if resolved_policy["gates"].get("max_concurrent_full_gates") is not None:
+            fail(f"{label}: default gates.max_concurrent_full_gates must resolve to null, got {resolved_policy['gates'].get('max_concurrent_full_gates')!r}")
 
 schema = json.loads((root / ".devflow.schema.json").read_text())
 if schema["properties"]["schema_version"]["const"] != 2: fail("v2 schema const missing")
@@ -678,6 +719,92 @@ for (const reader of [root, vendored]) {
   }
 }
 console.log('session_defaults root and vendored reader parity cases OK')
+JS
+
+# Gate budget and concurrency keys (harmon-init#2291 / harmon-devkit#2502):
+# the root reader fork and the vendored harmon-devkit >= v0.84.0 reader must
+# resolve, override, disclose, and refuse the exact same inputs.
+node --input-type=module <<'JS'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { parseToml } from './scripts/lib/toml-lite.mjs'
+import * as root from './scripts/devflow-policy.mjs'
+import * as vendored from './.claude/skills/dev-flow-support/assets/devflow-policy.mjs'
+const base = parseToml(readFileSync('.devflow.toml', 'utf8'))
+const clone = () => structuredClone(base)
+assert.equal(root.FULL_GATE_RUNS_MIN, vendored.FULL_GATE_RUNS_MIN)
+assert.equal(root.FULL_GATE_RUNS_MAX, vendored.FULL_GATE_RUNS_MAX)
+assert.equal(root.MAX_CONCURRENT_FULL_GATES_MIN, vendored.MAX_CONCURRENT_FULL_GATES_MIN)
+assert.equal(root.MAX_CONCURRENT_FULL_GATES_MAX, vendored.MAX_CONCURRENT_FULL_GATES_MAX)
+for (const reader of [root, vendored]) {
+  const defaultResolved = reader.resolvePolicy(clone())
+  assert.equal(defaultResolved.rounds.full_gate_runs, null)
+  assert.equal(defaultResolved.gates.max_concurrent_full_gates, null)
+  const absentResolved = reader.resolveAbsentPolicy()
+  assert.equal(absentResolved.rounds.full_gate_runs, null)
+  assert.equal(absentResolved.gates.max_concurrent_full_gates, null)
+  for (const val of [1, 100]) {
+    const doc = clone()
+    doc.rounds.standard.full_gate_runs = val
+    doc.gates.max_concurrent_full_gates = val
+    const res = reader.resolvePolicy(doc)
+    assert.equal(res.rounds.full_gate_runs, val)
+    assert.equal(res.gates.max_concurrent_full_gates, val)
+  }
+  const mergeBase = clone()
+  mergeBase.rounds.standard.full_gate_runs = 2
+  mergeBase.gates.max_concurrent_full_gates = 3
+  const branch = clone()
+  branch.rounds.standard.full_gate_runs = 50
+  branch.gates.max_concurrent_full_gates = 50
+  const mbRes = reader.resolvePolicy(branch, { mergeBaseDoc: mergeBase })
+  assert.equal(mbRes.rounds.full_gate_runs, 2)
+  assert.equal(mbRes.gates.max_concurrent_full_gates, 3)
+  const overridden = reader.resolvePolicy(clone(), { fullGateRuns: 1, maxConcurrentFullGates: 2 })
+  assert.equal(overridden.rounds.full_gate_runs, 1)
+  assert.equal(overridden.gates.max_concurrent_full_gates, 2)
+  assert.deepEqual(
+    overridden.disclosures.filter((d) => d.code === 'gate-budget-override'),
+    [
+      { code: 'gate-budget-override', setting: 'full_gate_runs', value: '1', baseline: 'unbounded', source: 'operator' },
+      { code: 'gate-budget-override', setting: 'max_concurrent_full_gates', value: '2', baseline: 'unbounded', source: 'operator' },
+    ],
+  )
+  for (const bad of [0, -1, 101, 1.5, '1', true, null]) {
+    let doc = clone()
+    doc.rounds.standard.full_gate_runs = bad
+    assert.throws(() => reader.resolvePolicy(doc), reader.PolicyError)
+    doc = clone()
+    doc.gates.max_concurrent_full_gates = bad
+    assert.throws(() => reader.resolvePolicy(doc), reader.PolicyError)
+    assert.throws(() => reader.resolvePolicy(clone(), { fullGateRuns: bad }), reader.PolicyError)
+    assert.throws(() => reader.resolvePolicy(clone(), { maxConcurrentFullGates: bad }), reader.PolicyError)
+  }
+  const badRunGate = clone()
+  badRunGate.run['standardize-repo'].gates = { max_concurrent_full_gates: 1 }
+  assert.throws(() => reader.resolvePolicy(badRunGate), reader.PolicyError)
+}
+for (const scriptPath of ['scripts/devflow-policy.mjs', '.claude/skills/dev-flow-support/assets/devflow-policy.mjs']) {
+  const textOut = execFileSync('node', [scriptPath, 'resolve', '--policy', '.devflow.toml', '--registry', 'agent-registry.json', '--taskfile-dir', '.'], { encoding: 'utf8' })
+  assert.match(textOut, /full_gate_runs=unbounded/)
+  assert.match(textOut, /max_concurrent_full_gates=unbounded/)
+  const overrideOut = execFileSync('node', [scriptPath, 'resolve', '--policy', '.devflow.toml', '--registry', 'agent-registry.json', '--taskfile-dir', '.', '--full-gate-runs', '1', '--max-concurrent-full-gates', '2'], { encoding: 'utf8' })
+  assert.match(overrideOut, /full_gate_runs=1/)
+  assert.match(overrideOut, /max_concurrent_full_gates=2/)
+  for (const flag of ['--full-gate-runs', '--max-concurrent-full-gates']) {
+    for (const badArg of ['0', '101', '-1', '1.5', 'abc']) {
+      let exitStatus = 0
+      try {
+        execFileSync('node', [scriptPath, 'resolve', '--policy', '.devflow.toml', flag, badArg], { stdio: 'pipe' })
+      } catch (err) {
+        exitStatus = err.status
+      }
+      assert.equal(exitStatus, 2, `${scriptPath} ${flag} ${badArg} must exit 2, got ${exitStatus}`)
+    }
+  }
+}
+console.log('gate-budget root and vendored reader parity cases OK')
 JS
 
 # Per-reviewer settings must resolve identically in the root and pinned readers.
