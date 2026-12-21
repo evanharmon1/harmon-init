@@ -20,10 +20,10 @@ compatibility artifact. `.devflow-conformance-v2.json` is the corpus for v2
 readers.
 
 The reference reader is `scripts/devflow-policy.mjs` (where a repository carries
-one; it reads schema v2 only). A generated repository that enables
-`use_skills_sync` with the `universal` category receives the vendored reader at
-`.claude/skills/dev-flow-support/assets/devflow-policy.mjs`; without both,
-neither reader path is present. Each reader parses TOML, accepts
+one; it reads schema v2 only). A generated repository has the vendored reader at
+`.claude/skills/dev-flow-support/assets/devflow-policy.mjs` only after
+`task sync:skills` vendors the `universal` category (`use_skills_sync`); a fresh
+render does not contain it. Each reader parses TOML, accepts
 an already-authorized rigor/strategy request, resolves the selected profile,
 and cross-validates registry and Taskfile references. It deliberately does not
 authenticate GitHub actors, read labels, reconcile label conflicts, or arm a
@@ -170,12 +170,11 @@ overrides (`--add-finder`, `--select-finder`, `--finder-overrides`, and
 `--run-id`, exit 2).
 
 The merge-base rule below applies to v3 unchanged. The merge base governs with
-every operator selection, whichever shape each document is. A branch policy of
-the same shape is validated under those selections except `--finder-evidence`,
-which applies only to the governing policy (so candidate checks cover
-configured lists and registry references, not machine availability); one of the
-other shape is validated with none of them, because they name the governing
-document's tables.
+every operator selection, whichever shape each document is. A candidate policy
+omits `--finder-evidence` (machine availability applies only to the governing
+policy). A candidate of the other shape also omits the selection options
+(`SELECTION_OPTIONS`, removed by `candidateOptions` in the vendored
+`devflow-policy.mjs`); every other input reaches it unchanged.
 A branch that moves the policy to v3 therefore resolves the merge base's v2
 values, and `--run` or `--breadth` reaches that v2 base. A v3 candidate's
 `finder-list-short` warnings and registry finder validation errors appear under
@@ -185,12 +184,9 @@ under `on_shortfall = "refuse"`) still refuse with exit 1 and emit no
 `branch_cross_validation`. Only the governing registry can constrain the run's
 selection or supply its prompt paths.
 
-That holds only when the merge base already contains a reader with v3 support
-(for example, `v0.83.1` already validates a v3 candidate under a v2 base with
-exit 3 and `branch_cross_validation`). A v3 migration branch whose merge base
-carries a reader without v3 support is refused with exit 1. Land the reader
-upgrade first and
-update the migration branch to a base that contains it. The operator-pinned
+That holds only when the merge base contains a reader with v3 support; a reader
+without v3 support resolves or refuses a v3 candidate by its own rules. Land the
+reader upgrade first and update the migration branch to a base that contains it. The operator-pinned
 reader in "First adoption" (dev-flow-support skill) applies only when the
 merge base predates the reader altogether, not to a base whose reader merely
 lacks v3 support.
