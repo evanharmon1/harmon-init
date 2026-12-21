@@ -537,6 +537,9 @@ bootstrap_exception = {
     "matchPackageNames": ["ubuntu"],
     "matchFileNames": [".github/workflows/remote-bootstrap.yml"],
     "minimumReleaseAgeBehaviour": "timestamp-optional",
+    "prBodyNotes": [
+        "Verify the proposed Ubuntu digest and its publication time on [Docker Hub](https://hub.docker.com/_/ubuntu/tags?name=24.04). Hold this PR if the digest does not match, its age is unknown, or it is less than three days old."
+    ],
 }
 for label, cfg in (("root", root_cfg), ("preset", preset_cfg), ("template", tmpl_on),
                    ("template-off", tmpl_off), ("template-no-python", tmpl_python_off)):
