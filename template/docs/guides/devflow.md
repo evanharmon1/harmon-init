@@ -20,9 +20,10 @@ compatibility artifact. `.devflow-conformance-v2.json` is the corpus for v2
 readers.
 
 The reference reader is `scripts/devflow-policy.mjs` (where a repository carries
-one; it reads schema v2 only). Generated repositories receive the policy reader
-through the vendored skills at
-`.claude/skills/dev-flow-support/assets/devflow-policy.mjs`. It parses TOML, accepts
+one; it reads schema v2 only). A generated repository that enables
+`use_skills_sync` with the `universal` category receives the vendored reader at
+`.claude/skills/dev-flow-support/assets/devflow-policy.mjs`; without both,
+neither reader path is present. Each reader parses TOML, accepts
 an already-authorized rigor/strategy request, resolves the selected profile,
 and cross-validates registry and Taskfile references. It deliberately does not
 authenticate GitHub actors, read labels, reconcile label conflicts, or arm a
@@ -82,8 +83,10 @@ into the spec's two scopes for one orchestration and one lane:
   <name>` selects it. `[profile.*]` replaces v2's `[run.*]`: a v3 file
   containing `[run.*]`, or `--run` against a v3 file, is refused with a message
   naming `[profile.*]`.
-- **`run`**: the rigor level and strategy, and the `[rounds.*]`, `[breadth.*]`
-  and `[gates.<name>]` tables the level selects, plus its checker keys under
+- **`run`**: the rigor level and strategy, the `[rounds.*]`, `[breadth.*]` and
+  `[gates.<name>]` tables the level selects (a `[profile.<name>]` can also
+  repoint `breadth`, `gates`, and `strategy` without changing `rigor`), plus
+  its checker keys under
   `run.roles` (`challenger_tier`, `reviewer_tier`, `integrator_tier`, `effort`,
   `implementer_tier_bump`). The fix-push cap is read from `[rounds.*].fix_pushes`
   and reported under that name only (alongside `full_gate_runs`, `null` when
@@ -99,12 +102,13 @@ Every value is reported as `{ "value": …, "source": … }`. The source is one 
   `[rigor.by_risk]` of the effective Risk;
 - `default`: the repository's own `[orchestration]` or `default_*` value.
 
-Operator selections (and a profile's `rigor`) record the replaced
-`{ "value": …, "source": … }` under `overrides` when the value differs:
-`--lanes <auto|n>`, `--max-in-flight <n>`, `--orchestration-rigor`, `--rigor`,
-`--strategy`, `--breadth`, `--full-gate-runs`, and
-`--max-concurrent-full-gates`. A profile replacing an orchestration value, or
-a label `strategy` or `breadth`, records no `overrides` entry. An operator
+Operator selections, label `rigor`/`strategy` selections, and a profile's
+`rigor` record the replaced `{ "value": …, "source": … }` under `overrides`
+when the value differs (`--lanes <auto|n>`, `--max-in-flight <n>`,
+`--orchestration-rigor`, `--rigor`, `--strategy`, `--breadth`,
+`--full-gate-runs`, and `--max-concurrent-full-gates`). A profile that replaces
+an orchestration value or a label `strategy` records no `overrides` entry. An
+operator
 lane count above `max_lanes` raises `max_lanes` with it, so eight lanes under
 `max_lanes = 5` means eight. An operator value wins over the profile. A profile
 replaces a different label value with a `profile-override` warning.
@@ -167,8 +171,11 @@ overrides (`--add-finder`, `--select-finder`, `--finder-overrides`, and
 
 The merge-base rule below applies to v3 unchanged. The merge base governs with
 every operator selection, whichever shape each document is. A branch policy of
-the same shape is validated under those selections; one of the other shape is
-validated with none of them, because they name the governing document's tables.
+the same shape is validated under those selections except `--finder-evidence`,
+which applies only to the governing policy (so candidate checks cover
+configured lists and registry references, not machine availability); one of the
+other shape is validated with none of them, because they name the governing
+document's tables.
 A branch that moves the policy to v3 therefore resolves the merge base's v2
 values, and `--run` or `--breadth` reaches that v2 base. A v3 candidate's
 `finder-list-short` warnings and registry finder validation errors appear under
@@ -178,9 +185,11 @@ under `on_shortfall = "refuse"`) still refuse with exit 1 and emit no
 `branch_cross_validation`. Only the governing registry can constrain the run's
 selection or supply its prompt paths.
 
-That holds only when the merge base already contains this reader. A v3
-migration branch whose merge base predates it is governed by an older reader,
-which refuses the v3 branch with exit 1. Land the reader upgrade first and
+That holds only when the merge base already contains a reader with v3 support
+(for example, `v0.83.1` already validates a v3 candidate under a v2 base with
+exit 3 and `branch_cross_validation`). A v3 migration branch whose merge base
+carries a reader without v3 support is refused with exit 1. Land the reader
+upgrade first and
 update the migration branch to a base that contains it. The operator-pinned
 reader in "First adoption" (dev-flow-support skill) applies only when the
 merge base predates the reader altogether, not to a base whose reader merely
@@ -219,8 +228,10 @@ An operator entry carries `scope` (`issue` or `orchestration`). Every
 `[rigor.by_risk]` value must name a level on `rigor_order` that has its own
 `[rigor.<level>]` table. The reader checks this on every resolution.
 
-The **effective Risk** is what the derived rigor, landing alone and the
-ultrareview recommendation read. It starts from the Risk when the orchestration
+At `v0.84.0`, the **effective Risk** derives only rigor. Landing alone and the
+ultrareview recommendation (`alone_at_risk` and `recommend_ultrareview_at_risk`
+in `run.risk.governs`) are pending consumers whose thresholds are not resolved
+yet. Effective Risk starts from the Risk when the orchestration
 started:
 
 - `--risk-at-start <risk|none>` sets that start Risk, with
@@ -228,11 +239,15 @@ started:
   set it.
 - `--risk-accepted <risk>` is the highest raise this orchestration already
   applied.
-- `--risk` is the current Risk.
+- `--risk` is the current Risk (omit `--risk` for an unset Risk; `--risk none`
+  is read as unknown, not as removal).
 
 A raise, by Risk rank alone, applies at once. A fall below the higher of the
 start Risk and the accepted Risk is a decrease. It is ignored until
-`--risk-decrease-confirmed <risk|none>` names the current value. An issue with
+`--risk-decrease-confirmed <risk|none>` names the current value; because the
+reader keeps no confirmed baseline, keep passing it on every resolution while
+the current Risk still equals the confirmed value and drop it when Risk
+changes. An issue with
 no Risk at the start ran at `default_rigor`. A first Risk that derives a lower
 level therefore holds the rigor at `default_rigor` until the maintainer
 confirms that Risk with `--risk-decrease-confirmed` naming that Risk (when Risk
@@ -252,14 +267,19 @@ opening announcement and the exceptions report must show:
 - `risk-start-missing`: no start Risk was supplied, so a decrease cannot be
   detected. This one is also reported as indeterminate.
 
-The rigor flags are refused against a policy that is not v3. `--closure` passes
-them only to a reader carrying the `devflow-rigor-by-risk-v1` marker.
+The six v3 rigor inputs (`--orchestration-rigor`, `--risk-at-start`,
+`--risk-at-start-actor`, `--risk-at-start-trusted`, `--risk-accepted`, and
+`--risk-decrease-confirmed`) are refused against a policy that is not v3, and
+`--closure` passes them only to a reader carrying the
+`devflow-rigor-by-risk-v1` marker (`--rigor`, `--rigor-source`, and `--risk`
+also resolve against v2 and do not use that marker).
 `tier-inputs.mjs` translates `risk_at_start`, `risk_accepted`,
 `risk_decrease_confirmed` and `operator.orchestration_rigor` into these flags.
 
 ## Resolution
 
-Resolve rigor and strategy in this order:
+Under schema v2 (for v3 see "Schema v3 (in progress)" above), resolve rigor and
+strategy in this order:
 
 1. explicit, attributable operator instruction;
 2. trusted `rigor:*` or `strategy:*` issue labels;
@@ -320,7 +340,7 @@ branch-controlled module and its imports had already loaded.
 
 ## Rigor profiles
 
-Each `[rigor.<level>]` profile points to:
+Under schema v2, each `[rigor.<level>]` profile points to:
 
 - one `[rounds.*]` policy;
 - one `[breadth.*]` envelope;
@@ -393,7 +413,7 @@ for consumers that need the Tier alone.
 
 ## Rounds and convergence
 
-The selected `[rounds.*]` table supplies separate ceilings for:
+Under schema v2, the selected `[rounds.*]` table supplies separate ceilings for:
 
 - `challenge`: adversarial confidence passes;
 - `review`: verification confidence passes;
@@ -481,15 +501,18 @@ Both v2 and v3 check whether the strategy fits the numeric limits; consumers
 report the incompatibility rather than substitute another topology or widen the
 envelope. For `lead-and-workers`, v2 counts the lane lead while v3 excludes it
 from both limits; for `independent-proposals`, both versions count every
-proposer and add one run only for synthesis. V2 also checks council's
+proposer and add one run only for synthesis. For v2, the repository's own
+reference reader (`scripts/devflow-policy.mjs`) checks council's
 distinct-family requirement against the configured implementation pool, the
-implementer role's eligible families and tier, and the registry. V3 does not
-yet check that requirement. Confidence passes spend the rounds envelope rather
-than decrementing implementation breadth. The repository's own reference
-reader (`scripts/devflow-policy.mjs`, not shipped to generated repositories)
-still enforces a numeric retry allowance covering each configured primary
-finder's one retry for v2; the vendored `dev-flow-support` reader excludes
-confidence passes from that check for both v2 and v3.
+implementer role's eligible families and tier, and the registry; the vendored
+`dev-flow-support` reader counts only fixed-family harnesses in the
+implement-stage pool and checks neither the implementer's eligible families nor
+tier. V3 does not yet check that requirement. Confidence passes spend the rounds
+envelope rather than decrementing implementation breadth. The repository's own
+reference reader (`scripts/devflow-policy.mjs`, not shipped to generated
+repositories) still enforces a numeric retry allowance covering each configured
+primary finder's one retry for v2; the vendored `dev-flow-support` reader
+excludes confidence passes from that check for both v2 and v3.
 
 Optional `[spend.*]` tables are declarative ceilings, selected by an optional
 `spend` pointer on each `[rigor.*]` profile. A missing pointer or measurement
@@ -559,10 +582,12 @@ read the same text. All four keys are optional and every value is a string:
 
 Unknown keys are refused. The table cannot be named `[review]`: a non-empty
 `[review]` table is a v1 marker, and a v2 file carrying one is refused as
-mixed. The reader never opens the file; it projects the table as
-`review_guidelines` in its JSON (every key present, unset keys `null`; the
-whole object `null` when the table is absent) and names the source on its
-`review guidelines:` text line. The caller reads the table and the file from
+mixed. The reference reader (`scripts/devflow-policy.mjs`, where present) validates
+this table, never opens the file, projects it as `review_guidelines` in its
+JSON (every key present, unset keys `null`; the whole object `null` when the
+table is absent), and names the source on its `review guidelines:` text line.
+The vendored `dev-flow-support` reader at `v0.84.0` does not validate or
+project this table. The caller reads the table and the file from
 the review's **base revision**, never the reviewed tree
 (`scripts/codex-review.sh`; see `docs/guides/codex-review.md`), and a branch
 that edits `.devflow.toml` is already governed by the merge-base rule above.
