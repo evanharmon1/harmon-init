@@ -827,6 +827,19 @@ or widening the envelope. Council additionally requires distinct model
 families when its table says so; the resolver and registry decide whether the
 configured pool can satisfy that constraint.
 
+**Session defaults live in `[session_defaults]`.** This optional `.devflow.toml`
+table holds repository-level defaults for the start-of-session `/orchestrate`
+intake (dispatch order, slot refill, mid-session additions, usage-limit
+behavior, follow-up filing, additive always-ask triggers, lane permission
+prompts, escalation channel, post-merge teardown, retro, and status board
+cadence and style; see [`docs/guides/devflow.md`](docs/guides/devflow.md)).
+Every key is optional and resolves to its documented default when omitted. An
+operator's per-slate answer overrides the policy default and is disclosed as an
+off-default resolution in the PR body; the session end condition is a per-slate
+answer with slate done as the default, not a policy key. No value in
+`[session_defaults]` may disable a deterministic gate, a handoff-check
+condition, a policy-required follow-up filing, or a mandatory human approval.
+
 **Announce the resolved profile on entering the loop.** Include rigor and
 source; the selected rounds policy's challenge, review, integration,
 remediation, floor, and wall-clock values; the breadth envelope; all five

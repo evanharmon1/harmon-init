@@ -964,7 +964,9 @@ _tasks:
 # The reader accepts finder entries from v0.62.0; v0.63.1 is the first
 # readiness gate that builds the required set per finder. Non-Codex-only
 # integration stages still need evanharmon1/harmon-devkit#1819.
-_min_harmon_devkit_skills: "v0.63.1"
+# v0.83.1 is the first release whose policy reader accepts [session_defaults]
+# without the retired session end-condition keys (harmon-devkit#2524).
+_min_harmon_devkit_skills: "v0.83.1"
 
 _min_copier_version: "9.8.0"
 

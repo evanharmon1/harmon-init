@@ -5,7 +5,8 @@
 # (horizontal scale: agent runs + parallelism), [convergence] (computed stage
 # exits), [role.*] (per-role tier baselines and family/harness preferences),
 # [stage.*] (stage → registry actors), [review_guidelines] (where the one copy
-# of the reviewer instructions lives). Model-tier CLASSIFICATION lives in
+# of the reviewer instructions lives), [session_defaults] (start-of-session
+# /orchestrate intake defaults). Model-tier CLASSIFICATION lives in
 # agent-registry.json (each model entry carries its stratum); this file holds
 # tier_order, the per-role/per-rigor tier CHOICES, and [tier.matrix] — the
 # risk × complexity matrix that derives an issue's Tier (ADR 2026-09-30 D4).
@@ -345,6 +346,30 @@ docs_only_paths = ["docs/**", "specs/**", "*.md"]   # (allowlist)
 file            = "docs/review-guidelines.md"
 challenge_focus = ""
 review_focus    = ""
+
+# ── Session defaults — start-of-session /orchestrate intake defaults ────────
+# Optional repository defaults for how an orchestration session behaves around
+# the execution policy (evanharmon1/harmon-devkit#2511). An operator's
+# per-slate intake answer overrides these defaults and is disclosed in the PR
+# body. Session behavior only — no key or value here may disable a
+# deterministic gate, a handoff-check condition, a policy-required follow-up
+# filing, or a mandatory human approval (always_ask may extend, never remove,
+# scope-changes and cap-overrides; teardown_after_merge refuses branches = true
+# when worktrees = false). The session end condition is a per-slate answer
+# defaulting to slate done rather than a repository policy key.
+[session_defaults]
+dispatch_order               = "orchestrator-choice"
+refill_freed_slot            = true
+mid_session_additions        = "same-milestone"
+on_usage_limit               = "pause-until-reset"
+follow_up_filing             = "required-only"
+always_ask                   = ["scope-changes", "cap-overrides"]   # (all-of)
+lane_permission_prompts      = "single-approval-only"
+escalation_channel           = "push-notification"
+teardown_after_merge         = { branches = true, worktrees = true, tabs = true }
+run_retro                    = true
+status_board_cadence_minutes = 30
+status_board_style           = "combined"
 
 [run.standardize-repo]
 rigor    = "standard"

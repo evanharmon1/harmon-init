@@ -2852,6 +2852,32 @@ expected = {
     "minimal": ["greptile"], "iac": ["coderabbit-cloud"],
 }.get(profile, [])
 assert [entry["id"] for entry in policy["stage"]["integration"]["finder"]] == expected
+assert policy["session_defaults"] == {
+    "dispatch_order": "orchestrator-choice",
+    "refill_freed_slot": True,
+    "mid_session_additions": "same-milestone",
+    "on_usage_limit": "pause-until-reset",
+    "follow_up_filing": "required-only",
+    "always_ask": ["scope-changes", "cap-overrides"],
+    "lane_permission_prompts": "single-approval-only",
+    "escalation_channel": "push-notification",
+    "teardown_after_merge": {"branches": True, "worktrees": True, "tabs": True},
+    "run_retro": True,
+    "status_board_cadence_minutes": 30,
+    "status_board_style": "combined",
+}
+guide_text = pathlib.Path("docs/guides/devflow.md").read_text()
+agents_text = pathlib.Path("AGENTS.md").read_text()
+schema_text = pathlib.Path(".devflow.schema.json").read_text()
+policy_text = pathlib.Path(".devflow.toml").read_text()
+assert "## Session defaults" in guide_text
+assert "session end condition is a per-slate answer" in " ".join(guide_text.split())
+assert "[session_defaults]" in agents_text
+for retired in ("end_condition", "end_merge_ready_count", "end_wall_clock_minutes"):
+    assert retired not in policy_text
+    assert retired not in schema_text
+    assert retired not in agents_text
+    assert retired not in guide_text
 PY
 
 # ── 9d4. CodeRabbit renders only when explicitly enabled ───────────

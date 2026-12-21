@@ -31,6 +31,7 @@
     "breadth": { "$ref": "#/$defs/breadth_profiles" },
     "run": { "$ref": "#/$defs/run_profiles" },
     "review_guidelines": { "$ref": "#/$defs/review_guidelines" },
+    "session_defaults": { "$ref": "#/$defs/session_defaults" },
     "spend": { "$ref": "#/$defs/spend_profiles" },
     "tier": {
       "type": "object",
@@ -80,6 +81,96 @@
         "review_focus": { "type": "string", "maxLength": 2048 }
       },
       "not": { "required": ["file", "text"] }
+    },
+    "session_defaults": {
+      "description": "Optional start-of-session /orchestrate intake defaults (evanharmon1/harmon-devkit#2511). Session behavior only — never disables a deterministic gate, handoff-check condition, policy-required follow-up filing, or mandatory human approval. Per-slate operator answers override these defaults.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dispatch_order": {
+          "type": "string",
+          "enum": [
+            "orchestrator-choice",
+            "highest-impact",
+            "largest",
+            "smallest",
+            "priority-labels",
+            "as-listed"
+          ]
+        },
+        "refill_freed_slot": { "type": "boolean" },
+        "mid_session_additions": {
+          "type": "string",
+          "enum": ["none", "same-milestone", "any-ready", "ask"]
+        },
+        "on_usage_limit": {
+          "type": "string",
+          "enum": ["pause-until-reset", "switch-family", "wrap-up"]
+        },
+        "follow_up_filing": {
+          "type": "string",
+          "enum": ["required-only", "anything-useful", "ask-each-time"]
+        },
+        "always_ask": {
+          "type": "array",
+          "minItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "scope-changes",
+              "cap-overrides",
+              "fence-expansions",
+              "family-fallback",
+              "follow-up-issues",
+              "off-default-rigor"
+            ]
+          },
+          "allOf": [
+            { "not": { "items": { "not": { "const": "scope-changes" } } } },
+            { "not": { "items": { "not": { "const": "cap-overrides" } } } }
+          ]
+        },
+        "lane_permission_prompts": {
+          "type": "string",
+          "enum": ["single-approval-only", "ask-operator"]
+        },
+        "escalation_channel": {
+          "type": "string",
+          "enum": ["chat-only", "push-notification"]
+        },
+        "teardown_after_merge": {
+          "$ref": "#/$defs/session_teardown_after_merge"
+        },
+        "run_retro": { "type": "boolean" },
+        "status_board_cadence_minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1440
+        },
+        "status_board_style": {
+          "type": "string",
+          "enum": ["combined", "table-only", "cards-only"]
+        }
+      }
+    },
+    "session_teardown_after_merge": {
+      "description": "Post-merge cleanup defaults. Setting worktrees = false while branches is true (explicitly or by default) is refused because a branch checked out in a retained worktree cannot be deleted.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "branches": { "type": "boolean" },
+        "worktrees": { "type": "boolean" },
+        "tabs": { "type": "boolean" }
+      },
+      "if": {
+        "required": ["worktrees"],
+        "properties": { "worktrees": { "const": false } }
+      },
+      "then": {
+        "required": ["branches"],
+        "properties": { "branches": { "const": false } }
+      }
     },
     "strings": {
       "type": "array",
