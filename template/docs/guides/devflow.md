@@ -285,29 +285,24 @@ with `[rounds.<policy>].full_gate_runs`, both ceilings are policy limits the
 orchestrator and agents follow rather than a separate enforcement wrapper: the
 pre-push hook does not enforce the full-gate budget, and required CI checks on
 the pull request remain authoritative. Once an issue has spent its
-`full_gate_runs` budget after a green full gate, subsequent fix pushes the agent
-makes itself may pass the lighter gate (`[gates].round_docs` plus targeted tests
-for touched files and `[gates].secret_scan`) on a clean tree — provided the PR's
-required CI actually runs the full gate on that head and `[gates].round_docs`
-differs from `[gates].round_code` — with required PR CI as the authoritative
-full gate and a PR-body disclosure naming the last full-gate commit and what
-changed since. A PR whose required gate jobs are skipped (such as an untrusted
-fork PR where the aggregate verify job skips repository-controlled jobs) does
-not qualify, and when `[gates].round_docs` names the same target as
-`[gates].round_code` the lighter gate is unavailable (it would be another full
-run); in either case, stop and ask the operator. That lighter gate covers only a
-push the agent makes itself: a push through the review stage's round-push broker
-(`review/assets/push-fix-round.sh`, which runs `review/assets/round-push.sh`)
-still runs `[gates].round_code` on every code diff because the broker does not
-read `full_gate_runs`, so when the budget is spent and a fix must go through the
-broker, stop and ask the operator unless an attributable operator instruction
-for the run says how that fix is pushed. A spent budget after a red or
-indeterminate full gate stops and blocks. Neither key is accepted under
-`[run.<name>.gates]` (run-profile gate overrides cover target slugs and
-`docs_only_paths` only). `scripts/ci-changes-classify.sh` accepts an integer
-`max_concurrent_full_gates` key in `1..100` under `[gates]` while keeping every
-other `[gates]` key a quoted string, so a docs-only diff still classifies as
-docs-only once the key is set.
+`full_gate_runs` budget after a green full gate, a fix commit the agent pushes
+itself may pass the lighter gate instead — `[gates].round_docs` (only when it
+names a different target than `[gates].round_code`), targeted tests for the
+touched files, and `[gates].secret_scan`, on a clean tree — only where the PR's
+required CI will run the full gate on that exact head, with a PR-body disclosure
+naming the last full-gate commit and what changed since. Every other push keeps
+the full round gate or stops and asks the operator (for example, a PR whose
+required gate jobs are skipped such as an untrusted fork PR, a push carrying a
+base merge, or a push through `review/assets/push-fix-round.sh`, which runs
+`[gates].round_code` on every code diff because it does not read
+`full_gate_runs`, unless an attributable operator instruction for the run says
+how that fix is pushed); a spent budget after a red or indeterminate full gate
+stops and blocks. Neither key is accepted under `[run.<name>.gates]`
+(run-profile gate overrides cover target slugs and `docs_only_paths` only).
+`scripts/ci-changes-classify.sh` accepts a bare numeric
+`max_concurrent_full_gates` token under `[gates]` while keeping every other
+`[gates]` key a quoted string, so a docs-only diff still classifies as docs-only
+once the key is set.
 
 **Reader output, overrides, and compatibility.** The reader resolves
 `rounds.full_gate_runs` and `gates.max_concurrent_full_gates` to the configured

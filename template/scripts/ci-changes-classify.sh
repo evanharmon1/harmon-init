@@ -5,9 +5,8 @@
 #
 # The sole allowlist is [gates].docs_only_paths in .devflow.toml. The minimal
 # reader accepts a double-quoted array (inline or multiline, comments allowed).
-# Multiline strings are unsupported; max_concurrent_full_gates may be a decimal
-# TOML integer (1..100, optional leading + and single underscores between
-# digits), and other gates keys must be simple strings.
+# Multiline strings are unsupported; max_concurrent_full_gates may be a bare
+# numeric token, and other gates keys must be simple strings.
 # Unsupported TOML or glob syntax fails closed. Globs are repository-relative:
 # * and ? do not cross /, so the shipped *.md matches only root Markdown.
 # ** crosses / and **/ also matches zero directories when explicitly configured.
@@ -56,15 +55,11 @@ patterns="$(awk '
         } else if (!collecting) {
             # Never ignore an ambiguous line in the table authorizing a skip.
             if (gates) {
+                # Value/range validity belongs to the readers and schema (.devflow.toml is never docs-only).
                 if ($0 ~ /^max_concurrent_full_gates[[:space:]]*=/) {
                     val = $0
                     sub(/^max_concurrent_full_gates[[:space:]]*=[[:space:]]*/, "", val)
-                    if (++max_concurrent_keys != 1 || val !~ /^\+?[1-9](_?[0-9])*$/) {
-                        bad = 1
-                    } else {
-                        gsub(/^\+|_/, "", val)
-                        if (length(val) > 3 || val + 0 < 1 || val + 0 > 100) bad = 1
-                    }
+                    if (++max_concurrent_keys != 1 || val !~ /^[0-9+_eE.-]+$/ || val !~ /[0-9]/) bad = 1
                 } else if ($0 !~ /^[A-Za-z0-9_-]+[[:space:]]*=[[:space:]]*"[^"\\]*"$/) {
                     bad = 1
                 }
