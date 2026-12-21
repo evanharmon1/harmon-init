@@ -3226,12 +3226,12 @@
       "basis": "branch",
       "config_replacements": [
         [
-          "[rounds.standard]\nchallenge      = 3",
-          "[rounds.standard]\nchallenge      = 3\nfull_gate_runs = 1"
+          "[rounds.standard]\n",
+          "[rounds.standard]\nfull_gate_runs = 1\n"
         ],
         [
-          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)",
-          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)\nmax_concurrent_full_gates = 2"
+          "\n[gates]\n",
+          "\n[gates]\nmax_concurrent_full_gates = 2\n"
         ]
       ],
       "expect": {
@@ -3252,12 +3252,12 @@
       "basis": "branch",
       "config_replacements": [
         [
-          "[rounds.standard]\nchallenge      = 3",
-          "[rounds.standard]\nchallenge      = 3\nfull_gate_runs = 100"
+          "[rounds.standard]\n",
+          "[rounds.standard]\nfull_gate_runs = 100\n"
         ],
         [
-          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)",
-          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)\nmax_concurrent_full_gates = 100"
+          "\n[gates]\n",
+          "\n[gates]\nmax_concurrent_full_gates = 100\n"
         ]
       ],
       "expect": {
@@ -3278,22 +3278,22 @@
       "basis": "merge-base",
       "config_replacements": [
         [
-          "[rounds.standard]\nchallenge      = 3",
-          "[rounds.standard]\nchallenge      = 3\nfull_gate_runs = 50"
+          "[rounds.standard]\n",
+          "[rounds.standard]\nfull_gate_runs = 50\n"
         ],
         [
-          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)",
-          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)\nmax_concurrent_full_gates = 50"
+          "\n[gates]\n",
+          "\n[gates]\nmax_concurrent_full_gates = 50\n"
         ]
       ],
       "merge_base_replacements": [
         [
-          "[rounds.standard]\nchallenge      = 3",
-          "[rounds.standard]\nchallenge      = 3\nfull_gate_runs = 1"
+          "[rounds.standard]\n",
+          "[rounds.standard]\nfull_gate_runs = 1\n"
         ],
         [
-          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)",
-          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)\nmax_concurrent_full_gates = 2"
+          "\n[gates]\n",
+          "\n[gates]\nmax_concurrent_full_gates = 2\n"
         ]
       ],
       "expect": {
@@ -3315,8 +3315,8 @@
       "basis": "branch",
       "config_replacements": [
         [
-          "[rounds.standard]\nchallenge      = 3",
-          "[rounds.standard]\nchallenge      = 3\nfull_gate_runs = 0"
+          "[rounds.standard]\n",
+          "[rounds.standard]\nfull_gate_runs = 0\n"
         ]
       ],
       "expect": {
@@ -3334,8 +3334,8 @@
       "basis": "branch",
       "config_replacements": [
         [
-          "[rounds.standard]\nchallenge      = 3",
-          "[rounds.standard]\nchallenge      = 3\nfull_gate_runs = 101"
+          "[rounds.standard]\n",
+          "[rounds.standard]\nfull_gate_runs = 101\n"
         ]
       ],
       "expect": {
@@ -3353,8 +3353,8 @@
       "basis": "branch",
       "config_replacements": [
         [
-          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)",
-          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)\nmax_concurrent_full_gates = 0"
+          "\n[gates]\n",
+          "\n[gates]\nmax_concurrent_full_gates = 0\n"
         ]
       ],
       "expect": {
@@ -3372,8 +3372,8 @@
       "basis": "branch",
       "config_replacements": [
         [
-          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)",
-          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)\nmax_concurrent_full_gates = 101"
+          "\n[gates]\n",
+          "\n[gates]\nmax_concurrent_full_gates = 101\n"
         ]
       ],
       "expect": {

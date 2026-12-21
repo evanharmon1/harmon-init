@@ -49,6 +49,14 @@ V2_CASE_KEYS = {
 }
 
 
+class _MissingKey:
+    def __repr__(self) -> str:
+        return "<missing>"
+
+
+_MISSING = _MissingKey()
+
+
 def fail(message: str) -> None:
     print(f"FAIL: {message}", file=sys.stderr)
 
@@ -274,10 +282,18 @@ def v2_normalize(resolved: dict, sources: dict, basis: str) -> dict:
         "pin": {"status": resolved["pin"]["status"]},
         "rounds": {
             "min_rounds": resolved["rounds"].get("min_rounds"),
-            "full_gate_runs": resolved["rounds"].get("full_gate_runs"),
+            "full_gate_runs": (
+                resolved["rounds"]["full_gate_runs"]
+                if "full_gate_runs" in resolved["rounds"]
+                else _MISSING
+            ),
         },
         "gates": {
-            "max_concurrent_full_gates": resolved["gates"].get("max_concurrent_full_gates"),
+            "max_concurrent_full_gates": (
+                resolved["gates"]["max_concurrent_full_gates"]
+                if "max_concurrent_full_gates" in resolved["gates"]
+                else _MISSING
+            ),
         },
         "stages": {
             stage: {

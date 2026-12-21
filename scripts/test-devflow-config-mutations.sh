@@ -536,8 +536,8 @@ printf '%s' "$historical_resolved" | jq -e '
     .rigor.tier_escalation == true and
     .rounds.wall_clock_min == 77 and
     .rounds.integration_exempt == 0 and
-    .rounds.full_gate_runs == null and
-    .gates.max_concurrent_full_gates == null and
+    (.rounds | has("full_gate_runs")) and .rounds.full_gate_runs == null and
+    (.gates | has("max_concurrent_full_gates")) and .gates.max_concurrent_full_gates == null and
     .breadth == {policy:"v1:bounded", max_agent_runs:7, max_parallel_agents:2} and
     .roles.orchestrator.tier == "local" and
     .roles.implementer.tier == "local" and
@@ -584,8 +584,8 @@ printf '%s' "$legacy_resolved" | jq -e '
     .source == "merge-base-historical-decode:legacy" and
     .rounds.integration == 4 and
     .rounds.integration_exempt == 0 and
-    .rounds.full_gate_runs == null and
-    .gates.max_concurrent_full_gates == null
+    (.rounds | has("full_gate_runs")) and .rounds.full_gate_runs == null and
+    (.gates | has("max_concurrent_full_gates")) and .gates.max_concurrent_full_gates == null
 ' >/dev/null || {
     echo "FAIL: legacy merge-base decode must resolve integration_exempt to 0" >&2
     exit 1
@@ -602,8 +602,8 @@ absent_resolved="$(node scripts/devflow-policy.mjs resolve \
 printf '%s' "$absent_resolved" | jq -e '
     .rounds.integration_exempt == .rounds.integration and
     .rounds.integration_exempt > 0 and
-    .rounds.full_gate_runs == null and
-    .gates.max_concurrent_full_gates == null
+    (.rounds | has("full_gate_runs")) and .rounds.full_gate_runs == null and
+    (.gates | has("max_concurrent_full_gates")) and .gates.max_concurrent_full_gates == null
 ' >/dev/null || {
     echo "FAIL: absent-policy fallback must expose integration_exempt == integration" >&2
     exit 1

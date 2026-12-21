@@ -169,8 +169,10 @@ printf 'edit\n' >>docs/guide.md
 merge_tree
 printf '[gates]\nround_code = "verify"\ndocs_only_paths = ["docs/**", "specs/**", "*.md"]\nmax_concurrent_full_gates = 1 # slate limit\n' >.devflow.toml
 expect true
-printf '[gates]\nround_code = "verify"\ndocs_only_paths = ["docs/**", "specs/**", "*.md"]\nmax_concurrent_full_gates = 100\n' >.devflow.toml
-expect true
+for good_val in '100' '+1' '+4' '1_0' '+1_0_0'; do
+    printf '[gates]\nround_code = "verify"\ndocs_only_paths = ["docs/**", "specs/**", "*.md"]\nmax_concurrent_full_gates = %s\n' "$good_val" >.devflow.toml
+    expect true
+done
 
 fixture max_concurrent_full_gates_mixed
 printf 'edit\n' >>docs/guide.md
@@ -179,8 +181,10 @@ merge_tree
 printf '[gates]\nround_code = "verify"\ndocs_only_paths = ["docs/**", "specs/**", "*.md"]\nmax_concurrent_full_gates = 1\n' >.devflow.toml
 expect false
 
-for bad_val in '0' '101' '-1' '1.5' '"1"' '01' '[1]'; do
-    fixture "max_concurrent_bad_$(printf '%s' "$bad_val" | tr -c 'A-Za-z0-9' '_')"
+bad_idx=0
+for bad_val in '0' '+0' '101' '+101' '1_0_1' '-1' '1.5' '"1"' '01' '+01' '0_1' '1__0' '_1' '1_' '+_1' '0x1' '0o1' '0b1' '[1]'; do
+    bad_idx=$((bad_idx + 1))
+    fixture "max_concurrent_bad_${bad_idx}_$(printf '%s' "$bad_val" | tr -c 'A-Za-z0-9' '_')"
     printf 'edit\n' >>docs/guide.md
     merge_tree
     printf '[gates]\nround_code = "verify"\ndocs_only_paths = ["docs/**", "specs/**", "*.md"]\nmax_concurrent_full_gates = %s\n' "$bad_val" >.devflow.toml

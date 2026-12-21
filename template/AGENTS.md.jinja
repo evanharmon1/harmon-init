@@ -184,13 +184,20 @@ Binding on every stage, skill, and harness, whatever rigor resolved:
   `security:secrets` always, `security` before the draft PR); the `pre-push`
   hook runs what it can, otherwise run them yourself. `task ci` stays on demand.
   When the resolved `[rounds.*].full_gate_runs` budget is spent and the issue's
-  last full gate run concluded **green**, a subsequent fix push may instead pass
-  the lighter gate (`[gates].round_docs` plus targeted tests for touched files,
-  then `[gates].secret_scan`) on a clean tree, with required CI checks on the PR
-  serving as the authoritative full gate and a mandatory PR-body disclosure
-  naming the commit the last full gate ran on and what changed since. If the
-  last full gate run was red or indeterminate, a spent budget is a blocker —
-  never substitute a lighter gate to clear a failed or indeterminate full gate.
+  last full gate run concluded **green**, a subsequent fix push the agent makes
+  itself may instead pass the lighter gate (`[gates].round_docs` plus targeted
+  tests for touched files, then `[gates].secret_scan`) on a clean tree, with
+  required CI checks on the PR serving as the authoritative full gate and a
+  mandatory PR-body disclosure naming the commit the last full gate ran on and
+  what changed since. This lighter gate covers only a push the agent makes
+  itself: a push through the review stage's round-push broker
+  (`review/assets/push-fix-round.sh`, which runs `review/assets/round-push.sh`)
+  still runs `[gates].round_code` on every code diff because the broker does not
+  read `full_gate_runs`, so when the budget is spent and a fix must go through
+  the broker, stop and ask the operator unless an attributable operator
+  instruction for the run says how that fix is pushed. If the last full gate run
+  was red or indeterminate, a spent budget is a blocker — never substitute a
+  lighter gate to clear a failed or indeterminate full gate.
   A head move GitHub makes at your request (the catch-up below) authors no
   bytes; the handoff check's CI condition on the new head governs it instead.
 - **Catch a behind PR up on the server, at the gate.** When the base merges
@@ -952,7 +959,8 @@ These local tasks do not imply that Codex cloud review is installed or required.
 3. Fix only confirmed findings; add or improve regression tests where
    appropriate.
 4. Explain why any rejected finding is incorrect or irrelevant.
-5. Re-run `task verify` (and the other relevant gates) after fixes.
+5. Re-run the round gate (`task verify`, or the lighter gate where the
+   spent-budget rule above permits it) and the other relevant gates after fixes.
 6. Post the stage ledger for the round (§ "Stage Ledger"), then finish the
    round with an adjudication table — at minimum finding →
    reviewer priority → **adjudicated** priority → classification → evidence →
