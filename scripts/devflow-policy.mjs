@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// devflow-gate-budget-v1
 // scripts/devflow-policy.mjs — the shared v2 `.devflow.toml` reader.
 //
 // Every Dev flow v2 consumer (the exit script, the round-push broker, the
@@ -32,6 +33,10 @@ const ROUND_KEYS = [
   'min_rounds',
   'wall_clock_min'
 ]
+export const FULL_GATE_RUNS_MIN = 1
+export const FULL_GATE_RUNS_MAX = 100
+export const MAX_CONCURRENT_FULL_GATES_MIN = 1
+export const MAX_CONCURRENT_FULL_GATES_MAX = 100
 const BREADTH_KEYS = ['max_agent_runs', 'max_parallel_agents']
 const SPEND_KEYS = ['max_tokens', 'max_usd']
 const TOP_LEVEL_REQUIRED_KEYS = [
@@ -199,6 +204,14 @@ function requirePositiveInt(value, label, errorPath) {
   }
 }
 
+function requireBoundedPositiveInt(value, min, max, label, errorPath) {
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new PolicyError(
+      `${errorPath}: "${label}" must be an integer between ${min} and ${max}, got ${JSON.stringify(value)}`
+    )
+  }
+}
+
 function requireClosedTable(table, requiredKeys, optionalKeys, errorPath) {
   if (table === null || typeof table !== 'object' || Array.isArray(table)) {
     throw new PolicyError(`${errorPath} must be a table`)
@@ -236,7 +249,8 @@ const BUILTIN_GATE_DEFAULTS = {
   round_docs: 'check',
   secret_scan: 'security:secrets',
   pre_pr: 'security',
-  docs_only_paths: ['**/*.md', 'docs/**']
+  docs_only_paths: ['**/*.md', 'docs/**'],
+  max_concurrent_full_gates: null
 }
 // Legacy/v1 shapes have no [rounds].remediation at all
 // (remediation is a v2-only finer split of what legacy calls "shepherd";
@@ -266,6 +280,7 @@ const BUILTIN_ABSENT_ROUNDS = Object.freeze({
   remediation: 4,
   min_rounds: 1,
   wall_clock_min: 720,
+  full_gate_runs: null,
   shared_budget: false
 })
 const BUILTIN_ABSENT_BREADTH = Object.freeze({
@@ -841,10 +856,19 @@ function resolveRigorLevel(doc, requestedRigor) {
 
 function validateRoundPolicy(policyName, table) {
   const errorPath = `[rounds.${policyName}]`
-  requireClosedTable(table, ROUND_KEYS, [], errorPath)
+  requireClosedTable(table, ROUND_KEYS, ['full_gate_runs'], errorPath)
   for (const key of ROUND_KEYS) {
     if (key === 'wall_clock_min') requirePositiveInt(table[key], key, errorPath)
     else requireNonNegativeInt(table[key], key, errorPath)
+  }
+  if (Object.hasOwn(table, 'full_gate_runs')) {
+    requireBoundedPositiveInt(
+      table.full_gate_runs,
+      FULL_GATE_RUNS_MIN,
+      FULL_GATE_RUNS_MAX,
+      'full_gate_runs',
+      errorPath
+    )
   }
   if (table.min_rounds > table.challenge || table.min_rounds > table.review) {
     throw new PolicyError(
@@ -962,6 +986,7 @@ function resolveRounds(doc, profile, levelName) {
   // is no cycle to exempt, and a positive exempt ceiling under a 0 charged
   // cap would conjure cycles the operator disabled.
   rounds.integration_exempt = rounds.integration
+  rounds.full_gate_runs = Object.hasOwn(table, 'full_gate_runs') ? table.full_gate_runs : null
   return rounds
 }
 
@@ -1041,6 +1066,18 @@ function resolveGates(doc, { allowMissing = false, fallback = null, overrides = 
     throw new PolicyError('[gates].docs_only_paths must be a non-empty array of strings')
   }
   resolved.docs_only_paths = docsOnly
+  if (Object.hasOwn(gates, 'max_concurrent_full_gates')) {
+    requireBoundedPositiveInt(
+      gates.max_concurrent_full_gates,
+      MAX_CONCURRENT_FULL_GATES_MIN,
+      MAX_CONCURRENT_FULL_GATES_MAX,
+      'max_concurrent_full_gates',
+      '[gates]'
+    )
+    resolved.max_concurrent_full_gates = gates.max_concurrent_full_gates
+  } else {
+    resolved.max_concurrent_full_gates = null
+  }
   return resolved
 }
 
@@ -2597,6 +2634,7 @@ function decodeLegacyRounds(doc, levelName) {
     remediation: BUILTIN_REMEDIATION_FALLBACK(level.shepherd),
     min_rounds: level.min_rounds,
     wall_clock_min: BUILTIN_WALL_CLOCK_MIN_FALLBACK,
+    full_gate_runs: null,
     // Decoder-only marker (see decodeHistoricalPolicy's own comment): legacy
     // had ONE undifferentiated "shepherd" cap, never two independent ones,
     // so integration and remediation here are not separate budgets that
@@ -2642,6 +2680,7 @@ function decodeV1Rounds(doc, levelName) {
     remediation: BUILTIN_REMEDIATION_FALLBACK(table.shepherd),
     min_rounds: table.min_rounds,
     wall_clock_min: BUILTIN_WALL_CLOCK_MIN_FALLBACK,
+    full_gate_runs: null,
     // Decoder-only marker — see decodeLegacyRounds's comment; v1's
     // [review.<policy>] carried the identical single undifferentiated
     // "shepherd" cap legacy did.
@@ -3292,8 +3331,55 @@ export function tierAchievabilityWarnings(resolved, registryDoc) {
  *   - mergeBasePolicyAbsent: explicit absent merge-base policy; validate
  *     the candidate independently, then govern with the built-in fallback.
  */
+function applyGateBudgetOverrides(resolved, opts = {}) {
+  const disclosures = Array.isArray(resolved.disclosures) ? [...resolved.disclosures] : []
+  let rounds = resolved.rounds
+  let gates = resolved.gates
+  if (opts.fullGateRuns !== undefined) {
+    requireBoundedPositiveInt(
+      opts.fullGateRuns,
+      FULL_GATE_RUNS_MIN,
+      FULL_GATE_RUNS_MAX,
+      'full_gate_runs',
+      'operator override'
+    )
+    const baseline = rounds.full_gate_runs ?? null
+    rounds = { ...rounds, full_gate_runs: opts.fullGateRuns }
+    if (opts.fullGateRuns !== baseline) {
+      disclosures.push({
+        code: 'gate-budget-override',
+        setting: 'full_gate_runs',
+        value: String(opts.fullGateRuns),
+        baseline: baseline === null ? 'unbounded' : String(baseline),
+        source: 'operator'
+      })
+    }
+  }
+  if (opts.maxConcurrentFullGates !== undefined) {
+    requireBoundedPositiveInt(
+      opts.maxConcurrentFullGates,
+      MAX_CONCURRENT_FULL_GATES_MIN,
+      MAX_CONCURRENT_FULL_GATES_MAX,
+      'max_concurrent_full_gates',
+      'operator override'
+    )
+    const baseline = gates.max_concurrent_full_gates ?? null
+    gates = { ...gates, max_concurrent_full_gates: opts.maxConcurrentFullGates }
+    if (opts.maxConcurrentFullGates !== baseline) {
+      disclosures.push({
+        code: 'gate-budget-override',
+        setting: 'max_concurrent_full_gates',
+        value: String(opts.maxConcurrentFullGates),
+        baseline: baseline === null ? 'unbounded' : String(baseline),
+        source: 'operator'
+      })
+    }
+  }
+  return { ...resolved, rounds, gates, disclosures }
+}
+
 export function resolvePolicy(doc, opts = {}) {
-  const resolved = applyTierInputs(resolveGoverningPolicy(doc, opts), opts)
+  const resolved = applyGateBudgetOverrides(applyTierInputs(resolveGoverningPolicy(doc, opts), opts), opts)
   if (resolved.stages.integration.finder !== undefined) resolved.finder_repository = structuredClone(resolved.stages.integration.finder)
   return applyFinderOverrides(resolved, opts.finderOverrides, opts.runId)
 }
@@ -3436,6 +3522,8 @@ const RESOLVE_OPTIONS = new Set([
   'pinned-tier',
   'pin-marker-trusted',
   'pin-value-trusted',
+  'full-gate-runs',
+  'max-concurrent-full-gates',
   'json'
 ])
 const BOOLEAN_OPTIONS = new Set([
@@ -3679,6 +3767,11 @@ function cliResolve(args) {
       mergeBasePolicyAbsent,
       finderOverrides,
       runId: args['run-id'],
+      fullGateRuns: args['full-gate-runs'] === undefined ? undefined : Number(args['full-gate-runs']),
+      maxConcurrentFullGates:
+        args['max-concurrent-full-gates'] === undefined
+          ? undefined
+          : Number(args['max-concurrent-full-gates']),
       ...tierInputsFromArgs(args)
     })
   } catch (err) {
@@ -3787,7 +3880,8 @@ function cliResolve(args) {
       `rounds[${resolved.rounds.policy}]: challenge<=${resolved.rounds.challenge} review<=${resolved.rounds.review} ` +
         `integration<=${resolved.rounds.integration} (+${resolved.rounds.integration_exempt} exempt) ` +
         `remediation<=${resolved.rounds.remediation} ` +
-        `min_rounds=${resolved.rounds.min_rounds} wall_clock_min=${resolved.rounds.wall_clock_min}`
+        `min_rounds=${resolved.rounds.min_rounds} wall_clock_min=${resolved.rounds.wall_clock_min} ` +
+        `full_gate_runs=${resolved.rounds.full_gate_runs ?? 'unbounded'}`
     )
     if (resolved.breadth) {
       console.log(
@@ -3798,7 +3892,9 @@ function cliResolve(args) {
       `spend: ${resolved.spend.status}${resolved.spend.policy ? ` (${resolved.spend.policy})` : ''}`
     )
     console.log(
-      `gates[${resolved.gates.source}]: round_code=${resolved.gates.round_code} round_docs=${resolved.gates.round_docs} secret_scan=${resolved.gates.secret_scan} pre_pr=${resolved.gates.pre_pr}`
+      `gates[${resolved.gates.source}]: round_code=${resolved.gates.round_code} round_docs=${resolved.gates.round_docs} ` +
+        `secret_scan=${resolved.gates.secret_scan} pre_pr=${resolved.gates.pre_pr} ` +
+        `max_concurrent_full_gates=${resolved.gates.max_concurrent_full_gates ?? 'unbounded'}`
     )
     const integration = resolved.stages.integration
     console.log(
@@ -3840,7 +3936,9 @@ function cliResolve(args) {
         console.log(
           d.code === 'role-tier-floor'
             ? `  - ${d.role} tier ${d.tier} is below the implementer's ${d.implementer_tier} (${d.implementer_source})`
-            : `  - ${d.role} tier ${d.tier} is off-profile (profile ${d.profile_tier}; source ${d.source})`
+            : d.code === 'gate-budget-override'
+              ? `  - gate ${d.setting}=${d.value} (baseline ${d.baseline}; source ${d.source})`
+              : `  - ${d.role} tier ${d.tier} is off-profile (profile ${d.profile_tier}; source ${d.source})`
         )
       }
     }
@@ -3901,6 +3999,29 @@ function main() {
         throw new PolicyError('--merge-base-policy must be a non-empty file path')
       }
       tierInputsFromArgs(args)
+      const count = (value) => /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value))
+      if (args['full-gate-runs'] !== undefined) {
+        const parsed = count(args['full-gate-runs']) ? Number(args['full-gate-runs']) : NaN
+        requireBoundedPositiveInt(
+          parsed,
+          FULL_GATE_RUNS_MIN,
+          FULL_GATE_RUNS_MAX,
+          'full_gate_runs',
+          'option --full-gate-runs'
+        )
+      }
+      if (args['max-concurrent-full-gates'] !== undefined) {
+        const parsed = count(args['max-concurrent-full-gates'])
+          ? Number(args['max-concurrent-full-gates'])
+          : NaN
+        requireBoundedPositiveInt(
+          parsed,
+          MAX_CONCURRENT_FULL_GATES_MIN,
+          MAX_CONCURRENT_FULL_GATES_MAX,
+          'max_concurrent_full_gates',
+          'option --max-concurrent-full-gates'
+        )
+      }
     }
   } catch (err) {
     if (err instanceof PolicyError) {

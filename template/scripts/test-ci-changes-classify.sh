@@ -162,6 +162,42 @@ printf 'source\n' >>src/app.js
 merge_tree
 printf '[gates]\nnotes = [\ndocs_only_paths = ["**"]\n]\n' >.devflow.toml
 expect false
+
+# [gates].max_concurrent_full_gates is the one integer key allowed in [gates].
+fixture max_concurrent_full_gates_docs
+printf 'edit\n' >>docs/guide.md
+merge_tree
+printf '[gates]\nround_code = "verify"\ndocs_only_paths = ["docs/**", "specs/**", "*.md"]\nmax_concurrent_full_gates = 1 # slate limit\n' >.devflow.toml
+expect true
+printf '[gates]\nround_code = "verify"\ndocs_only_paths = ["docs/**", "specs/**", "*.md"]\nmax_concurrent_full_gates = 100\n' >.devflow.toml
+expect true
+
+fixture max_concurrent_full_gates_mixed
+printf 'edit\n' >>docs/guide.md
+printf 'source\n' >>src/app.js
+merge_tree
+printf '[gates]\nround_code = "verify"\ndocs_only_paths = ["docs/**", "specs/**", "*.md"]\nmax_concurrent_full_gates = 1\n' >.devflow.toml
+expect false
+
+for bad_val in '0' '101' '-1' '1.5' '"1"' '01' '[1]'; do
+    fixture "max_concurrent_bad_$(printf '%s' "$bad_val" | tr -c 'A-Za-z0-9' '_')"
+    printf 'edit\n' >>docs/guide.md
+    merge_tree
+    printf '[gates]\nround_code = "verify"\ndocs_only_paths = ["docs/**", "specs/**", "*.md"]\nmax_concurrent_full_gates = %s\n' "$bad_val" >.devflow.toml
+    expect false
+done
+
+fixture max_concurrent_duplicate
+printf 'edit\n' >>docs/guide.md
+merge_tree
+printf '[gates]\nround_code = "verify"\ndocs_only_paths = ["docs/**", "specs/**", "*.md"]\nmax_concurrent_full_gates = 1\nmax_concurrent_full_gates = 2\n' >.devflow.toml
+expect false
+
+fixture other_integer_gate_key
+printf 'edit\n' >>docs/guide.md
+merge_tree
+printf '[gates]\nround_code = "verify"\ndocs_only_paths = ["docs/**", "specs/**", "*.md"]\nother_limit = 1\n' >.devflow.toml
+expect false
 fixture multiline
 printf 'edit\n' >>README.md
 merge_tree

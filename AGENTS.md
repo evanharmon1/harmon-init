@@ -391,6 +391,14 @@ Binding on every stage, skill, and harness, whatever rigor resolved:
   `[gates]` names them (`verify` for a code push, `check` for a docs-only one,
   `security:secrets` always, `security` before the draft PR); the `pre-push`
   hook runs what it can, otherwise run them yourself. `task ci` stays on demand.
+  When the resolved `[rounds.*].full_gate_runs` budget is spent and the issue's
+  last full gate run concluded **green**, a subsequent fix push may instead pass
+  the lighter gate (`[gates].round_docs` plus targeted tests for touched files,
+  then `[gates].secret_scan`) on a clean tree, with required CI checks on the PR
+  serving as the authoritative full gate and a mandatory PR-body disclosure
+  naming the commit the last full gate ran on and what changed since. If the
+  last full gate run was red or indeterminate, a spent budget is a blocker —
+  never substitute a lighter gate to clear a failed or indeterminate full gate.
   A head move GitHub makes at your request (the catch-up below) authors no
   bytes; the handoff check's CI condition on the new head governs it instead.
 - **Catch a behind PR up on the server, at the gate.** When the base merges
@@ -729,8 +737,16 @@ back to `default_strategy` with a warning rather than guessing. A
 than guessed at.
 
 The selected `[rounds.*]` table supplies independent `challenge`, `review`,
-`integration`, and `remediation` ceilings plus `min_rounds` and the run's
-wall-clock ceiling. Challenge and review bound confidence passes;
+`integration`, and `remediation` ceilings plus `min_rounds`, the run's
+wall-clock ceiling, and an optional `full_gate_runs` ceiling (integer `1..100`;
+absent = unbounded). `[gates]` supplies the round/pre-PR target names,
+`docs_only_paths`, and an optional slate-wide `max_concurrent_full_gates`
+ceiling (integer `1..100`; absent = unbounded). Both gate-budget keys govern
+how often and how concurrently the full definition-of-done gate
+(`[gates].round_code`) runs: they are policy ceilings followed by the
+orchestrator and agents, governed by the merge-base rule, and never a verdict —
+a full gate that last ran red or indeterminate stays red, and required CI checks
+on the PR remain authoritative. Challenge and review bound confidence passes;
 `integration` bounds current-head Codex review cycles; `remediation` bounds
 integration-stage fix pushes. A server-side catch-up (update-branch) is not a
 fix push and spends no `remediation` round, though it still owes `carry` or a

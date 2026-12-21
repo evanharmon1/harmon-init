@@ -238,8 +238,12 @@ result schemas and validator, all vendored through the skills pin at
 harmon-devkit `v0.47.0` or later — and until then every head is reviewed on its
 own.
 
-It also supplies `min_rounds` and the run-wide `wall_clock_min`. A cap is a
-ceiling, never a quota. Zero disables only the named heuristic activity; it
+It also supplies `min_rounds`, the run-wide `wall_clock_min`, and an optional
+`full_gate_runs` ceiling (integer in `1..100`; absent = unbounded, matching the
+shipped default). `full_gate_runs` caps how many full definition-of-done gate
+runs (`[gates].round_code`) one issue may spend; it is a ceiling on work and
+never a verdict, so a gate that last ran red or indeterminate stays red. A cap
+is a ceiling, never a quota. Zero disables only the named heuristic activity; it
 does not weaken tests, security, CI, branch protection, or human approval.
 
 `[convergence]` is data, not prose. The composed `converged` predicate and
@@ -273,6 +277,35 @@ contain spaces or slashes; consumers compose `task <target>`. `docs_only_paths`
 is an allowlist used to select the documentation round gate. The policy names
 the pre-PR target, but a supervisor may keep a stronger composed gate until a
 marker-backed prerequisite proves earlier gates ran for the current head.
+
+`[gates]` also accepts an optional `max_concurrent_full_gates` ceiling (integer
+in `1..100`; absent = unbounded, matching the shipped default). It caps how many
+lanes of a slate may run the full gate (`[gates].round_code`) at once. Together
+with `[rounds.<policy>].full_gate_runs`, both ceilings are policy limits the
+orchestrator and agents follow rather than a separate enforcement wrapper: the
+pre-push hook runs only the secret scan, and required CI checks on the pull
+request remain authoritative. Once an issue has spent its `full_gate_runs`
+budget after a green full gate, subsequent fix pushes may pass the lighter gate
+(`[gates].round_docs` plus targeted tests for touched files and
+`[gates].secret_scan`) on a clean tree, with required PR CI as the authoritative
+full gate and a PR-body disclosure naming the last full-gate commit and what
+changed since; a spent budget after a red or indeterminate full gate stops and
+blocks. Neither key is accepted under `[run.<name>.gates]`
+(run-profile gate overrides cover target slugs and `docs_only_paths` only).
+`scripts/ci-changes-classify.sh` accepts a bare integer `max_concurrent_full_gates`
+key in `1..100` under `[gates]` while keeping every other `[gates]` key a quoted
+string, so a docs-only diff still classifies as docs-only once the key is set.
+
+**Reader output, overrides, and compatibility.** The reader resolves
+`rounds.full_gate_runs` and `gates.max_concurrent_full_gates` to the configured
+integer or `null` when absent (including in the absent-policy fallback and
+historical merge-base decodes), and prints `full_gate_runs=<n|unbounded>` and
+`max_concurrent_full_gates=<n|unbounded>` in its text output. Explicit operator
+CLI overrides (`--full-gate-runs`, `--max-concurrent-full-gates`) override the
+policy baseline for the run and emit `gate-budget-override` disclosures for the
+pull request body. Under the merge-base rule, a branch editing either key is
+governed by the merge-base copy. Repositories that vendor `harmon-devkit` skills
+and set either key require a `harmon-devkit` skills pin of `v0.84.0` or later.
 
 ## Review guidelines
 

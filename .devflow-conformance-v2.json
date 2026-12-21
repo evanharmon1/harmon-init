@@ -3187,6 +3187,237 @@
           }
         ]
       }
+    },
+    {
+      "name": "gate-budget-defaults-absent-resolve-null",
+      "basis": "branch",
+      "expect": {
+        "exit": 0,
+        "result": {
+          "config_schema_version": 2,
+          "rounds": {
+            "full_gate_runs": null
+          },
+          "gates": {
+            "max_concurrent_full_gates": null
+          }
+        }
+      }
+    },
+    {
+      "name": "gate-budget-absent-policy-defaults-null",
+      "basis": "absent",
+      "expect": {
+        "exit": 0,
+        "result": {
+          "config_schema_version": 2,
+          "config_source": "built-in-fallback",
+          "rounds": {
+            "full_gate_runs": null
+          },
+          "gates": {
+            "max_concurrent_full_gates": null
+          }
+        }
+      }
+    },
+    {
+      "name": "gate-budget-present-values-resolve",
+      "basis": "branch",
+      "config_replacements": [
+        [
+          "[rounds.standard]\nchallenge      = 3",
+          "[rounds.standard]\nchallenge      = 3\nfull_gate_runs = 1"
+        ],
+        [
+          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)",
+          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)\nmax_concurrent_full_gates = 2"
+        ]
+      ],
+      "expect": {
+        "exit": 0,
+        "result": {
+          "config_schema_version": 2,
+          "rounds": {
+            "full_gate_runs": 1
+          },
+          "gates": {
+            "max_concurrent_full_gates": 2
+          }
+        }
+      }
+    },
+    {
+      "name": "gate-budget-upper-bound-100-accepted",
+      "basis": "branch",
+      "config_replacements": [
+        [
+          "[rounds.standard]\nchallenge      = 3",
+          "[rounds.standard]\nchallenge      = 3\nfull_gate_runs = 100"
+        ],
+        [
+          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)",
+          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)\nmax_concurrent_full_gates = 100"
+        ]
+      ],
+      "expect": {
+        "exit": 0,
+        "result": {
+          "config_schema_version": 2,
+          "rounds": {
+            "full_gate_runs": 100
+          },
+          "gates": {
+            "max_concurrent_full_gates": 100
+          }
+        }
+      }
+    },
+    {
+      "name": "gate-budget-merge-base-governs",
+      "basis": "merge-base",
+      "config_replacements": [
+        [
+          "[rounds.standard]\nchallenge      = 3",
+          "[rounds.standard]\nchallenge      = 3\nfull_gate_runs = 50"
+        ],
+        [
+          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)",
+          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)\nmax_concurrent_full_gates = 50"
+        ]
+      ],
+      "merge_base_replacements": [
+        [
+          "[rounds.standard]\nchallenge      = 3",
+          "[rounds.standard]\nchallenge      = 3\nfull_gate_runs = 1"
+        ],
+        [
+          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)",
+          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)\nmax_concurrent_full_gates = 2"
+        ]
+      ],
+      "expect": {
+        "exit": 0,
+        "result": {
+          "config_schema_version": 2,
+          "config_source": "merge-base",
+          "rounds": {
+            "full_gate_runs": 1
+          },
+          "gates": {
+            "max_concurrent_full_gates": 2
+          }
+        }
+      }
+    },
+    {
+      "name": "gate-budget-full-gate-runs-zero-refused",
+      "basis": "branch",
+      "config_replacements": [
+        [
+          "[rounds.standard]\nchallenge      = 3",
+          "[rounds.standard]\nchallenge      = 3\nfull_gate_runs = 0"
+        ]
+      ],
+      "expect": {
+        "exit": 1,
+        "error_diagnostics": [
+          {
+            "code": "invalid_value",
+            "subject": "[rounds.standard].full_gate_runs"
+          }
+        ]
+      }
+    },
+    {
+      "name": "gate-budget-full-gate-runs-above-max-refused",
+      "basis": "branch",
+      "config_replacements": [
+        [
+          "[rounds.standard]\nchallenge      = 3",
+          "[rounds.standard]\nchallenge      = 3\nfull_gate_runs = 101"
+        ]
+      ],
+      "expect": {
+        "exit": 1,
+        "error_diagnostics": [
+          {
+            "code": "invalid_value",
+            "subject": "[rounds.standard].full_gate_runs"
+          }
+        ]
+      }
+    },
+    {
+      "name": "gate-budget-max-concurrent-zero-refused",
+      "basis": "branch",
+      "config_replacements": [
+        [
+          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)",
+          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)\nmax_concurrent_full_gates = 0"
+        ]
+      ],
+      "expect": {
+        "exit": 1,
+        "error_diagnostics": [
+          {
+            "code": "invalid_value",
+            "subject": "[gates].max_concurrent_full_gates"
+          }
+        ]
+      }
+    },
+    {
+      "name": "gate-budget-max-concurrent-above-max-refused",
+      "basis": "branch",
+      "config_replacements": [
+        [
+          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)",
+          "docs_only_paths = [\"docs/**\", \"specs/**\", \"*.md\"]   # (allowlist)\nmax_concurrent_full_gates = 101"
+        ]
+      ],
+      "expect": {
+        "exit": 1,
+        "error_diagnostics": [
+          {
+            "code": "invalid_value",
+            "subject": "[gates].max_concurrent_full_gates"
+          }
+        ]
+      }
+    },
+    {
+      "name": "gate-budget-cli-operator-override-disclosed",
+      "basis": "branch",
+      "cli_options": ["--full-gate-runs", "1", "--max-concurrent-full-gates", "2"],
+      "expect": {
+        "exit": 0,
+        "result": {
+          "config_schema_version": 2,
+          "rounds": {
+            "full_gate_runs": 1
+          },
+          "gates": {
+            "max_concurrent_full_gates": 2
+          },
+          "disclosures": [
+            {
+              "code": "gate-budget-override",
+              "setting": "full_gate_runs",
+              "value": "1",
+              "baseline": "unbounded",
+              "source": "operator"
+            },
+            {
+              "code": "gate-budget-override",
+              "setting": "max_concurrent_full_gates",
+              "value": "2",
+              "baseline": "unbounded",
+              "source": "operator"
+            }
+          ]
+        }
+      }
     }
   ]
 }
