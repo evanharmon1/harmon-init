@@ -216,18 +216,7 @@ base:* | both:*)
     guidelines_rev="$review_diff_from"
     ;;
 commit:*)
-    # Revision traversal hides parents at a shallow boundary. Read the commit
-    # headers instead so missing history cannot masquerade as a genuine root.
-    guidelines_commit="$(git cat-file -p "$review_diff_to")" || {
-        echo "could not read the reviewed commit for the review guidelines" >&2
-        exit 2
-    }
-    guidelines_rev="$(sed -n '/^$/q; s/^parent //p' <<<"$guidelines_commit")"
-    guidelines_rev="${guidelines_rev%%$'\n'*}"
-    if [ -n "$guidelines_rev" ] && ! git cat-file -e "${guidelines_rev}^{commit}"; then
-        echo "parent history unavailable at $guidelines_rev for the review guidelines; fetch the missing history before reviewing" >&2
-        exit 2
-    fi
+    guidelines_rev="$review_commit_parent"
     ;;
 worktree)
     guidelines_rev="$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"

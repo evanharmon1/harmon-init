@@ -1182,9 +1182,21 @@ fi
 diff_of() {
     full_prompt_of "$1" | sed -n '/^----- BEGIN DIFF /,/^----- END DIFF /p' | sed '1d;$d'
 }
+# What the invoker saw before Codex started.
+stderr_of() {
+    sed '/^STUB-ARGS:/,$d' <<<"$1"
+}
+expect_gap() {
+    # $1 — output, $2 — the notice, $3 — pattern for a whole line of its details
+    local half
+    for half in prompt_of stderr_of; do
+        grep -Fq -- "$2" <<<"$("$half" "$1")" && grep -Exq -- "$3" <<<"$("$half" "$1")" ||
+            fail "$half lacks the notice '$2' with the line '$3': $1"
+    done
+}
 # One file's section of the diff block. $1 — output, $2 — the `diff --git` operands.
 section_of() {
-    diff_of "$1" | OPERANDS="$2" awk '/^(diff --|# )/ { on = ($0 == "diff --git " ENVIRON["OPERANDS"]) } on'
+    diff_of "$1" | OPERANDS="$2" awk '/^(diff --git|#) / { on = ($0 == "diff --git " ENVIRON["OPERANDS"]) } on'
 }
 expect_section() {
     # $1 — output, $2 — operands, $3 — a whole line the section must hold
@@ -1263,10 +1275,10 @@ expect_section "$out" 'a/empty.txt b/empty.txt' 'new file mode 100644'
 expect_section "$out" 'a/link-to-file b/link-to-file' '+both.txt'
 expect_section "$out" 'a/./- b/./-' '+dash'
 expect_section "$out" 'a/-n b/-n' '+dash-named'
-grep -Fq "Git does not show the content of these files as text" <<<"$out" || fail "the binary file was not disclosed: $out"
-grep -Fxq -- '- a/image.bin b/image.bin [Uncommitted changes, unstaged]' <<<"$out" || fail "the binary file was not named: $out"
-grep -Fxq -- '- nested/' <<<"$out" || fail "the untracked nested repository was not named: $out"
-grep -Fxq -- '- link-to-dir' <<<"$out" || fail "the untracked link to a directory was not named: $out"
+expect_gap "$out" 'Git does not show the content of these files as text' \
+    '- a/image\.bin b/image\.bin \[Uncommitted changes, unstaged\]'
+expect_gap "$out" 'What these paths lead to is not in the diff' '- nested/'
+expect_gap "$out" 'What these paths lead to is not in the diff' '- link-to-dir'
 ! grep -Fq 'INCOMPLETE DIFF' <<<"$out" || fail "a complete diff was called incomplete: $out"
 
 echo "==> local Git configuration and environment cannot change the embedded diff"
@@ -1349,16 +1361,15 @@ out="$(CODEX_REVIEW_MAX_DIFF_BYTES=2000 sco_review)" || fail "truncated review f
 [ "$(diff_of "$out" | wc -c)" -le 2200 ] || fail "the embedded diff exceeds its ceiling: $out"
 ! grep -Fq '+oversized line' <<<"$out" || fail "part of a left-out file was embedded: $out"
 prompt="$(prompt_of "$out")"
-grep -Fq 'INCOMPLETE DIFF: the embedded diff is limited to 2000 bytes' <<<"$prompt" || fail "the prompt does not say the diff is incomplete: $prompt"
-grep -Eq '^- left out \([0-9]+ bytes\): a/big one\.txt b/big one\.txt \[Uncommitted changes, untracked files\]$' <<<"$prompt" ||
-    fail "the left-out file is not named in the prompt: $prompt"
+expect_gap "$out" 'INCOMPLETE DIFF: the embedded diff is limited to 2000 bytes' \
+    '- left out \([0-9]+ bytes\): a/big one\.txt b/big one\.txt \[Uncommitted changes, untracked files\]'
 grep -Fxq '?? "big one.txt"' <<<"$prompt" || fail "the manifest lost the left-out file: $prompt"
-grep -Fq 'Note: INCOMPLETE DIFF' <<<"$out" || fail "the invoker was not told that the diff is incomplete: $out"
 
 echo "==> a change with no file that fits is cut at a line boundary, and says so"
 rm "$sco/loose.txt" "$sco/zz-small.txt"
 out="$(CODEX_REVIEW_MAX_DIFF_BYTES=1000 sco_review --uncommitted)" || fail "cut review failed: $out"
-grep -Eq '^- cut after [0-9]+ of [0-9]+ bytes: a/big one\.txt b/big one\.txt \[' <<<"$(prompt_of "$out")" || fail "the cut file is not named: $out"
+expect_gap "$out" 'INCOMPLETE DIFF: the embedded diff is limited to 1000 bytes' \
+    '- cut after [0-9]+ of [0-9]+ bytes: a/big one\.txt b/big one\.txt \[Uncommitted changes, untracked files\]'
 grep -Eq '^\+oversized line [0-9]+$' <<<"$(diff_of "$out" | tail -1)" || fail "the file was not cut at a line boundary: $out"
 out="$(CODEX_REVIEW_MAX_DIFF_BYTES=0 sco_review --uncommitted)" || fail "unbounded review failed: $out"
 grep -Fxq '+oversized line 499' <<<"$(diff_of "$out")" || fail "0 did not disable the ceiling: $out"
@@ -1374,20 +1385,21 @@ git_t -C "$txt" commit -qm 'test: text base'
 txt_review() { (cd "$txt" && ./scripts/codex-review.sh review --uncommitted 2>&1); }
 expect_replaced() {
     expect_section "$out" "$1" "$2"
-    [ "$(grep -Fc 'The diff holds bytes that are not valid UTF-8 text.' <<<"$out")" -eq 2 ] ||
-        fail "replaced bytes were not disclosed both in the prompt and on stderr: $out"
+    expect_gap "$out" 'The diff holds bytes that are not valid UTF-8 text.' 'They are left out.* invisible here.*'
 }
-printf 'nul\0here\364\220\200\200\n' >"$txt/nul.txt"
+printf 'nul\0here\n' >"$txt/nul.txt"
 out="$(txt_review)" || fail "NUL review failed: $out"
 expect_replaced 'a/nul.txt b/nul.txt' '+nul?here'
-# Its other four bytes are well formed but past U+10FFFF: glibc copies them from
-# UTF-8 to UTF-8 without complaint, and the CLI refuses them.
 rm "$txt/nul.txt"
+# Well formed but past U+10FFFF: glibc copies this from UTF-8 to UTF-8 without
+# complaint, and the CLI refuses it.
+printf 'three\364\220\200\200four é\n' >"$txt/invalid.txt"
+out="$(txt_review)" || fail "out-of-range UTF-8 review failed: $out"
+expect_replaced 'a/invalid.txt b/invalid.txt' '+threefour é'
 printf 'retries ≥ 3\n' >"$txt/policy.txt"
-printf 'one\351two\nthree\364\220\200\200four é\n' >"$txt/invalid.txt"
+printf 'one\351two\n' >"$txt/invalid.txt"
 out="$(txt_review)" || fail "invalid UTF-8 review failed: $out"
 expect_replaced 'a/invalid.txt b/invalid.txt' '+onetwo'
-expect_replaced 'a/invalid.txt b/invalid.txt' '+threefour é'
 expect_section "$out" 'a/policy.txt b/policy.txt' '-retries ≤ 3'
 expect_section "$out" 'a/policy.txt b/policy.txt' '+retries ≥ 3'
 rm "$txt/invalid.txt"
@@ -1433,6 +1445,45 @@ out="$(
 )" || fail "3 MB line review failed: $(cut -c1-300 <<<"$out")"
 expect_section "$out" 'a/small.txt b/small.txt' '+small'
 grep -Eq '^- left out \([0-9]+ bytes\): a/min\.js b/min\.js \[' <<<"$out" || fail "the 3 MB file was not named as left out"
+
+echo "==> unresolved conflicts are refused by name before codex is invoked"
+con="${test_tmp}/embed-conflict"
+guidelines_fixture "$con"
+printf 'old\n' >"$con/both sides.txt"
+git -C "$con" add -A
+git_t -C "$con" commit -qm 'test: conflict base'
+git -C "$con" checkout -qb side
+git -C "$con" rm -q 'both sides.txt'
+git_t -C "$con" commit -qm 'test: delete the file'
+git -C "$con" checkout -q main
+printf 'new\n' >"$con/both sides.txt"
+git_t -C "$con" commit -qam 'test: modify the file'
+git -C "$con" checkout -q side
+if git_t -C "$con" cherry-pick main >/dev/null 2>&1; then fail "the fixture has no conflict"; fi
+for scope_flag in --uncommitted ''; do
+    : >"$stub_argv"
+    status=0
+    out="$(cd "$con" && ./scripts/codex-review.sh review $scope_flag 2>&1)" || status=$?
+    [ "$status" -eq 2 ] || fail "a conflicted tree exited $status instead of 2: $out"
+    grep -Fq 'finish or abort the merge first' <<<"$out" || fail "the conflict refusal does not say what to do: $out"
+    grep -Fxq 'both sides.txt' <<<"$out" || fail "the conflict refusal does not name the file: $out"
+    [ ! -s "$stub_argv" ] || fail "codex was invoked on a conflicted tree"
+done
+
+echo "==> --commit at a shallow boundary shows the commit's own change"
+git -C "$con" cherry-pick --abort
+git -C "$con" checkout -q main
+git -C "$con" branch -q kept main
+git -C "$con" rm -q 'both sides.txt'
+git_t -C "$con" commit -qm 'test: only delete the file'
+git clone -q --depth 1 --no-single-branch "file://$con" "${test_tmp}/embed-shallow"
+if git -C "${test_tmp}/embed-shallow" rev-parse --verify --quiet 'HEAD^' >/dev/null; then
+    fail "the shallow fixture does not hide the parent"
+fi
+out="$(cd "${test_tmp}/embed-shallow" && ./scripts/codex-review.sh review --commit HEAD 2>&1)" || fail "shallow --commit review failed: $out"
+grep -Fxq $'D\tboth sides.txt' <<<"$(prompt_of "$out")" || fail "the manifest does not show the deletion: $out"
+[ "$(embedded_files "$out")" = 'both sides.txt' ] || fail "the shallow commit embedded another change: $out"
+expect_section "$out" 'a/both sides.txt b/both sides.txt' '-new'
 
 echo "==> an unusable diff ceiling is refused before codex is invoked"
 for ceiling in abc -1 999999999999999999999 1; do
@@ -1994,4 +2045,4 @@ if out="$(CLAUDE_CONFIG_DIR="${fake_claude}2" CLAUDE_PLUGIN_DATA="${test_tmp}/pl
 fi
 grep -q "non-interactive" <<<"$out" || fail "missing non-interactive disable refusal message: $out"
 
-echo "codex-review + codex-gate guards OK ($((90 + standardize_cases + selection_cases)) cases)"
+echo "codex-review + codex-gate guards OK ($((92 + standardize_cases + selection_cases)) cases)"

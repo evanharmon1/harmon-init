@@ -185,6 +185,24 @@ pin_branch_range() {
         review_diff_from="$(git merge-base "$1" "$review_diff_to" 2>/dev/null)"
 }
 
+# Set review_commit_parent to the first parent of the pinned commit, or to
+# nothing for a root commit. Revision traversal hides parents at a shallow
+# boundary, so read the commit header: missing history must not masquerade as a
+# genuine root.
+resolve_commit_parent() {
+    local header
+    header="$(git cat-file -p "$review_diff_to")" || {
+        echo "could not read the reviewed commit" >&2
+        exit 2
+    }
+    review_commit_parent="$(sed -n '/^$/q; s/^parent //p' <<<"$header")"
+    review_commit_parent="${review_commit_parent%%$'\n'*}"
+    if [ -n "$review_commit_parent" ] && ! git cat-file -e "${review_commit_parent}^{commit}"; then
+        echo "parent history unavailable at $review_commit_parent; fetch the missing history before reviewing" >&2
+        exit 2
+    fi
+}
+
 resolve_review_scope() {
     scope=""
     manifest=""
@@ -300,10 +318,10 @@ resolve_review_scope() {
             scope="Review the changes introduced by commit $2."
             # First-parent diff for commits with a parent: diff-tree -m would also
             # emit each merge parent's diff, pulling pre-merge mainline files into
-            # the "authoritative" manifest. A root commit has no parent, so it is
-            # compared with the empty tree.
-            review_diff_from="$(git rev-parse --verify --quiet "${review_diff_to}^" ||
-                git hash-object -t tree /dev/null)"
+            # the "authoritative" manifest. Only a root commit is compared with the
+            # empty tree.
+            resolve_commit_parent
+            review_diff_from="${review_commit_parent:-$(git hash-object -t tree /dev/null)}"
             manifest="$(git_diff_name_status "$review_diff_from" "$review_diff_to" 2>/dev/null | cap_manifest || true)"
             target_kind="commit"
             review_diff_spec="commit:$2"
@@ -661,6 +679,12 @@ append_review_diff() {
 # show nothing for a change that is staged and then undone in the worktree.
 collect_worktree_diff() {
     local dir="$1" path status status_now
+    # A conflicted file has no ordinary diff, and some conflicts show no content.
+    git -c core.quotePath=true ls-files --unmerged >"$dir/unmerged" ||
+        refuse_review_diff "could not read the index"
+    [ ! -s "$dir/unmerged" ] ||
+        refuse_review_diff "the working tree has unresolved conflicts; finish or abort the merge first:
+$(cut -f2 "$dir/unmerged" | sort -u)"
     append_review_diff "$dir" "Uncommitted changes, staged" --cached
     append_review_diff "$dir" "Uncommitted changes, unstaged"
     git ls-files --others --exclude-standard -z >"$dir/untracked" ||
@@ -704,20 +728,16 @@ is_utf8() { iconv -f UTF-8 -t UTF-16 >/dev/null 2>&1; }
 # boundary. What is skipped, cut, or binary is listed in `omitted` and `binary`
 # by the paths of its section header, as git wrote them.
 bound_review_diff() {
-    local dir="$1" max="$2" note="They are left out, except a NUL byte, which is shown as '?'."
+    local dir="$1" max="$2" note="They are left out, except a NUL byte, which is shown as '?'. A change in such bytes may be invisible here, so read a file in another encoding directly."
     # NUL cannot travel through awk or a shell variable.
     LC_ALL=C tr '\000' '?' <"$dir/raw" >"$dir/stream" || refuse_review_diff "could not prepare it"
     (
         cd "$dir" || exit 1
         LC_ALL=C awk -v max="$max" '
-            function is_header(line) {
-                return line ~ /^diff --(git|cc|combined) / || line ~ /^\* Unmerged path /
-            }
             NR == FNR {
                 if (/^#part /) { label = substr($0, 7); next }
-                if (is_header($0)) {
-                    name[++n] = $0
-                    sub(/^(diff --[a-z]+|\* Unmerged path) /, "", name[n])
+                if (/^diff --git /) {
+                    name[++n] = substr($0, 12)
                     part[n] = label
                 }
                 size[n] += length($0) + 1
@@ -736,7 +756,7 @@ bound_review_diff() {
             }
             /^#part / { label = substr($0, 7); next }
             {
-                if (is_header($0)) current++
+                if (/^diff --git /) current++
                 if (cutting) {
                     if (current > 1 || stopped || used + length($0) + 1 > max) { stopped = 1; next }
                 } else if (!keep[current]) next

@@ -150,7 +150,8 @@ cut at a line boundary. The prompt and stderr both name:
 
 The Codex CLI refuses a prompt that is not valid UTF-8. Bytes in the diff that
 are not valid UTF-8 text are left out, except a NUL byte, which is shown as `?`.
-The prompt and stderr say so. This needs `iconv`; without it the run stops with
+A change in such bytes may be invisible in the diff, so a file in another
+encoding must be read directly. The prompt and stderr say so. This needs `iconv`; without it the run stops with
 exit 2.
 
 The diff shows content as Git would commit it, after clean filters such as Git
@@ -170,7 +171,8 @@ not remove it, so findings and verdicts are still hypotheses to adjudicate.
 External diff drivers, textconv filters, colour, context size, and path
 prefixes are fixed, whatever the local Git configuration says. A diff that
 cannot be produced stops the run with exit 2 before Codex is invoked, and so
-does a working tree whose file list changes while the diff is collected.
+does a working tree that has unresolved conflicts or whose file list changes
+while the diff is collected.
 
 ### Review guidelines
 
