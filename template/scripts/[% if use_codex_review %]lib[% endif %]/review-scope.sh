@@ -195,7 +195,7 @@ resolve_commit_parent() {
         echo "could not read the reviewed commit" >&2
         exit 2
     }
-    review_commit_parent="$(sed -n '/^$/q; s/^parent //p' <<<"$header")"
+    review_commit_parent="$(LC_ALL=C sed -n '/^$/q; s/^parent //p' <<<"$header")"
     review_commit_parent="${review_commit_parent%%$'\n'*}"
     if [ -n "$review_commit_parent" ] && ! git cat-file -e "${review_commit_parent}^{commit}"; then
         echo "parent history unavailable at $review_commit_parent; fetch the missing history before reviewing" >&2
@@ -718,9 +718,6 @@ $(cut -f2 "$dir/unmerged" | sort -u)"
         refuse_review_diff "the working tree changed while its diff was being collected; leave it alone and run the review again (a TMPDIR inside the checkout also causes this)"
 }
 
-# The target is UTF-16 because glibc copies some invalid bytes to UTF-8.
-is_utf8() { iconv -f UTF-8 -t UTF-16 >/dev/null 2>&1; }
-
 # Bound the raw stream at file boundaries: awk reads it twice, first to size
 # each file's section, then to print the sections that fit. A file that does
 # not fit is skipped rather than ending the embed, so one huge lockfile cannot
@@ -728,7 +725,8 @@ is_utf8() { iconv -f UTF-8 -t UTF-16 >/dev/null 2>&1; }
 # boundary. What is skipped, cut, or binary is listed in `omitted` and `binary`
 # by the paths of its section header, as git wrote them.
 bound_review_diff() {
-    local dir="$1" max="$2" note="They are left out, except a NUL byte, which is shown as '?'. A change in such bytes may be invisible here, so read a file in another encoding directly."
+    local dir="$1" max="$2" status=0
+    local note="They are shown as '�', and a NUL byte as '?'. A change in such bytes may be invisible here, so read such a file directly."
     # NUL cannot travel through awk or a shell variable.
     LC_ALL=C tr '\000' '?' <"$dir/raw" >"$dir/stream" || refuse_review_diff "could not prepare it"
     (
@@ -777,18 +775,27 @@ bound_review_diff() {
             }
         ' stream stream >embed
     ) || refuse_review_diff "could not bound it"
-    # The Codex CLI refuses a prompt that is not valid UTF-8.
-    printf '\303\251' | is_utf8 ||
-        refuse_review_diff "iconv is missing or cannot convert UTF-8 to UTF-16"
     cmp -s "$dir/raw" "$dir/stream" || review_diff_replaced="$note"
-    is_utf8 <"$dir/embed" && return 0
-    review_diff_replaced="$note"
-    # The exit status of `iconv -c` does not say whether it worked, so check the
-    # result: it must be valid and still have every line.
-    iconv -c -f UTF-8 -t UTF-16 <"$dir/embed" 2>/dev/null |
-        iconv -f UTF-16 -t UTF-8 >"$dir/text" 2>/dev/null || true
-    is_utf8 <"$dir/text" && [ "$(wc -l <"$dir/text")" -eq "$(wc -l <"$dir/embed")" ] &&
-        mv "$dir/text" "$dir/embed" || refuse_review_diff "could not leave out bytes that are not text"
+    # The Codex CLI refuses a prompt that is not valid UTF-8.
+    if ! command -v node >/dev/null 2>&1; then
+        echo "Note: node is not installed, so the diff cannot be checked for bytes that are not valid UTF-8; the Codex CLI refuses a prompt that holds any." >&2
+        return 0
+    fi
+    # 64 means "some bytes were replaced"; node itself never exits with it.
+    node -e '
+const fs = require("node:fs")
+const [input, output] = process.argv.slice(1)
+const bytes = fs.readFileSync(input)
+const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes)
+fs.writeFileSync(output, text)
+process.exitCode = Buffer.from(text).equals(bytes) ? 0 : 64
+' "$dir/embed" "$dir/text" || status=$?
+    case "$status" in
+    0) ;;
+    64) review_diff_replaced="$note" ;;
+    *) refuse_review_diff "node could not check its text (exit $status)" ;;
+    esac
+    mv "$dir/text" "$dir/embed" || refuse_review_diff "could not write its text"
 }
 
 # Collect and bound the diff for the resolved scope. $1 — an existing scratch
@@ -797,7 +804,7 @@ bound_review_diff() {
 # as the delimiter: a diff cannot contain its own hash), review_diff_stats
 # ("<files> <embedded files> <bytes>"), one list per kind of gap
 # (review_diff_omitted, _binary, _nested), and review_diff_replaced, a note
-# that is empty unless bytes were replaced or left out.
+# that is empty unless bytes were replaced.
 embed_review_diff() {
     local dir="$1" max="$2"
     review_diff_replaced=""

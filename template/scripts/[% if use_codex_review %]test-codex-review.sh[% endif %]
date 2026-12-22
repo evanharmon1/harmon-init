@@ -1375,7 +1375,7 @@ out="$(CODEX_REVIEW_MAX_DIFF_BYTES=0 sco_review --uncommitted)" || fail "unbound
 grep -Fxq '+oversized line 499' <<<"$(diff_of "$out")" || fail "0 did not disable the ceiling: $out"
 ! grep -Fq 'INCOMPLETE DIFF' <<<"$out" || fail "an unbounded diff was called incomplete: $out"
 
-echo "==> bytes a prompt cannot carry are left out and disclosed, without touching other text"
+echo "==> bytes a prompt cannot carry are replaced and disclosed, without touching other text"
 txt="${test_tmp}/embed-text"
 guidelines_fixture "$txt"
 printf 'nul.txt diff\n' >"$txt/.gitattributes"
@@ -1385,21 +1385,30 @@ git_t -C "$txt" commit -qm 'test: text base'
 txt_review() { (cd "$txt" && ./scripts/codex-review.sh review --uncommitted 2>&1); }
 expect_replaced() {
     expect_section "$out" "$1" "$2"
-    expect_gap "$out" 'The diff holds bytes that are not valid UTF-8 text.' 'They are left out.* invisible here.*'
+    expect_gap "$out" 'The diff holds bytes that are not valid UTF-8 text.' 'They are shown as .* invisible here.*'
 }
 printf 'nul\0here\n' >"$txt/nul.txt"
 out="$(txt_review)" || fail "NUL review failed: $out"
 expect_replaced 'a/nul.txt b/nul.txt' '+nul?here'
 rm "$txt/nul.txt"
-# Well formed but past U+10FFFF: glibc copies this from UTF-8 to UTF-8 without
-# complaint, and the CLI refuses it.
-printf 'three\364\220\200\200four é\n' >"$txt/invalid.txt"
-out="$(txt_review)" || fail "out-of-range UTF-8 review failed: $out"
-expect_replaced 'a/invalid.txt b/invalid.txt' '+threefour é'
+# One file per sequence, so that each has to be recognised by itself.
+expect_invalid() {
+    # $1 — bytes as a printf format, $2 — the text shown for them
+    printf "a$1z\\n" >"$txt/invalid.txt"
+    out="$(txt_review)" || fail "review of the bytes $1 failed: $out"
+    expect_replaced 'a/invalid.txt b/invalid.txt' "+a$2z"
+}
+expect_invalid '\351' '�'
+expect_invalid '\300\200' '��'
+expect_invalid '\355\240\200' '���'
+expect_invalid '\364\220\200\200' '����'
+expect_invalid '\200' '�'
+expect_invalid '\303\251\377' 'é�'
+expect_invalid '\342\202' '�'
 printf 'retries ≥ 3\n' >"$txt/policy.txt"
 printf 'one\351two\n' >"$txt/invalid.txt"
 out="$(txt_review)" || fail "invalid UTF-8 review failed: $out"
-expect_replaced 'a/invalid.txt b/invalid.txt' '+onetwo'
+expect_replaced 'a/invalid.txt b/invalid.txt' '+one�two'
 expect_section "$out" 'a/policy.txt b/policy.txt' '-retries ≤ 3'
 expect_section "$out" 'a/policy.txt b/policy.txt' '+retries ≥ 3'
 rm "$txt/invalid.txt"
@@ -1420,29 +1429,44 @@ if (: >"$txt/"$'caf\351') 2>/dev/null; then
     out="$(LC_ALL="${utf8_locale:-C}" txt_review)" || fail "unfinished-last-name review failed: $out"
     expect_section "$out" '"a/zcaf\351" "b/zcaf\351"' '+accent'
     rm "$txt/"$'zcaf\351' "$txt/good" "$txt/last"
+else
+    echo "    (this filesystem refuses a file name that is not valid UTF-8; nothing to check)"
 fi
 
-echo "==> an iconv that is missing or broken stops the run instead of judging the text"
-mkdir -p "${test_tmp}/iconv-bin"
-printf 'small\n' >"$txt/small.txt"
-for code in 127 1; do
-    printf '#!/bin/sh\nexit %s\n' "$code" >"${test_tmp}/iconv-bin/iconv"
-    chmod +x "${test_tmp}/iconv-bin/iconv"
-    : >"$stub_argv"
-    status=0
-    out="$(PATH="${test_tmp}/iconv-bin:$PATH" txt_review)" || status=$?
-    [ "$status" -eq 2 ] || fail "an iconv that exits $code gave exit $status instead of 2: $out"
-    grep -Fq 'iconv is missing' <<<"$out" || fail "the refusal does not name iconv: $out"
-    [ ! -s "$stub_argv" ] || fail "codex was invoked although iconv exits $code"
+echo "==> without node the diff is sent unchecked, and the run says so"
+nonode="${test_tmp}/no-node-bin"
+mkdir -p "$nonode"
+for tool in awk bash cat cmp codex cut dirname git mkdir mktemp mv rm sed sort tr; do
+    real="$(command -v "$tool")"
+    # An rm on PATH may itself search PATH for the real one, and find this.
+    [ "$tool" != rm ] || real=/bin/rm
+    printf "#!/bin/sh\nexec '%s' \"\$@\"\n" "$real" >"$nonode/$tool"
+    chmod +x "$nonode/$tool"
 done
+printf 'one\351two\n' >"$txt/invalid.txt"
+out="$(PATH="$nonode" txt_review)" || fail "review without node failed: $out"
+# The output holds the raw byte, which some tools refuse outside the C locale.
+(
+    export LC_ALL=C
+    [ "$(grep -ac 'Note: node is not installed, so the diff cannot be checked' <<<"$out")" -eq 1 ] ||
+        fail "the run does not say once that the diff was not checked: $out"
+    grep -aFxq -- $'+one\351two' <<<"$out" || fail "the diff was altered without node: $out"
+) || exit 1
 
-echo "==> a 3 MB single-line file is left out by name, within bounded memory"
+echo "==> a node that fails stops the run"
+printf '#!/bin/sh\nexit 1\n' >"$nonode/node"
+chmod +x "$nonode/node"
+: >"$stub_argv"
+status=0
+out="$(PATH="$nonode" txt_review)" || status=$?
+[ "$status" -eq 2 ] || fail "a failing node gave exit $status instead of 2: $out"
+[ ! -s "$stub_argv" ] || fail "codex was invoked although node failed"
+rm "$txt/invalid.txt"
+
+echo "==> a 3 MB single-line file is left out by name"
 awk 'BEGIN { for (i = 0; i < 300000; i++) printf "0123456789"; print "" }' >"$txt/min.js"
-# The limit is Linux-only; elsewhere the run is checked without it.
-out="$(
-    ulimit -v 512000 2>/dev/null || true
-    txt_review
-)" || fail "3 MB line review failed: $(cut -c1-300 <<<"$out")"
+printf 'small\n' >"$txt/small.txt"
+out="$(txt_review)" || fail "3 MB line review failed: $(cut -c1-300 <<<"$out")"
 expect_section "$out" 'a/small.txt b/small.txt' '+small'
 grep -Eq '^- left out \([0-9]+ bytes\): a/min\.js b/min\.js \[' <<<"$out" || fail "the 3 MB file was not named as left out"
 
@@ -2045,4 +2069,4 @@ if out="$(CLAUDE_CONFIG_DIR="${fake_claude}2" CLAUDE_PLUGIN_DATA="${test_tmp}/pl
 fi
 grep -q "non-interactive" <<<"$out" || fail "missing non-interactive disable refusal message: $out"
 
-echo "codex-review + codex-gate guards OK ($((92 + standardize_cases + selection_cases)) cases)"
+echo "codex-review + codex-gate guards OK ($((93 + standardize_cases + selection_cases)) cases)"

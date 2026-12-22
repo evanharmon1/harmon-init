@@ -149,10 +149,11 @@ cut at a line boundary. The prompt and stderr both name:
   is refused, naming them.
 
 The Codex CLI refuses a prompt that is not valid UTF-8. Bytes in the diff that
-are not valid UTF-8 text are left out, except a NUL byte, which is shown as `?`.
-A change in such bytes may be invisible in the diff, so a file in another
-encoding must be read directly. The prompt and stderr say so. This needs `iconv`; without it the run stops with
-exit 2.
+are not valid UTF-8 are shown as `�`, and a NUL byte as `?`. A change in such
+bytes may be invisible in the diff, so such a file must be read directly. The
+prompt and stderr say so. This check needs Node. Without it the run says so on
+stderr and sends the diff unchecked, and the CLI refuses the prompt if it holds
+such bytes.
 
 The diff shows content as Git would commit it, after clean filters such as Git
 LFS, so an LFS file appears as its pointer. A submodule shows only its commit
