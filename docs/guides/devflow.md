@@ -561,6 +561,51 @@ pull request body. Under the merge-base rule, a branch editing either key is
 governed by the merge-base copy. Repositories that vendor `harmon-devkit` skills
 and set either key require a `harmon-devkit` skills pin of `v0.84.0` or later.
 
+## Batch branches in CI
+
+In dev flow v3, agent lanes land together. Each lane opens a pull request into a
+`batch/**` branch, and one batch pull request carries that branch into the
+default branch. The Build workflow (`.github/workflows/build.yml`) runs for both:
+
+| Event | Build, test and security jobs | Browser jobs | Aggregate check |
+| --- | --- | --- | --- |
+| Pull request into `batch/**` | Run | Skipped | `verify-batch` |
+| Push to `batch/**` (a lane merged) | Run | Skipped | `verify-batch` |
+| Pull request into the default branch, push to it, merge queue, manual run | Run | Run | `verify` |
+
+A pull request from a fork skips every repository-controlled job, and a
+docs-only one skips the jobs it may skip on the default branch, exactly as they
+do there.
+
+The browser jobs are `e2e`, `lighthouse`, `render-parity` and `a11y`, where the
+repository has them. They run on the batch pull request instead of on each lane,
+and so does the Preview deploy, whose workflow only targets the default branch.
+Other workflows that filter on the default branch, such as Terraform and the
+devcontainer build, also wait for the batch pull request. The optional CodeQL
+workflow runs for every pull request, lanes included.
+
+The push run tests the lanes combined after each merge, so a broken batch is
+found at the merge that broke it. That is the `build` default of the v3 policy's
+`tip_ci`. The workflow does not read the key, so `none` and `full` change
+nothing here.
+
+Only the event decides what a batch run is: `github.base_ref` for a pull request
+and `github.ref` for a push, never a title, a label or branch content. A manual
+run on a batch branch is a full run. `scripts/verify-ci-results.sh` accepts a
+skipped browser job in a batch run only when the workflow lists it in
+`BATCH_SKIP_JOBS`; apart from the fork and docs-only skips above, any other
+skipped or failed job the aggregate needs still fails it.
+
+What a required check can rely on:
+
+- A batch run reports `verify-batch`, never `verify`, because a check result
+  belongs to a commit and a batch tip is also the head of its batch pull request.
+- A green `verify-batch` says nothing about a check outside the aggregate, and
+  `security` can be one.
+- A workflow that waits for the batch pull request never reports on a lane.
+- A batch push reports the browser jobs as skipped, and GitHub counts a skipped
+  job as passed, so only the aggregate that needs such a job can be required.
+
 ## Review guidelines
 
 `[review_guidelines]` names the one copy of the repository's reviewer
