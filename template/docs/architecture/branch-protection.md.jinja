@@ -594,7 +594,6 @@ For an organization with many repos, consider creating an **org-level ruleset** 
 - **Terraform management**: The GitHub Terraform provider supports `github_repository_ruleset` resources. Codifying the ruleset in Terraform ensures consistency as repos multiply.
 - **Additional status checks**: For `web-app` and `web-astro`, the `a11y` job
   (axe-core via Playwright) already ships **non-blocking** — make it gate
-  once real routes pass (add `a11y` to `verify.needs`, a `check a11y` line and
-  `BATCH_SKIP_JOBS` in `build.yml`, and keep requiring the aggregate, never
-  `a11y` by name). As the pipeline matures, likewise add E2E (Playwright) and,
-  where not already gating, Lighthouse CI.
+  once real routes pass, following the steps in that job's comment in
+  `build.yml`. As the pipeline matures, likewise add E2E (Playwright) and, where
+  not already gating, Lighthouse CI.

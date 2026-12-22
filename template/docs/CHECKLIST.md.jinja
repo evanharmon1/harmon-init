@@ -769,9 +769,8 @@ Org issue types: run `task setup:github-issue-types` (needs `gh` with the
       banner, forms). `task test:a11y` skips until that config exists; once it
       does, the non-blocking `a11y` CI job runs automatically.
 - [ ] **[human-only]** Probe: Read the a11y workflow and branch ruleset required checks. Write: none. <!-- reconcile-id: template-once-real-routes-exist-and-pass-axe-066 --> Once real routes exist and pass axe, promote the `a11y` CI job to a
-      required check: add `a11y` to `verify.needs`, a `check a11y` line and
-      `BATCH_SKIP_JOBS` in `.github/workflows/build.yml`. The ruleset keeps
-      requiring the aggregate, never `a11y` by name.
+      required check: follow the steps in that job's comment in
+      `.github/workflows/build.yml`.
 [% elif project_type == 'web-app' %]
 - [ ] **[human-only]** Probe: Read package.json and framework configuration for the app scaffold. Write: none. <!-- reconcile-id: template-scaffold-the-app-pnpm-create-tanstac-067 --> Scaffold the app: `pnpm create @tanstack/start@latest` (TanStack Start) or vite + react
 [% if deploy_cloudflare_workers %]
@@ -892,9 +891,8 @@ Org issue types: run `task setup:github-issue-types` (needs `gh` with the
       `baseURL` so `tests/a11y.spec.ts` can run. `task test:a11y` skips until that config
       exists; once it does, the non-blocking `a11y` CI job runs automatically.
 - [ ] **[human-only]** Probe: Read the a11y workflow and branch ruleset required checks. Write: none. <!-- reconcile-id: template-once-real-routes-exist-and-pass-axe-082 --> Once real routes exist and pass axe, promote the `a11y` CI job to a
-      required check: add `a11y` to `verify.needs`, a `check a11y` line and
-      `BATCH_SKIP_JOBS` in `.github/workflows/build.yml`. The ruleset keeps
-      requiring the aggregate, never `a11y` by name.
+      required check: follow the steps in that job's comment in
+      `.github/workflows/build.yml`.
 [% elif project_type == 'iac' %]
 - [ ] **[human-only]** Probe: Read the Terraform directory and its declared infrastructure files. Write: none. <!-- reconcile-id: template-lay-out-terraform-main-tf-variables-083 --> Lay out `terraform/` (main.tf, variables.tf, outputs.tf) and/or
       `ansible/` (site.yml, ansible.cfg, inventory/, roles/) — the lint tasks

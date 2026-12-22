@@ -460,9 +460,9 @@ jobs:
     # text (see docs/CHECKLIST.md and scripts/test-astro-compress-parity.sh).
     # Builds the merge-base AND HEAD, so it is expensive — REQUIRED (listed in
     # verify.needs) rather than self-activating like e2e/a11y, so the job
-    # itself runs on every non-docs change. Only a classifier-authorized
-    # docs-only job skip is accepted by scripts/verify-ci-results.sh.
-    # On other changes the job runs `task
+    # itself runs on every non-docs change outside a batch run. Only those
+    # docs-only and batch skips are accepted by scripts/verify-ci-results.sh.
+    # Otherwise the job runs `task
     # test:render-parity` unconditionally; render-parity.sh itself carries
     # the ONE trigger predicate (only a change to a known formatter package,
     # never an ordinary `*.astro` content edit or an unrelated dependency
@@ -500,9 +500,16 @@ jobs:
     # Accessibility (axe-core via Playwright). NON-BLOCKING for now: intentionally
     # NOT in the `verify` needs list, so it reports but does not gate merges.
     # Self-activates once the app ships a playwright.config.* (before then
-    # `task test:a11y` skips). To promote to a required check: add `a11y` to
-    # verify.needs, a `check a11y` line and BATCH_SKIP_JOBS. The ruleset keeps
-    # requiring the aggregate, never `a11y` by name.
+    # `task test:a11y` skips). To make it gate, change all of these in the
+    # `verify` job below; a job in `needs` alone does not gate:
+    #   - append `a11y` to `needs`, DOCS_ONLY_JOBS and BATCH_SKIP_JOBS;
+    #   - add `A11Y_RESULT: ${{ needs.a11y.result }}` to the `env` of both the
+    #     fork step and the "Verify required jobs succeeded" step;
+    #   - add `check_skipped a11y "$A11Y_RESULT"` to the fork step;
+    #   - append `"a11y=${A11Y_RESULT}"` to the scripts/verify-ci-results.sh line.
+    # Then set `A11Y_RESULT=skipped` in `fork_aggregate` in
+    # scripts/test-ci-results.sh, which runs the fork step.
+    # The ruleset keeps requiring the aggregate, never `a11y` by name.
     runs-on: ${{ fromJSON(vars.BROWSER_RUNS_ON || vars.CI_RUNS_ON || '[[ ci_runs_on_default ]]') }}
     if: >-
       !cancelled() &&
