@@ -402,6 +402,17 @@ has.
   `release_content_paths` copier answer (empty = no guard). Automated
   dependency PRs (Renovate/Dependabot) are skipped — retitle by hand if a dep bump
   to guarded content must ship.
+- **A batch PR is judged commit by commit.** A batch PR has a same-repository
+  `batch/**` head and the default branch as its base. It lands by rebase merge,
+  so every commit keeps its own subject and the PR title never lands. The
+  release-content guard therefore checks each commit's subject, and that commit's
+  own `BREAKING CHANGE:` footer, against the paths that commit changes: one
+  non-releasing commit over a release-worthy path fails the PR, whatever its title
+  says. Clean catch-up merges are skipped because a rebase merge drops them. A
+  merge commit with content of its own, a missing base, an incomplete commit list,
+  or more than 250 commits is an error, never a pass. A lane PR into `batch/**` is
+  squash-merged with its title as the commit subject, so its title is judged like
+  any other PR's.
 - **Closing an issue is guarded separately.** The `closing-keywords` job in
   `closing-keywords.yml` — its own workflow, so that it can keep the
   `pull_request.edited` trigger `build.yml` deliberately drops — reads only PR

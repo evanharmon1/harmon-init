@@ -70,6 +70,7 @@ No deployment or measurement is performed on this path.
 ## Workflows
 
 - `build.yml` — on push/PR to `main`: changes, check, repo-guards[% if project_type == 'web-app' %], codegen-guard[% endif %][% if devcontainer %], devcontainer-permissions[% endif %][% if use_node %], build-test, e2e[% endif %][% if project_type == 'web-astro' %], lighthouse, lighthouse-stale-comment, render-parity[% endif %], security, then the aggregate **`verify`** job. Security always runs gitleaks + dependency audit[% if use_codeql %], and uses Semgrep CE as the free private-repo SAST fallback[% else %] + Semgrep CE SAST[% endif %].
+  It also runs for pull requests into, and pushes to, `batch/**`.
   Its `pull_request:` trigger is `[opened, synchronize, reopened]`.
   **`edited` is deliberately absent**: it fires on a title/body edit, and the
   dev loop's readiness gate *requires* body edits to tick
@@ -97,7 +98,11 @@ No deployment or measurement is performed on this path.
   title and body, so a body edit genuinely changes its input. `closing-keywords`
   is a required status check in its own right, keyed by the job id — keep that
   id stable. `task guard:closing-keywords` is the local pre-flight
-  (`scripts/guard-closing-keywords.sh`).
+  (`scripts/guard-closing-keywords.sh`). It runs for PRs into `main` and into
+  `batch/**`. A lane PR into a batch may reference its unfinished issue with
+  `Refs`; if it carries a closing keyword, the issue is checked as usual. A batch
+  PR is checked through its title, body and every commit message, because the
+  lane commits carry the keywords that close issues when the batch lands.
 [% if use_node %]
   The **`e2e`** job is separate from `build-test` on purpose: Playwright serves
   the app, and everything an agent runs locally (`check`/`build`/`test`/
@@ -228,6 +233,14 @@ No deployment or measurement is performed on this path.
 [% endif %]
 [% if use_release_please %]
 - `release.yml` — release-please maintains the rolling release PR.
+[% if release_content_paths %]
+- `release-content-guard.yml` — fails a PR into `main` or `batch/**` that would
+  land release-worthy content under a commit subject that cuts no release. A
+  squash-merged PR is judged by its title. A batch PR (a same-repository
+  `batch/**` head into the default branch) lands by rebase merge, so each of its
+  commits is judged by its own subject against the paths that commit changes. See
+  [conventions.md](../conventions.md#releases).
+[% endif %]
 [% endif %]
 [% if github_owner_kind == 'organization' %]
 - `project-automation.yml` — syncs the org Project board status from PR/CI events.
