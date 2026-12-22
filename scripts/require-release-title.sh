@@ -149,8 +149,7 @@ check_landing_commits() {
         indeterminate "could not list the commits in ${BASE_SHA}..${_lc_head}"
     _lc_count="$(grep -c '' "$work_dir/commits" || true)"
     [ "$_lc_count" -gt 0 ] || indeterminate "the batch PR lists no commits"
-    # The same limit closing-keywords.yml enforces, so both guards refuse the
-    # same oversized batch.
+    # The same limit closing-keywords.yml enforces.
     [ "$_lc_count" -le 250 ] ||
         indeterminate "the batch PR has ${_lc_count} commits, exceeding the 250-commit API limit"
 
@@ -159,9 +158,8 @@ check_landing_commits() {
         if [ -n "$_lc_parent2" ]; then
             # A rebase merge drops merge commits. That loses nothing only when
             # the merge is exactly what git produces from its two parents, as a
-            # clean catch-up from the default branch is; the commits it brought
-            # in are judged on their own. Anything else holds content that no
-            # commit subject describes.
+            # clean catch-up is; the commits it brought in are judged on their
+            # own. Anything else holds content that no commit subject describes.
             _lc_auto=""
             if [ -z "$_lc_more" ]; then
                 _lc_auto="$(git merge-tree --write-tree --no-messages \
@@ -222,9 +220,10 @@ title="${PR_TITLE:-}"
     exit 2
 }
 
-judge=is_releasing_title
+# A lane is judged now as its commit will be later: same rule, same paths read.
+judge=is_releasing_title diff_options=""
 case "${PR_BASE_REF:-}" in
-batch/?*) judge=is_releasing_commit ;; # takes the title alone, not the body
+batch/?*) judge=is_releasing_commit diff_options="-z --no-renames --ignore-submodules=none" ;;
 esac
 if "$judge" "$title" "${PR_BODY:-}"; then
     echo "require-release-title: title is a releasing type — ok: ${title}"
@@ -239,7 +238,8 @@ else
         echo "require-release-title: set CHANGED_FILES, or BASE_SHA for a git diff" >&2
         exit 2
     }
-    files="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA:-HEAD}")"
+    # shellcheck disable=SC2086 # options, split on purpose
+    files="$(git diff --name-only $diff_options "${BASE_SHA}...${HEAD_SHA:-HEAD}" | tr '\0' '\n')"
 fi
 
 matched="$(printf '%s\n' "$files" | tr '\n' '\0' | release_worthy_paths "$@")"

@@ -178,7 +178,7 @@ scheduling only.
   job for human edits (see [Issue classification reconciler](#issue-classification-reconciler)).
 - `release.yml` — release-please maintains the rolling release PR.
 - `release-content-guard.yml` — fails a PR into `main` or `batch/**` that would
-  land release-worthy content under a commit subject that cuts no release. Every
+  land release-worthy content under a commit subject that cuts no release. A
   PR is judged by its title. A batch PR (a same-repository `batch/**` head into
   the default branch) lands by rebase merge, so each of its commits is also judged
   by its own subject against the paths that commit changes. See

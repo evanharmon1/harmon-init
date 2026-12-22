@@ -129,7 +129,7 @@ land() {
         cd "$repo"
         unset CHANGED_FILES
         PR_HEAD_REF="$1" PR_HEAD_REPO="$2" PR_BASE_REF="$3" PR_BASE_REPO=acme/repo \
-            DEFAULT_BRANCH=main PR_TITLE="$4" PR_BODY="${land_body:-}" \
+            DEFAULT_BRANCH="${land_default-main}" PR_TITLE="$4" PR_BODY="${land_body:-}" \
             BASE_SHA="${land_base-main}" HEAD_SHA="${land_head:-HEAD}" "$guard_abs" ai/skills
     ) >"$fixture_dir/out" 2>&1 || _ld_rc=$?
     echo "$_ld_rc"
@@ -309,10 +309,18 @@ unset land_body
 batch
 commit 'chore: explain it' docs/x.md
 expect 0 "$(land feat/lane acme/repo batch/2026-01-01 'fix:x')" "a lane that changes nothing guarded needs no releasing title"
+batch
+g mv ai/skills/x.md docs/moved.md
+g commit -q -m 'chore: move a skill away'
+expect 1 "$(land feat/lane acme/repo batch/2026-01-01 'chore: move a skill away')" "a lane moving guarded content away would fail its batch later"
+expect 0 "$(land feat/lane acme/repo main 'chore: move a skill away')" "the default branch still reads a move by its new name"
 
 echo "==> partial landing metadata is an error, never a fallback to the title"
 expect 2 "$(land batch/2026-01-01 '' main 'fix: x')" "a missing head repository must fail closed"
 expect 2 "$(land '' acme/repo main 'fix: x')" "a missing head ref must fail closed"
+land_default=''
+expect 2 "$(land_batch)" "a missing default branch must fail closed"
+unset land_default
 
 echo "==> the workflow runs for both bases and passes what the script decides from"
 # Generated repos without release_content_paths have the script but no workflow.
