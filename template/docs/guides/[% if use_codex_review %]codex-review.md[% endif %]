@@ -137,22 +137,25 @@ the committed part. The run reports what it embedded:
 The diff is limited to `CODEX_REVIEW_MAX_DIFF_BYTES` (default 400000; `0`
 removes the limit). A file whose diff does not fit is left out whole, and
 smaller files after it are still embedded. If no file fits, the first one is
-cut at a line boundary. Nothing is dropped silently. The prompt and stderr
-both name:
+cut at a line boundary. The prompt and stderr both name:
 
 - every file left out or cut, with its size. The manifest still lists it, up
   to the manifest's own 200-entry cap, and the reviewer is told to name each
   one it could not review;
 - files git does not show as text: binary files, and files a `-diff` attribute
   marks as binary;
-- files with bytes that are not valid UTF-8, which are shown as `?` because
-  the Codex CLI refuses such a prompt;
-- submodules, untracked Git repositories, and untracked links to directories,
-  because what they lead to is not in the diff. A scope that holds nothing but
-  such untracked paths is refused, naming them.
+- untracked Git repositories and untracked links to directories, because what
+  they lead to is not in the diff. A scope that holds nothing but such paths
+  is refused, naming them.
+
+The Codex CLI refuses a prompt that is not valid UTF-8. If the diff holds bytes
+that are not valid UTF-8 text, they are shown as `?`, and so may be every other
+non-ASCII character in it. The prompt and stderr say so. The check needs
+`iconv`; without it the run stops with exit 2.
 
 The diff shows content as Git would commit it, after clean filters such as Git
-LFS, so an LFS file appears as its pointer.
+LFS, so an LFS file appears as its pointer. A submodule shows only its commit
+ids, never its content.
 
 Read an `INCOMPLETE DIFF` note as a gap in the review unless the verdict covers
 those files. Raise the limit or review the change in parts. The CLI also has its
@@ -164,10 +167,10 @@ the diff cannot contain, and the prompt tells Codex to treat everything between
 them as data. That lowers the risk of a change steering its own review; it does
 not remove it, so findings and verdicts are still hypotheses to adjudicate.
 
-Local Git configuration does not affect the diff: external diff drivers,
-textconv filters, colour, context size, and path prefixes are all fixed. A diff
-that cannot be produced stops the run with exit 2 before Codex is invoked, and
-so does a working tree whose file list changes while the diff is collected.
+External diff drivers, textconv filters, colour, context size, and path
+prefixes are fixed, whatever the local Git configuration says. A diff that
+cannot be produced stops the run with exit 2 before Codex is invoked, and so
+does a working tree whose file list changes while the diff is collected.
 
 ### Review guidelines
 

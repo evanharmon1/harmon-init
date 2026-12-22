@@ -61,9 +61,8 @@ git_diff_name_status() {
     fi
 }
 
-# The content diff the prompt embeds. Every option that repository, user, or
-# environment configuration could otherwise decide is fixed here, so the same
-# change always embeds as the same bytes. Quoted paths and a leading space on
+# The content diff the prompt embeds, with the options that configuration could
+# otherwise change fixed. Quoted paths and a leading space on
 # blank context lines are load-bearing: with them, no line of file content can
 # start in the first column the way a git header does, which is what lets
 # bound_review_diff split the diff by file. autoRefreshIndex is off because
@@ -694,21 +693,15 @@ collect_worktree_diff() {
 # each file's section, then to print the sections that fit. A file that does
 # not fit is skipped rather than ending the embed, so one huge lockfile cannot
 # hide everything after it. Only when no file fits is one cut, at a line
-# boundary. What is skipped, cut, or not shown as text is written to `omitted`,
-# `binary`, `replaced`, and `nested`, and the prompt names all of it, using the
-# paths of the section header as git wrote them.
+# boundary. What is skipped, cut, or binary is listed in `omitted` and `binary`
+# by the paths of its section header, as git wrote them.
 bound_review_diff() {
-    local dir="$1" max="$2"
-    # NUL cannot travel through awk or a shell variable, and the Codex CLI
-    # refuses a prompt that is not valid UTF-8, so both are replaced byte for
-    # byte.
-    LC_ALL=C tr '\000' '\001' <"$dir/raw" >"$dir/stream" || refuse_review_diff "could not prepare it"
+    local dir="$1" max="$2" status=0
+    # NUL cannot travel through awk or a shell variable.
+    LC_ALL=C tr '\000' '?' <"$dir/raw" >"$dir/stream" || refuse_review_diff "could not prepare it"
     (
         cd "$dir" || exit 1
         LC_ALL=C awk -v max="$max" '
-            function bad_utf8(line) {
-                return line !~ /^([\001-\177]|[\302-\337][\200-\277]|\340[\240-\277][\200-\277]|[\341-\354\356\357][\200-\277][\200-\277]|\355[\200-\237][\200-\277]|\360[\220-\277][\200-\277][\200-\277]|[\361-\363][\200-\277][\200-\277][\200-\277]|\364[\200-\217][\200-\277][\200-\277])*$/
-            }
             function is_header(line) {
                 return line ~ /^diff --(git|cc|combined) / || line ~ /^\* Unmerged path /
             }
@@ -721,8 +714,6 @@ bound_review_diff() {
                 }
                 size[n] += length($0) + 1
                 if (/^Binary files /) binary[n] = 1
-                if (/^[-+]Subproject commit [0-9a-f]+(-dirty)?$/) submodule[n] = 1
-                if (/\001/ || bad_utf8($0)) replaced[n] = 1
                 next
             }
             FNR == 1 {
@@ -743,8 +734,6 @@ bound_review_diff() {
                 } else if (!keep[current]) next
                 if (label != shown) { print "# " label; shown = label }
                 used += length($0) + 1
-                gsub(/\001/, "?")
-                if (replaced[current] && bad_utf8($0)) gsub(/[\200-\377]/, "?")
                 print
             }
             END {
@@ -754,27 +743,38 @@ bound_review_diff() {
                         print "- cut after " used " of " size[i] " bytes: " name[i] where >"omitted"
                     else if (!keep[i])
                         print "- left out (" size[i] " bytes): " name[i] where >"omitted"
-                    if (!keep[i] && !(cutting && i == 1)) continue
-                    if (binary[i]) print "- " name[i] where >"binary"
-                    if (replaced[i]) print "- " name[i] where >"replaced"
-                    if (submodule[i]) print "- " name[i] where >>"nested"
+                    if (binary[i] && (keep[i] || (cutting && i == 1))) print "- " name[i] where >"binary"
                 }
                 print n + 0, (cutting ? (used > 0) : kept + 0), used + 0 >"stats"
             }
         ' stream stream >embed
     ) || refuse_review_diff "could not bound it"
+    # The Codex CLI refuses a prompt that is not valid UTF-8. The target is
+    # UTF-16 because glibc copies some invalid bytes from UTF-8 to UTF-8.
+    printf '\303\251' | iconv -f UTF-8 -t UTF-16 >/dev/null 2>&1 ||
+        refuse_review_diff "iconv is missing or cannot convert UTF-8 to UTF-16"
+    iconv -f UTF-8 -t UTF-16 <"$dir/embed" >/dev/null 2>&1 || status=$?
+    [ "$status" -le 1 ] || refuse_review_diff "iconv failed with exit $status"
+    [ "$status" -eq 0 ] ||
+        { LC_ALL=C tr '\200-\377' '[?*]' <"$dir/embed" >"$dir/ascii" && mv "$dir/ascii" "$dir/embed"; } ||
+        refuse_review_diff "could not replace invalid text"
+    if [ "$status" -ne 0 ] || ! cmp -s "$dir/raw" "$dir/stream"; then
+        review_diff_replaced="They are shown as '?', and so may be every other non-ASCII character in it."
+    fi
 }
 
 # Collect and bound the diff for the resolved scope. $1 — an existing scratch
 # directory the caller owns and removes, $2 — the byte ceiling (0: no bound).
 # Sets review_diff_text (the diff), review_diff_token (its content hash, used
 # as the delimiter: a diff cannot contain its own hash), review_diff_stats
-# ("<files> <embedded files> <bytes>"), and one list per kind of gap:
-# review_diff_omitted, _binary, _replaced, and _nested.
+# ("<files> <embedded files> <bytes>"), one list per kind of gap
+# (review_diff_omitted, _binary, _nested), and review_diff_replaced, a note
+# that is empty unless bytes were replaced.
 embed_review_diff() {
     local dir="$1" max="$2"
-    : >"$dir/raw" && : >"$dir/omitted" && : >"$dir/binary" && : >"$dir/replaced" &&
-        : >"$dir/nested" || refuse_review_diff "cannot write to the scratch directory"
+    review_diff_replaced=""
+    : >"$dir/raw" && : >"$dir/omitted" && : >"$dir/binary" && : >"$dir/nested" ||
+        refuse_review_diff "cannot write to the scratch directory"
     # The working-tree half goes first: it is usually the smaller and newer
     # one, so a large committed half must not use up the ceiling before it.
     case "$review_diff_spec" in
@@ -800,7 +800,6 @@ $review_diff_nested}" ;;
     esac
     review_diff_omitted="$(cat "$dir/omitted")"
     review_diff_binary="$(cat "$dir/binary")"
-    review_diff_replaced="$(cat "$dir/replaced")"
     review_diff_text="$(cat "$dir/embed")"
     review_diff_token="$(git hash-object --no-filters --stdin <"$dir/embed")" ||
         refuse_review_diff "could not derive its delimiter"
