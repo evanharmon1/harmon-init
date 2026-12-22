@@ -40,6 +40,28 @@ resolve in, not the trust decisions behind them.
 reader. Generated repositories receive the declarative policy and schema; the
 reader is distributed separately at a pinned harmon-devkit release.
 
+### Policy check in verify
+
+Where `use_skills_sync` is on, `task verify` and CI run
+`task test:devflow-policy`. It calls the vendored reader once with the defaults
+and once per rigor level, because one call checks only the profile it resolves.
+Any refusal fails the task and prints the reader's own message: a missing,
+non-integer, or negative cap, a dangling `[rounds.*]` pointer, an unknown
+`default_rigor`, a gate that names no Taskfile target, or invalid TOML. A
+resolution the reader reports as indeterminate (exit 3) fails too.
+
+- **Cost.** The check needs `use_skills_sync` and the vendored `universal`
+  category. It adds no tool: it runs on Node, `jq`, and `yq`, which other checks
+  in `task verify` already need where the skills sync is on, with or without
+  `use_node`. It takes a few seconds.
+- **When it skips.** Without a vendored reader (a fresh render before
+  `task sync:skills`) or without a `.devflow.toml`, it prints one line saying so
+  and passes. A repository without `use_skills_sync` has no such task.
+- **What it does not catch.** It does not catch a fault in a strategy other than
+  `default_strategy`. Otherwise it is only as strict as the pinned reader:
+  `v0.84.0`, for example, accepts a `min_rounds` above its cap and an unknown
+  key.
+
 ## Schema v3 (in progress)
 
 This section describes the vendored `dev-flow-support` reader
