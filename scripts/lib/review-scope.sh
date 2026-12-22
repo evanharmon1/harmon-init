@@ -8,6 +8,9 @@
 #   manifest  — the authoritative git-generated changed-file manifest
 #   focus     — any free-text focus the invoker appended
 #
+# `embed_review_diff` then collects the content diff of that same scope for the
+# prompt, bounded and with every gap named (see "Embedded diff" below).
+#
 # Scope selection and standardize filtering shared by the root and template
 # review runners.
 #
@@ -55,12 +58,26 @@ git_diff_name_status() {
     fi
 }
 
+# The content diff the prompt embeds. Every option that repository, user, or
+# environment configuration could otherwise decide is fixed here, so the same
+# change always embeds as the same bytes. Quoted paths and a leading space on
+# blank context lines are load-bearing: with them, no line of file content can
+# start in the first column the way a git header does, which is what lets
+# bound_review_diff split the diff by file.
+git_diff_fixed() {
+    GIT_DIFF_OPTS='' git -c core.quotePath=true -c diff.suppressBlankEmpty=false \
+        -c diff.autoRefreshIndex=true diff --patch --no-ext-diff --no-textconv \
+        --no-color --no-relative --ignore-submodules=none --submodule=short \
+        --find-renames=50% -l1000 --unified=3 --inter-hunk-context=0 \
+        --diff-algorithm=myers --indent-heuristic --full-index \
+        --src-prefix=a/ --dst-prefix=b/ -O/dev/null "$@"
+}
+
 git_diff_review_scope() {
     if [ "${standardize_exclude_pathspecs[0]+set}" = set ]; then
-        git diff --no-ext-diff --ignore-submodules=none "$@" -- \
-            "${standardize_exclude_pathspecs[@]}"
+        git_diff_fixed "$@" -- "${standardize_exclude_pathspecs[@]}"
     else
-        git diff --no-ext-diff --ignore-submodules=none "$@"
+        git_diff_fixed "$@"
     fi
 }
 
@@ -607,4 +624,197 @@ review_scope_apply_profile() {
         exit 2
     fi
     manifest="$filtered_manifest"
+}
+
+# ── Embedded diff (harmon-init#1843) ────────────────────────────────────────
+# A finder that is denied shell execution cannot collect the diff itself, so
+# the runner collects it and puts it in the prompt. Every failure here exits
+# non-zero: a diff that could not be produced must never read as an empty one.
+refuse_review_diff() {
+    echo "could not produce the diff to review: $1" >&2
+    exit 2
+}
+
+# Append one labelled part of the scope to the raw stream. $1 — scratch
+# directory, $2 — label, the rest — `git diff` arguments naming the part.
+append_review_diff() {
+    local dir="$1" label="$2"
+    shift 2
+    printf '#part %s\n' "$label" >>"$dir/raw" || refuse_review_diff "$label"
+    git_diff_review_scope "$@" >>"$dir/raw" || refuse_review_diff "$label"
+}
+
+# The working-tree half. Staged and unstaged changes stay separate, matching
+# the two status columns of the manifest: a combined diff against HEAD would
+# show nothing for a change that is staged and then undone in the worktree.
+collect_worktree_diff() {
+    local dir="$1" path status_now
+    append_review_diff "$dir" "Uncommitted changes, staged" --cached
+    append_review_diff "$dir" "Uncommitted changes, unstaged"
+    git ls-files --others --exclude-standard -z >"$dir/untracked" ||
+        refuse_review_diff "could not list untracked files"
+    while IFS= read -r -d '' path; do
+        case "$path" in
+        # Git reports an untracked nested repository as one directory and has
+        # no diff for it.
+        */) printf -- '- %q\n' "$path" >>"$dir/nested" ;;
+        *) printf '%s\0' "$path" >>"$dir/untracked-files" ;;
+        esac
+    done <"$dir/untracked"
+    if [ -s "$dir/untracked-files" ]; then
+        # Mark the files intent-to-add in a scratch index, so that git shows
+        # them as new files. The repository's own index and object store are
+        # not touched.
+        mkdir -p "$dir/objects" || refuse_review_diff "no scratch object store"
+        (
+            export GIT_INDEX_FILE="$dir/index" GIT_OBJECT_DIRECTORY="$dir/objects"
+            git --literal-pathspecs add --force --intent-to-add --sparse \
+                --pathspec-from-file=- --pathspec-file-nul <"$dir/untracked-files" ||
+                refuse_review_diff "could not read untracked files"
+            append_review_diff "$dir" "Uncommitted changes, untracked files"
+        ) || exit 2
+    fi
+    # The manifest was read before the diff. A tree that moved in between
+    # would pair one state's file list with another state's content.
+    status_now="$(git_status_porcelain | cap_manifest)" ||
+        refuse_review_diff "git status failed"
+    case "$manifest" in
+    "$status_now" | *$'\n\nUncommitted changes (git status --porcelain):\n'"$status_now") ;;
+    *) refuse_review_diff "the working tree changed while its diff was being collected; leave it alone and run the review again (a TMPDIR inside the checkout also causes this)" ;;
+    esac
+}
+
+# Bound the raw stream at file boundaries: awk reads it twice, first to size
+# each file's section, then to print the sections that fit. A file that does
+# not fit is skipped rather than ending the embed, so one huge lockfile cannot
+# hide everything after it. Only when no file fits is one cut, at a line
+# boundary. What is skipped, cut, or not shown as text is written to `omitted`,
+# `binary`, and `replaced`, and the prompt names all of it.
+bound_review_diff() {
+    local dir="$1" max="$2" check_utf8=1
+    # NUL cannot travel through awk or a shell variable, and the Codex CLI
+    # refuses a prompt that is not valid UTF-8, so both are replaced byte for
+    # byte. The per-line check only runs when the whole stream is not clean.
+    LC_ALL=C tr '\000' '\001' <"$dir/raw" >"$dir/stream" || refuse_review_diff "could not prepare it"
+    if iconv -f UTF-8 -t UTF-8 <"$dir/stream" >/dev/null 2>&1; then
+        check_utf8=0
+    fi
+    (
+        cd "$dir" || exit 1
+        LC_ALL=C awk -v max="$max" -v check_utf8="$check_utf8" '
+            # The path a section header names. A rename keeps both sides.
+            function display(header,   rest, half, a, b) {
+                if (sub(/^diff --(cc|combined) /, "", header)) return header
+                if (sub(/^\* Unmerged path /, "", header)) return header
+                rest = substr(header, length("diff --git ") + 1)
+                half = (length(rest) - 1) / 2
+                if (half != int(half)) return rest
+                a = substr(rest, 1, half)
+                b = substr(rest, half + 2)
+                sub(/^"?a\//, "", a)
+                sub(/^"?b\//, "", b)
+                if (a != b) return rest
+                return (substr(rest, 1, 1) == "\"" ? "\"" : "") a
+            }
+            function bad_utf8(line) {
+                if (!check_utf8 || line !~ /[\200-\377]/) return 0
+                gsub(/[\302-\337][\200-\277]|\340[\240-\277][\200-\277]|[\341-\354\356\357][\200-\277][\200-\277]|\355[\200-\237][\200-\277]|\360[\220-\277][\200-\277][\200-\277]|[\361-\363][\200-\277][\200-\277][\200-\277]|\364[\200-\217][\200-\277][\200-\277]/, "", line)
+                return line ~ /[\200-\377]/
+            }
+            function is_header(line) {
+                return line ~ /^diff --(git|cc|combined) / || line ~ /^\* Unmerged path /
+            }
+            NR == FNR {
+                if (/^#part /) { label = substr($0, 7); next }
+                if (is_header($0)) { n++; name[n] = display($0); part[n] = label }
+                size[n] += length($0) + 1
+                if (/^Binary files /) binary[n] = 1
+                if (/\001/ || bad_utf8($0)) replaced[n] = 1
+                next
+            }
+            FNR == 1 {
+                for (i = 1; i <= n; i++) {
+                    if (max > 0 && total + size[i] > max) continue
+                    keep[i] = 1
+                    kept++
+                    total += size[i]
+                }
+                cutting = (n > 0 && !kept)
+                current = 0
+            }
+            /^#part / { label = substr($0, 7); next }
+            {
+                if (is_header($0)) current++
+                if (cutting) {
+                    if (current > 1 || stopped || used + length($0) + 1 > max) { stopped = 1; next }
+                } else if (!keep[current]) next
+                if (label != shown) { print "# " label; shown = label }
+                used += length($0) + 1
+                gsub(/\001/, "?")
+                if (replaced[current] && bad_utf8($0)) gsub(/[\200-\377]/, "?")
+                print
+            }
+            END {
+                for (i = 1; i <= n; i++) {
+                    where = " [" part[i] "]"
+                    if (cutting && i == 1 && used > 0)
+                        print "- cut after " used " of " size[i] " bytes: " name[i] where >"omitted"
+                    else if (!keep[i])
+                        print "- left out (" size[i] " bytes): " name[i] where >"omitted"
+                    if (!keep[i] && !(cutting && i == 1)) continue
+                    if (binary[i]) print "- " name[i] where >"binary"
+                    if (replaced[i]) print "- " name[i] where >"replaced"
+                }
+                print n + 0, (cutting ? (used > 0) : kept + 0), used + 0 >"stats"
+            }
+        ' stream stream >embed
+    ) || refuse_review_diff "could not bound it"
+}
+
+# Collect and bound the diff for the resolved scope. $1 — an existing scratch
+# directory the caller owns and removes, $2 — the byte ceiling (0: no bound).
+# Sets review_diff_text (the diff), review_diff_token (its content hash, used
+# as the delimiter: a diff cannot contain its own hash), review_diff_stats
+# ("<files> <embedded files> <bytes>"), and one list per kind of gap:
+# review_diff_omitted, _binary, _replaced, and _nested.
+embed_review_diff() {
+    local dir="$1" max="$2" ref
+    : >"$dir/raw" && : >"$dir/omitted" && : >"$dir/binary" && : >"$dir/replaced" &&
+        : >"$dir/nested" && : >"$dir/untracked-files" ||
+        refuse_review_diff "cannot write to the scratch directory"
+    # The working-tree half goes first: it is usually the smaller and newer
+    # one, so a large committed half must not use up the ceiling before it.
+    case "$review_diff_spec" in
+    worktree | both:*) collect_worktree_diff "$dir" ;;
+    esac
+    ref="${review_diff_spec#*:}"
+    case "$review_diff_spec" in
+    worktree) ;;
+    base:* | both:*)
+        append_review_diff "$dir" "Committed changes, ${ref}...HEAD" "${ref}...HEAD"
+        ;;
+    commit:*)
+        # The same first-parent and root-commit choice the manifest makes.
+        if git rev-parse --verify --quiet "${ref}^" >/dev/null; then
+            append_review_diff "$dir" "Commit ${ref}" "${ref}^" "$ref"
+        else
+            append_review_diff "$dir" "Commit ${ref}" \
+                "$(git hash-object -t tree /dev/null)" "${ref}^{commit}"
+        fi
+        ;;
+    *) refuse_review_diff "unknown review scope '$review_diff_spec'" ;;
+    esac
+    bound_review_diff "$dir" "$max"
+    review_diff_stats="$(cat "$dir/stats")"
+    case "$review_diff_stats" in
+    '0 '*) refuse_review_diff "git shows no diff for the files in the manifest" ;;
+    *' 0 '*) refuse_review_diff "a ceiling of $max bytes is too small to embed any of it" ;;
+    esac
+    review_diff_omitted="$(cat "$dir/omitted")"
+    review_diff_binary="$(cat "$dir/binary")"
+    review_diff_replaced="$(cat "$dir/replaced")"
+    review_diff_nested="$(cat "$dir/nested")"
+    review_diff_text="$(cat "$dir/embed")"
+    review_diff_token="$(git hash-object --no-filters --stdin <"$dir/embed")" ||
+        refuse_review_diff "could not derive its delimiter"
 }

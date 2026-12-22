@@ -91,9 +91,9 @@ task challenge -- --base main focus on the update/migration path
 With no target flag, **both halves of the change are in scope**: the commits
 beyond the auto-detected base (`origin/HEAD`, else a local `main`/`master`)
 *and* the working tree. When both exist the prompt carries one manifest split
-into a `Committed changes` and an `Uncommitted changes` section, so the
-reviewer knows which diff to collect for each path; when only one exists it is
-reviewed on its own. If the base cannot be resolved at all, the run refuses
+into a `Committed changes` and an `Uncommitted changes` section, and the
+[embedded diff](#the-embedded-diff) is labelled the same way; when only one
+exists it is reviewed on its own. If the base cannot be resolved at all, the run refuses
 (exit 2) rather than falling back to the worktree half — a partial review that
 exits 0 is indistinguishable from a clean pass. The explicit flags stay narrow
 deliberately — `--base` is committed history only and `--uncommitted` is the
@@ -122,6 +122,48 @@ when the base has run *ahead* of its upstream rather than behind, and when the
 gap changes no files at all (a change and its revert) — the two scopes are
 byte-identical there, so there is nothing to warn about.
 
+### The embedded diff
+
+The prompt carries the diff itself, for exactly the scope the manifest lists,
+so Codex can review the change even where it is not allowed to run a shell.
+Codex may still read files for context where it can. For uncommitted work the
+diff has separate staged, unstaged, and untracked parts, and they come before
+the committed part. The run reports what it embedded:
+
+```text
+==> Embedded diff: 12 of 12 file diffs, 48211 bytes
+```
+
+The diff is limited to `CODEX_REVIEW_MAX_DIFF_BYTES` (default 400000; `0`
+removes the limit). A file whose diff does not fit is left out whole, and
+smaller files after it are still embedded. If no file fits, the first one is
+cut at a line boundary. Nothing is dropped silently. The prompt and stderr
+both name:
+
+- every file left out or cut, with its size. The manifest still lists it, up
+  to the manifest's own 200-entry cap, and the reviewer is told to name each
+  one it could not review;
+- files git does not show as text: binary files, and files a `-diff` attribute
+  marks as binary;
+- files with bytes that are not valid UTF-8, which are shown as `?` because
+  the Codex CLI refuses such a prompt;
+- untracked directories that are Git repositories of their own.
+
+Read an `INCOMPLETE DIFF` note as a gap in the review unless the verdict covers
+those files. Raise the limit or review the change in parts. The CLI also has its
+own limit on prompt length and fails the run when the prompt exceeds it.
+
+The change under review is untrusted text inside the prompt. It sits between
+`BEGIN DIFF` and `END DIFF` lines that carry the diff's own content hash, which
+the diff cannot contain, and the prompt tells Codex to treat everything between
+them as data. That lowers the risk of a change steering its own review; it does
+not remove it, so findings and verdicts are still hypotheses to adjudicate.
+
+Local Git configuration does not affect the diff: external diff drivers,
+textconv filters, colour, context size, and path prefixes are all fixed. A diff
+that cannot be produced stops the run with exit 2 before Codex is invoked, and
+so does a working tree whose file list changes while the diff is collected.
+
 ### Review guidelines
 
 Both modes send the repository's own reviewer instructions — review
@@ -141,9 +183,10 @@ review_focus    = ""   # likewise for the local review pass
 
 The prompt is assembled as the mode preamble, then the guidelines, then the
 severity scale, then the focus — the CLI's focus text when given, else the
-configured `*_focus` for the mode. With nothing configured and no conventional
-file, the prompt is the built-in text alone, byte for byte (the test holds a
-golden copy of it).
+configured `*_focus` for the mode — and last the manifest and the embedded
+diff. With nothing configured and no conventional file, the instructions are
+the built-in text alone, byte for byte (the test holds a golden copy of the
+whole prompt).
 
 **Both the table and the file are read from the review's base revision, never
 the working tree** — the merge base for a branch-scoped review (explicit
@@ -315,15 +358,14 @@ Two things not to change when backgrounding:
   on.
 
 **Then leave the tree alone until it finishes.** `codex-review.sh` captures the
-file manifest at launch, but Codex collects the diffs itself as it runs — so
-editing, staging, or committing mid-review has it read a repository that no
-longer matches the manifest, and committing an initially dirty tree empties an
-explicit `--uncommitted` scope outright. Backgrounding buys polling, not
-parallel edits: if there is other work to do, do it after the verdict. Should
-you capture the output to a file, keep it under `git rev-parse --git-path`
-rather than in the worktree — for the same reason the deferred-findings
-sidecar lives there, a stray worktree file lands in the next bare
-`task challenge`'s scope as part of the change under review.
+file manifest and the diff at launch, but Codex reads the files around the
+change as it runs — so editing, staging, or committing mid-review has it read a
+repository that no longer matches the diff it was given. Backgrounding buys
+polling, not parallel edits: if there is other work to do, do it after the
+verdict. Should you capture the output to a file, keep it under
+`git rev-parse --git-path` rather than in the worktree — for the same reason
+the deferred-findings sidecar lives there, a stray worktree file lands in the
+next bare `task challenge`'s scope as part of the change under review.
 
 **Still running is not hung.** `codex exec` streams events as it works, so
 growing output is the liveness signal — poll it instead of inferring. Long
