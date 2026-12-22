@@ -191,10 +191,12 @@ skips_on_batch() {
 
 # guard_batch WORKFLOW — the Build workflow's side of the batch contract.
 guard_batch() {
-    local event job needs required='' accepted
+    local event job needs required='' accepted binding
     for event in push pull_request; do
         event_branches "$1" "$event" | grep -Fx 'batch/**' >/dev/null ||
             fail "the Build workflow no longer runs on ${event} for batch/** — a lane pull request or a broken batch tip would go untested"
+        event_branches "$1" "$event" | grep -Fx 'main' >/dev/null ||
+            fail "the Build workflow no longer runs on ${event} for the default branch — its required verify would never start"
     done
     block "$1" verify | grep -Fx "    name: \${{ (${batch_event}) && 'verify-batch' || 'verify' }}" >/dev/null ||
         fail "the aggregate no longer reports a batch run as verify-batch — a batch result without browser jobs would satisfy the default branch's required verify on the same commit"
@@ -217,6 +219,11 @@ guard_batch() {
     accepted="$(block "$1" verify | sed -n 's/^          BATCH_SKIP_JOBS: "\(.*\)"[[:space:]]*$/\1/p')"
     [ "$accepted" = "$required" ] ||
         fail "BATCH_SKIP_JOBS is '${accepted}', but the aggregate needs these batch-skipped jobs: '${required}'"
+    [ -n "$accepted" ] || return 0
+    for binding in 'CI_BASE_REF: ${{ github.base_ref }}' 'CI_REF: ${{ github.ref }}'; do
+        block "$1" verify | grep -Fx "          ${binding}" >/dev/null ||
+            fail "the aggregate no longer sets \`${binding}\` — the helper could not tell a batch run from any other"
+    done
 }
 
 # batch_aggregate WORKFLOW EVENT BASE_REF REF [JOB=RESULT...] — run the
@@ -400,6 +407,7 @@ batch_fixture() {
         '    needs: [changes, build-test, e2e, lighthouse, render-parity]' '    env:' \
         '          CHANGES_RESULT: ${{ needs.changes.result }}' \
         '          BATCH_SKIP_JOBS: "e2e lighthouse render-parity"' \
+        '          CI_BASE_REF: ${{ github.base_ref }}' '          CI_REF: ${{ github.ref }}' \
         '          BUILD_TEST_RESULT: ${{ needs.build-test.result }}' \
         '          E2E_RESULT: ${{ needs.e2e.result }}' \
         '          LIGHTHOUSE_RESULT: ${{ needs.lighthouse.result }}' \
@@ -422,6 +430,11 @@ for batch_source in "${scratch}/batch.yml" "$workflow"; do
             on { sub(/, "batch\/\*\*"/, "") }
             { print }' "$batch_source" >"$mutant"
         rejects_batch "a Build workflow without the batch/** ${event} trigger" "$mutant"
+        awk -v event="$event" '
+            /^  [^ #]/ { on = ($0 ~ "^  " event ":") }
+            on { sub(/^      - main$/, "      - develop"); sub(/\[main,/, "[develop,") }
+            { print }' "$batch_source" >"$mutant"
+        rejects_batch "a Build workflow without the default branch's ${event} trigger" "$mutant"
     done
     grep -v "&& 'verify-batch' ||" "$batch_source" >"$mutant"
     rejects_batch "a batch run reporting as the default branch's verify" "$mutant"
@@ -440,6 +453,10 @@ for batch_source in "${scratch}/batch.yml" "$workflow"; do
         rejects_batch "an aggregate that rejects the e2e batch skip" "$mutant"
         sed '/BATCH_SKIP_JOBS: /s/e2e/build-test e2e/' "$batch_source" >"$mutant"
         rejects_batch "an aggregate that accepts a skipped build-test" "$mutant"
+        sed '/^          CI_BASE_REF: /s/github\.base_ref/github.head_ref/' "$batch_source" >"$mutant"
+        rejects_batch "an aggregate that reads the head branch as the base" "$mutant"
+        grep -v '^          CI_REF: ' "$batch_source" >"$mutant"
+        rejects_batch "an aggregate without the pushed ref" "$mutant"
     done < <(workflow_jobs "$batch_source")
 
     # The aggregate's own command, for each event that can and cannot be a batch run.
@@ -456,6 +473,10 @@ for batch_source in "${scratch}/batch.yml" "$workflow"; do
         fail "the aggregate rejected the deliberate skips of a push to a batch branch"
     ! batch_aggregate "$batch_source" pull_request batch/one refs/pull/1/merge "${skips[@]}" build-test=skipped ||
         fail "the aggregate accepted a skipped build-test on a batch run"
+    ! batch_aggregate "$batch_source" pull_request batch/one refs/pull/1/merge "${skips[@]}" changes=failure ||
+        fail "the aggregate accepted a failed changes job behind the browser skips of a batch pull request"
+    ! batch_aggregate "$batch_source" push '' refs/heads/batch/one "${skips[@]}" changes=failure ||
+        fail "the aggregate accepted a failed changes job behind the browser skips of a batch push"
     for job in "${skips[@]%%=*}"; do
         ! batch_aggregate "$batch_source" pull_request batch/one refs/pull/1/merge "${job}=failure" ||
             fail "the aggregate accepted a failed ${job} on a batch run"

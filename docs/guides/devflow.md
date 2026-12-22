@@ -573,26 +573,47 @@ default branch. The Build workflow (`.github/workflows/build.yml`) runs for both
 | Push to `batch/**` (a lane merged) | Run | Skipped | `verify-batch` |
 | Pull request into the default branch, push to it, merge queue, manual run | Run | Run | `verify` |
 
+A pull request from a fork skips every repository-controlled job, and a
+docs-only one skips the jobs it may skip on the default branch, exactly as they
+do there.
+
 The browser jobs are `e2e`, `lighthouse`, `render-parity` and `a11y`, where the
 repository has them. They run once, on the batch pull request, and so does the
-Preview deploy, whose workflow only targets the default branch. The push run is
-the v3 policy's `tip_ci = "build"`: it tests the lanes combined after each
-merge, so a broken batch is found at the merge that broke it. The optional
-CodeQL workflow runs for every pull request, lanes included.
+Preview deploy, whose workflow only targets the default branch. Other workflows
+that filter on the default branch, such as Terraform and the devcontainer build,
+also wait for the batch pull request. The optional CodeQL workflow runs for every
+pull request, lanes included.
+
+The push run tests the lanes combined after each merge, so a broken batch is
+found at the merge that broke it. That is the `build` default of the v3 policy's
+`tip_ci`. The workflow does not read the key, so `none` and `full` change
+nothing here.
 
 Only the event decides what a batch run is: `github.base_ref` for a pull request
 and `github.ref` for a push, never a title, a label or branch content. A manual
 run on a batch branch is a full run. `scripts/verify-ci-results.sh` accepts a
-skipped job in a batch run only when the workflow lists it in `BATCH_SKIP_JOBS`;
-any other skipped or failed job still fails the aggregate.
+skipped browser job in a batch run only when the workflow lists it in
+`BATCH_SKIP_JOBS`; apart from the fork and docs-only skips above, any other
+skipped or failed job the aggregate needs still fails it.
 
-**Require `verify-batch`, not `verify`, in a ruleset for `batch/**`.** The names
-differ because a check result belongs to a commit, not to a pull request. The
-tip of a batch branch is also the head of its batch pull request, and a lane
-pull request can be retargeted to the default branch without a new commit. With
-one shared name, a result without browser tests would satisfy the default
-branch's required `verify`. A retargeted pull request therefore waits for its
-new base's check until its next push. `task test:verify-ci-parity` holds this
+**A ruleset for `batch/**` requires `verify-batch` in place of `verify`, and
+keeps every other check the default branch requires that runs on batch pull
+requests.** `security` comes first: it can be its own check outside the
+aggregate, so a green `verify-batch` alone does not prove the scan passed. Leave
+out the checks of workflows that wait for the batch pull request, because a lane
+would wait for them forever.
+
+The aggregate names differ because a check result belongs to a commit, not to a
+pull request. The tip of a batch branch is also the head of its batch pull
+request, and a lane pull request can be retargeted to the default branch without
+a new commit. With one shared name, a result without browser tests would satisfy
+the default branch's required `verify`. A retargeted pull request therefore waits
+for its new base's check until its next push.
+
+**No ruleset requires a browser job by name; it requires the aggregate that
+needs the job.** A batch push reports the browser jobs as skipped on the commit
+that later heads the batch pull request, and GitHub counts a skipped job as a
+passed check. `task test:verify-ci-parity` holds the workflow's side of this
 contract.
 
 ## Review guidelines
