@@ -1557,18 +1557,16 @@ disclosure in the pull request body:
   Every existing option is sent back with its id, because GitHub clears the
   value on every issue holding an option that is re-sent without one. So
   assigned values survive, and no option is ever removed.
-- **A model the registry does not list is still recorded.** The vendored
-  `implement` skill's `record-implementer.sh` prints a JSON warning that names
-  each unlisted value and the model's tier, and the implementing agent
-  discloses both in the pull request body. An unlisted version takes the tier
-  of its model line. An unlisted family or line needs a tier declared by the
-  operator (`--tier`), and the disclosure marks that tier **unverified**. Once
-  all its checks have passed, the script creates the missing label for a slug
-  that is new to the registry. A missing label for a slug the registry already
-  has still needs `task setup:github-labels`. The script never creates an issue
-  field or option: on an organization, an owner must add a missing one first,
-  or the script stops before it writes anything. The harness must always be in
-  the registry, and a recorded effort must be one that harness declares.
+- **A model the registry does not list is still recorded**, and the pull
+  request body discloses it. An unlisted version takes the tier of its model
+  line. An unlisted family or line needs a tier declared by the operator, and
+  the disclosure marks it **unverified**. Where the values are labels, the
+  record creates the missing label, and
+  `./scripts/setup-github-labels.sh --repo <owner/repo> --report-unregistered`
+  lists it until the registry does. On an organization, an owner adds the
+  missing field option by hand, because `task setup:github-issue-fields` adds
+  only what the registry lists. The header of `record-implementer.sh` in the
+  vendored `implement` skill states the exact conditions.
 
 The code that *writes* these values at implement or claim time belongs to the
 vendored skills (harmon-devkit#1269 and #1262). This repository only
