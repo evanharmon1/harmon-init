@@ -138,7 +138,14 @@ echo "==> batch PR: every commit with a subject that fits its own paths passes"
 batch
 commit 'fix: change a skill' ai/skills/x.md
 commit 'docs: explain it' docs/x.md
-expect 0 "$(land_batch 'chore: batch')" "a non-releasing batch title must not matter when each commit is right"
+expect 0 "$(land_batch)" "a releasing title over commits that each fit should pass"
+
+echo "==> batch PR: the title is judged too, in case the batch is squashed"
+expect 1 "$(land_batch 'chore: batch')" "right commits must not excuse a non-releasing batch title"
+grep -q 'This is a batch PR and its commits are fine' "$fixture_dir/out" || fail "the title failure does not say the commits are fine"
+batch
+commit 'docs: explain it' docs/x.md
+expect 0 "$(land_batch 'docs: batch')" "a batch that changes nothing guarded needs no releasing title"
 
 echo "==> batch PR: one non-releasing commit over guarded content fails, whatever the title"
 batch
@@ -161,6 +168,36 @@ expect 1 "$(land_batch)" "one commit's footer must not cover for the next"
 batch
 commit $'chore: tidy\n\nThis is no BREAKING CHANGE for anyone.' ai/skills/x.md
 expect 1 "$(land_batch)" "prose that mentions the words is not a footer"
+
+echo "==> batch PR: only a whole conventional subject can release"
+for message in \
+    'feat: x' 'fix(scope): x' 'fix(a b/c): x' 'feat!: x' 'refactor(api)!: x' \
+    $'docs(x): y\n\nBREAKING-CHANGE: z'; do
+    batch
+    commit "$message" ai/skills/x.md
+    expect 0 "$(land_batch)" "a releasing commit was refused: ${message}"
+done
+for message in \
+    'Revert "feat!: drop v1"' 'fix(scope: x' 'fix:x' 'fix(a)b: x' 'feat(: x' 'feat(): x' \
+    'wip y!: x' 'this is a note!: hi' 'Fix: x' 'fix : x' 'fix: ' 'chore: x' \
+    'BREAKING CHANGE: x' $'no header\n\nBREAKING CHANGE: x' \
+    $'chore: x\n\nBREAKING CHANGE:x'; do
+    batch
+    commit "$message" ai/skills/x.md
+    expect 1 "$(land_batch)" "a commit release-please cannot read as releasing passed: ${message}"
+done
+
+echo "==> batch PR: a file name that is not valid UTF-8 cannot hide the next one"
+# Written straight to the index, because some filesystems refuse such a name. It
+# sorts before the guarded path, and only a UTF-8 locale ever showed the defect.
+batch
+blob="$(g rev-parse HEAD:docs/x.md)"
+g update-index --add --cacheinfo "100644,${blob},a/"$'\xc3' --cacheinfo "100644,${blob},ai/skills/y.md"
+g commit -q -m 'chore: two files'
+locales="$(locale -a 2>/dev/null || true)"
+utf8_locale="$(grep -iEm1 '^(C|en_US)\.utf-?8$' <<<"$locales" || true)"
+expect 1 "$(LC_ALL="${utf8_locale:-C}" land_batch)" "an incomplete UTF-8 name swallowed the guarded path after it"
+g reset -q --hard
 
 echo "==> batch PR: names git would quote, and moves out of a prefix, still count"
 batch
@@ -231,6 +268,12 @@ for landing in \
     expect 1 "$(land $landing 'chore: a quiet title')" "a non-releasing title should fail for: $landing"
 done
 expect 1 "$(land batch/a/b acme/repo main 'fix: a releasing title')" "batch/** covers nested names"
+
+echo "==> the stricter commit rule does not reach an ordinary PR's title"
+# The title rule accepts these three, although as batch commits they fail above.
+for title in 'Revert "feat!: drop v1"' 'fix(scope: x' 'fix:x'; do
+    expect 0 "$(land feat/lane acme/repo main "$title")" "a squash title is judged as it always was: ${title}"
+done
 
 echo "==> partial landing metadata is an error, never a fallback to the title"
 expect 2 "$(land batch/2026-01-01 '' main 'fix: x')" "a missing head repository must fail closed"

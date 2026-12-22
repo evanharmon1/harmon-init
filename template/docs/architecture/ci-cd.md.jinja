@@ -70,7 +70,9 @@ No deployment or measurement is performed on this path.
 ## Workflows
 
 - `build.yml` — on push/PR to `main`: changes, check, repo-guards[% if project_type == 'web-app' %], codegen-guard[% endif %][% if devcontainer %], devcontainer-permissions[% endif %][% if use_node %], build-test, e2e[% endif %][% if project_type == 'web-astro' %], lighthouse, lighthouse-stale-comment, render-parity[% endif %], security, then the aggregate **`verify`** job. Security always runs gitleaks + dependency audit[% if use_codeql %], and uses Semgrep CE as the free private-repo SAST fallback[% else %] + Semgrep CE SAST[% endif %].
-  It also runs for pull requests into, and pushes to, `batch/**`.
+  It also runs for pull requests into, and pushes to, `batch/**`; those runs
+  report the aggregate as **`verify-batch`** instead of `verify`. See "Batch
+  branches in CI" in [devflow.md](../guides/devflow.md).
   Its `pull_request:` trigger is `[opened, synchronize, reopened]`.
   **`edited` is deliberately absent**: it fires on a title/body edit, and the
   dev loop's readiness gate *requires* body edits to tick
@@ -235,10 +237,10 @@ No deployment or measurement is performed on this path.
 - `release.yml` — release-please maintains the rolling release PR.
 [% if release_content_paths %]
 - `release-content-guard.yml` — fails a PR into `main` or `batch/**` that would
-  land release-worthy content under a commit subject that cuts no release. A
-  squash-merged PR is judged by its title. A batch PR (a same-repository
-  `batch/**` head into the default branch) lands by rebase merge, so each of its
-  commits is judged by its own subject against the paths that commit changes. See
+  land release-worthy content under a commit subject that cuts no release. Every
+  PR is judged by its title. A batch PR (a same-repository `batch/**` head into
+  the default branch) lands by rebase merge, so each of its commits is also judged
+  by its own subject against the paths that commit changes. See
   [conventions.md](../conventions.md#releases).
 [% endif %]
 [% endif %]

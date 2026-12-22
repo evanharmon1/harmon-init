@@ -9,9 +9,10 @@ run-name: release-content-guard checking what the PR lands
 # the check. See docs/conventions.md.
 #
 # A batch PR (a same-repository `batch/**` head into the default branch) is
-# rebase-merged instead, so its title never lands: the script judges each commit
-# by its own subject against the paths that commit changes. A lane PR into
-# `batch/**` is squash-merged into the batch, so its title is judged as usual.
+# rebase-merged, so the script also judges each commit by its own subject against
+# the paths that commit changes. The title is still judged, in case the batch is
+# squashed by mistake. A lane PR into `batch/**` is squash-merged into the batch,
+# so its title is judged as usual.
 
 on:
   pull_request:

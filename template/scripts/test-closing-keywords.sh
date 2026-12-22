@@ -565,8 +565,11 @@ export GH_STUB_FAIL
 [ "$(proxy_checker 'fix: closes #1')" = 2 ] || fail 'REST read failure must be indeterminate'
 unset GH_STUB_FAIL
 
+# Every real PR has a base branch, so a listing that names none gets main here;
+# the case for a missing base calls the guard through driver_base instead.
 proxy_guard() {
-    local pr_json="$1" rc=0
+    local pr_json rc=0
+    pr_json="$(jq -c 'map(.base.ref //= "main")' <<<"$1")"
     GH_STUB_PR_JSON="$pr_json" PATH="$tmp/bin:$PATH" GH_REPO=acme/repo \
         BASE_SHA=HEAD HEAD_SHA=HEAD "$guard_driver" >"$tmp/driver-out" 2>"$tmp/driver-err" || rc=$?
     echo "$rc"
@@ -584,23 +587,29 @@ unset GH_STUB_FAIL
 echo '==> without BASE_SHA the guard scans against the open PR base branch'
 # A lane PR's base is its batch. Scanned against the default branch instead, it
 # would answer for every other lane's commits already in that batch.
-# driver_base PR_JSON [NAME=VALUE...] — the base the guard asked git about.
+# driver_base PR_JSON [NAME=VALUE...] — the guard's exit code, then the range it
+# asked git about (nothing when it never got that far).
 driver_base() {
-    local pr_json="$1"
+    local pr_json="$1" rc=0
     shift
     : >"$tmp/merge-base-args"
     env -u BASE_SHA "$@" GH_STUB_PR_JSON="$pr_json" GIT_STUB_MERGE_BASE_ARGS="$tmp/merge-base-args" \
         PATH="$tmp/bin:$PATH" GH_REPO=acme/repo HEAD_SHA=HEAD \
-        "$guard_driver" >"$tmp/driver-out" 2>"$tmp/driver-err" || true
-    cat "$tmp/merge-base-args"
+        "$guard_driver" >"$tmp/driver-out" 2>"$tmp/driver-err" || rc=$?
+    echo "$rc $(cat "$tmp/merge-base-args")"
 }
 lane_pr='[{"title":"feat: lane","body":"Refs #2","head":{"sha":"localhead","ref":"feature"},"base":{"ref":"batch/one"}}]'
-[ "$(driver_base "$lane_pr")" = 'origin/batch/one HEAD' ] ||
+[ "$(driver_base "$lane_pr")" = '0 origin/batch/one HEAD' ] ||
     fail "a lane PR was not scanned against its batch: $(cat "$tmp/merge-base-args" "$tmp/driver-err")"
-[ "$(driver_base "$lane_pr" BASE_SHA=chosen)" = 'chosen HEAD' ] ||
-    fail "BASE_SHA must outrank the PR's base: $(cat "$tmp/merge-base-args")"
-[ "$(driver_base '[]')" = 'origin/main HEAD' ] ||
-    fail "without a PR the base must stay origin/main: $(cat "$tmp/merge-base-args")"
+[ "$(driver_base "$lane_pr" BASE_SHA=chosen)" = '0 chosen HEAD' ] ||
+    fail "BASE_SHA must outrank the PR's base: $(cat "$tmp/merge-base-args" "$tmp/driver-err")"
+[ "$(driver_base '[]')" = '0 origin/main HEAD' ] ||
+    fail "without a PR the base must stay origin/main: $(cat "$tmp/merge-base-args" "$tmp/driver-err")"
+baseless_pr='[{"title":"feat: lane","body":"Refs #2","head":{"sha":"localhead","ref":"feature"}}]'
+[ "$(driver_base "$baseless_pr")" = '2 ' ] ||
+    fail "a PR listed without its base must be indeterminate: $(cat "$tmp/merge-base-args" "$tmp/driver-err")"
+grep -q 'listed without its base branch' "$tmp/driver-err" ||
+    fail "the missing-base refusal gave the wrong reason: $(cat "$tmp/driver-err")"
 
 echo '==> a fork PR is found by a local ref match, not by a base-owner query'
 # The listing used to be filtered server side with `head=OWNER:branch` built from
@@ -728,7 +737,7 @@ echo '==> a host-qualified GH_REPO reaches the guard only through the helper'
 # answers repos/acme/repo/pulls alone, so a bypass cannot reach a verdict here.
 : >"$GH_STUB_CALLS"
 rc=0
-GH_STUB_PR_JSON='[{"title":"fix: closes #1","body":"","head":{"sha":"localhead","ref":"feature"}}]' PATH="$tmp/bin:$PATH" \
+GH_STUB_PR_JSON='[{"title":"fix: closes #1","body":"","head":{"sha":"localhead","ref":"feature"},"base":{"ref":"main"}}]' PATH="$tmp/bin:$PATH" \
     GH_REPO=ghe.example.com/acme/repo BASE_SHA=HEAD HEAD_SHA=HEAD \
     "$guard_driver" >"$tmp/driver-out" 2>"$tmp/driver-err" || rc=$?
 [ "$rc" = 0 ] ||

@@ -10,11 +10,14 @@
 # time. See docs/conventions.md ("Releases").
 #
 # A batch PR lands differently. Its head is a same-repository `batch/**` branch,
-# its base is the default branch, and it is REBASE-merged: every commit reaches
-# the default branch under its own subject, and the PR title never lands. So for
-# a batch PR each commit is judged alone, by its own subject and its own
-# BREAKING CHANGE footer, against the paths that commit changes. Every other PR,
-# a lane PR into `batch/**` included, is squash-merged and judged by its title.
+# its base is the default branch, and it is meant to be REBASE-merged: every
+# commit reaches the default branch under its own subject. So each commit of a
+# batch PR is judged alone, by its own subject and its own BREAKING CHANGE footer,
+# against the paths that commit changes. Its title is judged as well, like any
+# other PR's, because nothing stops a batch being squashed by mistake. A batch
+# that changes release-worthy content therefore needs a releasing title AND a
+# releasing subject on each commit that does so. Every other PR, a lane PR into
+# `batch/**` included, is judged by its title alone.
 #
 # Usage:
 #   PR_TITLE="<title>" [PR_BODY="…"] \
@@ -23,10 +26,10 @@
 #
 # Which way a PR lands is read from PR_HEAD_REF, PR_HEAD_REPO, PR_BASE_REF,
 # PR_BASE_REPO and DEFAULT_BRANCH. CI passes all of them. With none of the four
-# PR_* values set (the local pre-flight) the title is judged; with only some of
-# the five set the answer would be a guess, so that is an error. A batch PR is
-# always read from git (BASE_SHA and HEAD_SHA); CHANGED_FILES cannot say which
-# commit changed which file, so it is not used there.
+# PR_* values set (the local pre-flight) only the title is judged; with only some
+# of the five set the answer would be a guess, so that is an error. The commits of
+# a batch PR are always read from git (BASE_SHA and HEAD_SHA); CHANGED_FILES
+# cannot say which commit changed which file, so it is not used for them.
 #
 # PREFIXes are release-worthy path prefixes: a literal directory that matches
 # itself and everything beneath it (so `ai/skills` matches `ai/skills/x`, but
@@ -36,7 +39,8 @@
 # rather than a pinned sha, because the webhook's base sha goes stale when the
 # base branch moves and the three-dot merge base then falls behind it.
 # A title is "releasing" iff its type is feat/fix, or it marks a breaking
-# change (`!` before the colon, or a BREAKING CHANGE note in the body).
+# change (`!` before the colon, or a BREAKING CHANGE note in the body). A batch
+# commit is held to the stricter rule at is_releasing_commit.
 #
 # Exit: 0 = ok (releasing title, or no release-worthy path touched, or no
 #       prefixes configured), 1 = violation, 2 = usage error, or a batch PR
@@ -84,6 +88,9 @@ is_releasing_title() {
 # release_worthy_paths PREFIX... — read changed files on stdin, NUL-separated,
 # and print a "  - path" line for each one a prefix covers.
 release_worthy_paths() {
+    # Bytes, not characters: in a UTF-8 locale `read` takes the NUL after an
+    # incomplete sequence as part of it, and joins two file names into one.
+    local LC_ALL=C
     while IFS= read -r -d '' _rw_file; do
         [ -n "$_rw_file" ] || continue
         for _rw_prefix in "$@"; do
@@ -98,7 +105,7 @@ release_worthy_paths() {
     done
 }
 
-# is_batch_pr — 0 when this PR lands by rebase merge, 1 when it is squash-merged.
+# is_batch_pr — 0 when this PR is a batch, 1 when it is any other PR.
 is_batch_pr() {
     [ -n "${PR_HEAD_REF:-}${PR_HEAD_REPO:-}${PR_BASE_REF:-}${PR_BASE_REPO:-}" ] || return 1
     for _bp_name in PR_HEAD_REF PR_HEAD_REPO PR_BASE_REF PR_BASE_REPO DEFAULT_BRANCH; do
@@ -112,11 +119,22 @@ is_batch_pr() {
     [ "$PR_HEAD_REPO" = "$PR_BASE_REPO" ] && [ "$PR_BASE_REF" = "$DEFAULT_BRANCH" ]
 }
 
-# has_breaking_footer MESSAGE — 0 when a line of a commit message starts with the
-# footer. Prose that only mentions the words is not one.
-has_breaking_footer() {
-    case $'\n'"$1" in
-    *$'\n''BREAKING CHANGE:'* | *$'\n''BREAKING-CHANGE:'*) return 0 ;;
+# is_releasing_commit MESSAGE — 0 when a landed commit would cut a release.
+# Stricter than is_releasing_title: release-please ignores a commit whose subject
+# it cannot parse, so the subject must be a whole conventional header
+# (`type(scope)!: text`) before anything in the message counts. Then feat and fix
+# release, and any type does with a `!` or with a later line that starts a
+# BREAKING CHANGE footer.
+is_releasing_commit() {
+    local LC_ALL=C
+    _rc_header='^([a-z]+)(\([^()]+\))?(!)?: .*[^[:space:]]'
+    [[ "${1%%$'\n'*}" =~ $_rc_header ]] || return 1
+    [ -z "${BASH_REMATCH[3]:-}" ] || return 0
+    case "${BASH_REMATCH[1]}" in
+    feat | fix) return 0 ;;
+    esac
+    case "$1" in
+    *$'\n''BREAKING CHANGE: '* | *$'\n''BREAKING-CHANGE: '*) return 0 ;;
     *) return 1 ;;
     esac
 }
@@ -168,7 +186,7 @@ check_landing_commits() {
         git diff-tree -r -z --root --no-commit-id --no-renames --name-only \
             "$_lc_commit" >"$work_dir/files" ||
             indeterminate "could not list the files ${_lc_commit} changes"
-        if is_releasing_title "$_lc_subject" "" || has_breaking_footer "$_lc_message"; then
+        if is_releasing_commit "$_lc_message"; then
             continue
         fi
         _lc_matched="$(release_worthy_paths "$@" <"$work_dir/files")"
@@ -182,23 +200,25 @@ check_landing_commits() {
     fi
     cat >&2 <<EOF
 require-release-title: this batch PR lands by rebase merge, so each commit keeps
-its own subject and the PR title never lands. These commits change release-worthy
-content under a subject that is not a releasing type:
+its own subject. These commits change release-worthy content under a subject that
+is not a releasing conventional commit:
 ${_lc_violations}
 release-please only cuts a release for feat / fix / breaking changes, so these
 changes could merge WITHOUT one and downstream consumers pinning a released tag
 would never receive them.
 
 Fix: rebuild the batch on a fresh branch with a releasing subject on each commit
-listed (fix: …, feat: … or feat!: …). Retitling this PR does not change them, and
-a pushed batch branch is never rewritten.
+listed (fix: …, feat: … or feat!: …). A pushed batch branch is never rewritten,
+and retitling this PR does not change its commits; the batch PR needs a releasing
+title as well.
 EOF
     return 1
 }
 
+batch_pr=""
 if is_batch_pr; then
+    batch_pr=yes
     check_landing_commits "$@"
-    exit
 fi
 
 title="${PR_TITLE:-}"
@@ -247,5 +267,11 @@ Fix: retitle the PR with a releasing type —
     fix: …    (patch)      feat: …    (minor)      feat!: …    (major, breaking)
 or, if this genuinely should not release, keep the change out of these prefixes:
     ${paths_joined}
+EOF
+[ -z "$batch_pr" ] || cat >&2 <<EOF
+
+This is a batch PR and its commits are fine. The title still has to be a
+releasing type, because it becomes the commit subject if the batch is squashed
+by mistake.
 EOF
 exit 1

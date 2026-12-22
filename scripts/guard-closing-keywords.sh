@@ -108,6 +108,12 @@ if [ -z "${PR_TITLE+x}" ] || [ -z "${PR_BODY+x}" ]; then
         PR_TITLE="$(printf '%s' "$pr_json" | jq -r '.prs[0].title')"
         PR_BODY="$(printf '%s' "$pr_json" | jq -r '.prs[0].body // ""')"
         pr_base="$(printf '%s' "$pr_json" | jq -r '.prs[0].base')"
+        if [ -z "$pr_base" ]; then
+            # Every PR has a base, so this too is an incomplete read. Falling
+            # back to origin/main would scan a range nobody confirmed.
+            echo "guard:closing-keywords: the open PR for ${branch} was listed without its base branch; supply both PR_TITLE and PR_BODY, and BASE_SHA" >&2
+            exit 2
+        fi
     elif [ "$(printf '%s' "$pr_json" | jq -r '.filled')" = true ]; then
         # An incomplete read is not an absence: the page came back full, so an
         # older branch's PR may be sitting on the page nobody asked for.

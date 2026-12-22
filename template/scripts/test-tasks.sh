@@ -353,7 +353,7 @@ case "${1:-} ${2:-}" in
     if [ -n "${GH_NO_PR:-}" ]; then
         printf '%s\n' '[]'
     else
-        printf '%s\n' '[{"title":"Fixes #2","body":"","head":{"sha":"headsha","ref":"feature"}}]'
+        printf '%s\n' '[{"title":"Fixes #2","body":"","head":{"sha":"headsha","ref":"feature"},"base":{"ref":"main"}}]'
     fi
     ;;
 *) exit 1 ;;
