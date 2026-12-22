@@ -1424,10 +1424,12 @@ The Claude, GPT and Qwen line slugs did not change.
 
 #### The implementer record
 
-Which model implemented an issue is recorded as four values, all drawn from
-`agent-registry.json` (harmon-devkit#1262, decided 2026-10-04):
+Which model implemented an issue is recorded as four values
+(harmon-devkit#1262, decided 2026-10-04). They come from `agent-registry.json`
+when it lists the model. A model it does not list yet is recorded too, with a
+disclosure in the pull request body:
 
-| Value | Label | Issue field (organization) | Source in the registry | Example |
+| Value | Label | Issue field (organization) | Registry source, when listed | Example |
 | --- | --- | --- | --- | --- |
 | Model family | `model-family:<family>` | Model family | a family `slug` | `claude` |
 | Model | `model:<line>` | Model | a model line `slug` | `opus` |
@@ -1467,6 +1469,16 @@ Which model implemented an issue is recorded as four values, all drawn from
   Every existing option is sent back with its id, because GitHub clears the
   value on every issue holding an option that is re-sent without one. So
   assigned values survive, and no option is ever removed.
+- **A model the registry does not list is still recorded**, and the pull
+  request body discloses it. An unlisted version takes the tier of its model
+  line. An unlisted family or line needs a tier declared by the operator, and
+  the disclosure marks it **unverified**. Where the values are labels, the
+  record creates the missing label, and
+  `./scripts/setup-github-labels.sh --repo <owner/repo> --report-unregistered`
+  lists it until the registry does. On an organization, an owner adds the
+  missing field option by hand, because `task setup:github-issue-fields` adds
+  only what the registry lists. The vendored `implement` skill states the exact
+  conditions.
 
 The code that *writes* these values at implement or claim time belongs to the
 vendored skills (harmon-devkit#1269 and #1262). This repository only
