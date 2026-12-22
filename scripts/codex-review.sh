@@ -216,7 +216,7 @@ review_scope_apply_profile
 guidelines_rev=""
 case "$review_diff_spec" in
 base:* | both:*)
-    guidelines_rev="$(git merge-base "${review_diff_spec#*:}" HEAD 2>/dev/null || true)"
+    guidelines_rev="$review_diff_from"
     ;;
 commit:*)
     # Revision traversal hides parents at a shallow boundary. Read the commit

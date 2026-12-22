@@ -1267,7 +1267,7 @@ expect_section "$out" 'a/-n b/-n' '+dash-named'
 grep -Fq "Git does not show the content of these files as text" <<<"$out" || fail "the binary file was not disclosed: $out"
 grep -Fxq -- '- a/image.bin b/image.bin [Uncommitted changes, unstaged]' <<<"$out" || fail "the binary file was not named: $out"
 grep -Fxq -- '- nested/' <<<"$out" || fail "the untracked nested repository was not named: $out"
-grep -Fxq -- '- link-to-dir -> subdir' <<<"$out" || fail "the untracked link to a directory was not named: $out"
+grep -Fxq -- '- link-to-dir' <<<"$out" || fail "the untracked link to a directory was not named: $out"
 ! grep -Fq 'INCOMPLETE DIFF' <<<"$out" || fail "a complete diff was called incomplete: $out"
 
 echo "==> bytes a prompt cannot carry are replaced and disclosed, never sent or silently dropped"
@@ -1279,6 +1279,19 @@ expect_section "$out" 'a/late-nul.txt b/late-nul.txt' '+nul?here'
 for name in latin1.txt late-nul.txt; do
     grep -Fxq -- "- a/$name b/$name [Uncommitted changes, untracked files]" <<<"$out" || fail "replaced bytes in $name were not disclosed: $out"
 done
+
+echo "==> checking a long multibyte line takes time in proportion to its length"
+# About 0.1 s when linear; the quadratic check this replaced took over 20 s.
+lon="${test_tmp}/embed-long-line"
+guidelines_fixture "$lon"
+git -C "$lon" add -A
+git_t -C "$lon" commit -qm 'test: long-line base'
+awk 'BEGIN { for (i = 0; i < 150000; i++) printf "\316\261"; print "" }' >"$lon/long.txt"
+started="$SECONDS"
+long_out="$(cd "$lon" && ./scripts/codex-review.sh review --uncommitted 2>&1)" || fail "long-line review failed"
+[ "$((SECONDS - started))" -lt 10 ] || fail "a 300 KB multibyte line took $((SECONDS - started)) s"
+[ "$(section_of "$long_out" 'a/long.txt b/long.txt' | tail -1)" = "+$(cat "$lon/long.txt")" ] ||
+    fail "a valid multibyte line was altered"
 
 echo "==> local Git configuration and environment cannot change the embedded diff"
 expected_diff="$(diff_of "$out")"
@@ -1424,6 +1437,15 @@ git -C "$sco" branch -q moving main
 out="$(PATH="${test_tmp}/embed-bin:$PATH" EMBED_FAILURE=rebased sco_review --base moving)" || fail "moving-base review failed: $out"
 [ "$(git -C "$sco" rev-parse moving)" = "$(git -C "$sco" rev-parse feature~1)" ] || fail "the fixture did not move its base"
 [ "$(embedded_files "$out")" = $'first.txt\nsecond.txt' ] || fail "the diff followed the moved base: $out"
+
+echo "==> a file named after the base commit is not mistaken for a revision"
+git -C "$sco" checkout -qb named-after-commit main
+named="$(git -C "$sco" rev-parse main)"
+printf 'named\n' >"$sco/$named"
+git -C "$sco" add -A
+git_t -C "$sco" commit -qm 'test: file named after a commit'
+out="$(sco_review --base main)" || fail "a file named after the base commit broke the scope: $out"
+[ "$(embedded_files "$out")" = "$named" ] || fail "the file named after the base commit is not embedded: $out"
 
 echo "==> a nested repository as the only change is refused by name"
 git init -q "$sco/only nested"
@@ -1699,6 +1721,12 @@ grep -q "vendored" <<<"$out" || fail "submodule gitlink missing from manifest: $
 grep -Eq '^\+Subproject commit [0-9a-f]+$' <<<"$(diff_of "$out")" || fail "submodule change missing from the embedded diff: $out"
 grep -Fxq -- "- a/vendored b/vendored [Committed changes, ${submod_base}...HEAD]" <<<"$out" ||
     fail "the submodule's content is not named as missing from the diff: $out"
+# Changed inside, still at the recorded commit.
+echo inner >vendored/inner.txt
+out="$(run review --uncommitted)" || fail "dirty-submodule review failed: $out"
+grep -Fxq -- "- a/vendored b/vendored [Uncommitted changes, unstaged]" <<<"$out" ||
+    fail "a dirty submodule is not named as missing from the diff: $out"
+rm vendored/inner.txt
 git_t config --unset diff.ignoreSubmodules
 
 echo "==> an unresolvable base refuses, on a dirty tree as much as a clean one"
@@ -1928,4 +1956,4 @@ if out="$(CLAUDE_CONFIG_DIR="${fake_claude}2" CLAUDE_PLUGIN_DATA="${test_tmp}/pl
 fi
 grep -q "non-interactive" <<<"$out" || fail "missing non-interactive disable refusal message: $out"
 
-echo "codex-review + codex-gate guards OK ($((86 + standardize_cases + selection_cases)) cases)"
+echo "codex-review + codex-gate guards OK ($((88 + standardize_cases + selection_cases)) cases)"

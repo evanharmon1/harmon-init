@@ -16,6 +16,9 @@
 #
 # The caller must already have cd'd to the repository root.
 
+# Reading a scope must not refresh an index, here or inside a submodule.
+export GIT_OPTIONAL_LOCKS=0
+
 review_profile=default
 standardize_release=""
 standardize_frozen_render=""
@@ -42,11 +45,8 @@ cap_manifest() {
 # `status.showUntrackedFiles=no` (a tree whose only work is untracked reads
 # clean) and `diff.ignoreSubmodules=all` / `submodule.<name>.ignore=all` (a
 # commit that only bumps a submodule gitlink reads as no change at all).
-#
-# GIT_OPTIONAL_LOCKS=0 keeps this a read: without it `git status` rewrites a
-# stale index as a side effect, and runs the post-index-change hook.
 git_status_porcelain() {
-    GIT_OPTIONAL_LOCKS=0 git status --porcelain --untracked-files=all --ignore-submodules=none "$@"
+    git status --porcelain --untracked-files=all --ignore-submodules=none "$@"
 }
 git_diff_name_status() {
     # `--no-ext-diff` on every diff this file takes: `diff.external` is
@@ -57,7 +57,7 @@ git_diff_name_status() {
         git diff --no-ext-diff --name-status --ignore-submodules=none "$@" -- \
             "${standardize_exclude_pathspecs[@]}"
     else
-        git diff --no-ext-diff --name-status --ignore-submodules=none "$@"
+        git diff --no-ext-diff --name-status --ignore-submodules=none "$@" --
     fi
 }
 
@@ -82,7 +82,7 @@ git_diff_review_scope() {
     if [ "${standardize_exclude_pathspecs[0]+set}" = set ]; then
         git_diff_fixed "$@" -- "${standardize_exclude_pathspecs[@]}"
     else
-        git_diff_fixed "$@"
+        git_diff_fixed "$@" --
     fi
 }
 
@@ -670,18 +670,12 @@ collect_worktree_diff() {
     while IFS= read -r -d '' path; do
         # Git has no diff for a nested repository, which it lists as one
         # directory, and `--no-index` follows a link that leads to a directory.
-        case "$path" in
-        */)
+        if [ "${path%/}" != "$path" ] || { [ -L "$path" ] && [ -d "$path" ]; }; then
             printf -- '- %q\n' "$path" >>"$dir/nested"
             continue
-            ;;
-        # A bare `-` would mean standard input.
-        -) path=./- ;;
-        esac
-        if [ -L "$path" ] && [ -d "$path" ]; then
-            printf -- '- %q -> %q\n' "$path" "$(readlink "$path")" >>"$dir/nested"
-            continue
         fi
+        # A bare `-` would mean standard input.
+        [ "$path" != - ] || path=./-
         # Exit 1 means "differs", but some errors exit 1 as well, with no diff.
         status=0
         git_diff_fixed --no-index -- /dev/null "$path" >"$dir/one" || status=$?
@@ -713,9 +707,7 @@ bound_review_diff() {
         cd "$dir" || exit 1
         LC_ALL=C awk -v max="$max" '
             function bad_utf8(line) {
-                if (line !~ /[\200-\377]/) return 0
-                gsub(/[\302-\337][\200-\277]|\340[\240-\277][\200-\277]|[\341-\354\356\357][\200-\277][\200-\277]|\355[\200-\237][\200-\277]|\360[\220-\277][\200-\277][\200-\277]|[\361-\363][\200-\277][\200-\277][\200-\277]|\364[\200-\217][\200-\277][\200-\277]/, "", line)
-                return line ~ /[\200-\377]/
+                return line !~ /^([\001-\177]|[\302-\337][\200-\277]|\340[\240-\277][\200-\277]|[\341-\354\356\357][\200-\277][\200-\277]|\355[\200-\237][\200-\277]|\360[\220-\277][\200-\277][\200-\277]|[\361-\363][\200-\277][\200-\277][\200-\277]|\364[\200-\217][\200-\277][\200-\277])*$/
             }
             function is_header(line) {
                 return line ~ /^diff --(git|cc|combined) / || line ~ /^\* Unmerged path /
@@ -729,8 +721,7 @@ bound_review_diff() {
                 }
                 size[n] += length($0) + 1
                 if (/^Binary files /) binary[n] = 1
-                # Mode 160000 is a submodule: its section holds commit ids only.
-                if (/^(index [^ ]+|new file mode|deleted file mode) 160000$/) submodule[n] = 1
+                if (/^[-+]Subproject commit [0-9a-f]+(-dirty)?$/) submodule[n] = 1
                 if (/\001/ || bad_utf8($0)) replaced[n] = 1
                 next
             }

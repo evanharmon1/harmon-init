@@ -152,8 +152,7 @@ both name:
   such untracked paths is refused, naming them.
 
 The diff shows content as Git would commit it, after clean filters such as Git
-LFS, so an LFS file appears as its pointer. Collecting it writes nothing in the
-repository.
+LFS, so an LFS file appears as its pointer.
 
 Read an `INCOMPLETE DIFF` note as a gap in the review unless the verdict covers
 those files. Raise the limit or review the change in parts. The CLI also has its
