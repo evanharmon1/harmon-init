@@ -903,8 +903,10 @@ the taxonomy table below is generated from) and the starter set is created by
 - **Stage** — the furthest Dev Loop stage an active agent run has reached
   (`stage:*`, at most one). The `dev-flow-support` skill, where vendored, derives it,
   `fixing` and `verifying` from the run record, writes them to the issue and its
-  open delivery PRs, and clears them at handoff or when the run ends. They are a
-  status display: don't set them by hand
+  open delivery PRs, and clears them at handoff or when the run ends. They mostly
+  display status, but `stage:integration` also holds back dispatch: an
+  orchestrator does not start an issue that carries it and has no lane in the
+  slate. Don't set them by hand
 - **Layer** — which stack slice the change lives in
 - **Domain** — which product capability the work serves (the *problem* space).
   Domain values are per-repository vocabulary — grow them from your product's
