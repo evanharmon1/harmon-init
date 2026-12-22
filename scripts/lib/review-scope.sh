@@ -666,28 +666,36 @@ collect_worktree_diff() {
     git ls-files --others --exclude-standard -z >"$dir/untracked" ||
         refuse_review_diff "could not list untracked files"
     printf '#part Uncommitted changes, untracked files\n' >>"$dir/raw"
-    while IFS= read -r -d '' path; do
-        # Git has no diff for a nested repository, which it lists as one
-        # directory, and `--no-index` follows a link that leads to a directory.
-        if [ "${path%/}" != "$path" ] || { [ -L "$path" ] && [ -d "$path" ]; }; then
-            printf -- '- %q\n' "$path" >>"$dir/nested"
-            continue
-        fi
-        # A bare `-` would mean standard input.
-        [ "$path" != - ] || path=./-
-        # Exit 1 means "differs", but some errors exit 1 as well, with no diff.
-        status=0
-        git_diff_fixed --no-index -- /dev/null "$path" >"$dir/one" || status=$?
-        [ "$status" -eq 1 ] && [ -s "$dir/one" ] ||
-            refuse_review_diff "could not read the untracked file $path"
-        cat "$dir/one" >>"$dir/raw" || refuse_review_diff "$path"
-    done <"$dir/untracked"
+    # In a UTF-8 locale, `read` takes the NUL after a name that ends in an
+    # unfinished sequence as part of that name, and loses the next one.
+    (
+        export LC_ALL=C
+        while IFS= read -r -d '' path; do
+            # Git has no diff for a nested repository, which it lists as one
+            # directory, and `--no-index` follows a link that leads to a directory.
+            if [ "${path%/}" != "$path" ] || { [ -L "$path" ] && [ -d "$path" ]; }; then
+                printf -- '- %q\n' "$path" >>"$dir/nested" || refuse_review_diff "$path"
+                continue
+            fi
+            # A bare `-` would mean standard input.
+            [ "$path" != - ] || path=./-
+            # Exit 1 means "differs", but some errors exit 1 as well, with no diff.
+            status=0
+            git_diff_fixed --no-index -- /dev/null "$path" >"$dir/one" || status=$?
+            [ "$status" -eq 1 ] && [ -s "$dir/one" ] ||
+                refuse_review_diff "could not read the untracked file $path"
+            cat "$dir/one" >>"$dir/raw" || refuse_review_diff "$path"
+        done <"$dir/untracked"
+    ) || exit 2
     # The manifest was read before the diff. A tree that moved in between
     # would pair one state's file list with another state's content.
     status_now="$(git_status_porcelain)" || refuse_review_diff "git status failed"
     [ "$status_now" = "$review_status" ] ||
         refuse_review_diff "the working tree changed while its diff was being collected; leave it alone and run the review again (a TMPDIR inside the checkout also causes this)"
 }
+
+# The target is UTF-16 because glibc copies some invalid bytes to UTF-8.
+is_utf8() { iconv -f UTF-8 -t UTF-16 >/dev/null 2>&1; }
 
 # Bound the raw stream at file boundaries: awk reads it twice, first to size
 # each file's section, then to print the sections that fit. A file that does
@@ -696,7 +704,7 @@ collect_worktree_diff() {
 # boundary. What is skipped, cut, or binary is listed in `omitted` and `binary`
 # by the paths of its section header, as git wrote them.
 bound_review_diff() {
-    local dir="$1" max="$2" status=0
+    local dir="$1" max="$2" note="They are left out, except a NUL byte, which is shown as '?'."
     # NUL cannot travel through awk or a shell variable.
     LC_ALL=C tr '\000' '?' <"$dir/raw" >"$dir/stream" || refuse_review_diff "could not prepare it"
     (
@@ -749,18 +757,18 @@ bound_review_diff() {
             }
         ' stream stream >embed
     ) || refuse_review_diff "could not bound it"
-    # The Codex CLI refuses a prompt that is not valid UTF-8. The target is
-    # UTF-16 because glibc copies some invalid bytes from UTF-8 to UTF-8.
-    printf '\303\251' | iconv -f UTF-8 -t UTF-16 >/dev/null 2>&1 ||
+    # The Codex CLI refuses a prompt that is not valid UTF-8.
+    printf '\303\251' | is_utf8 ||
         refuse_review_diff "iconv is missing or cannot convert UTF-8 to UTF-16"
-    iconv -f UTF-8 -t UTF-16 <"$dir/embed" >/dev/null 2>&1 || status=$?
-    [ "$status" -le 1 ] || refuse_review_diff "iconv failed with exit $status"
-    [ "$status" -eq 0 ] ||
-        { LC_ALL=C tr '\200-\377' '[?*]' <"$dir/embed" >"$dir/ascii" && mv "$dir/ascii" "$dir/embed"; } ||
-        refuse_review_diff "could not replace invalid text"
-    if [ "$status" -ne 0 ] || ! cmp -s "$dir/raw" "$dir/stream"; then
-        review_diff_replaced="They are shown as '?', and so may be every other non-ASCII character in it."
-    fi
+    cmp -s "$dir/raw" "$dir/stream" || review_diff_replaced="$note"
+    is_utf8 <"$dir/embed" && return 0
+    review_diff_replaced="$note"
+    # The exit status of `iconv -c` does not say whether it worked, so check the
+    # result: it must be valid and still have every line.
+    iconv -c -f UTF-8 -t UTF-16 <"$dir/embed" 2>/dev/null |
+        iconv -f UTF-16 -t UTF-8 >"$dir/text" 2>/dev/null || true
+    is_utf8 <"$dir/text" && [ "$(wc -l <"$dir/text")" -eq "$(wc -l <"$dir/embed")" ] &&
+        mv "$dir/text" "$dir/embed" || refuse_review_diff "could not leave out bytes that are not text"
 }
 
 # Collect and bound the diff for the resolved scope. $1 — an existing scratch
@@ -769,7 +777,7 @@ bound_review_diff() {
 # as the delimiter: a diff cannot contain its own hash), review_diff_stats
 # ("<files> <embedded files> <bytes>"), one list per kind of gap
 # (review_diff_omitted, _binary, _nested), and review_diff_replaced, a note
-# that is empty unless bytes were replaced.
+# that is empty unless bytes were replaced or left out.
 embed_review_diff() {
     local dir="$1" max="$2"
     review_diff_replaced=""

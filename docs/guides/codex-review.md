@@ -148,10 +148,10 @@ cut at a line boundary. The prompt and stderr both name:
   they lead to is not in the diff. A scope that holds nothing but such paths
   is refused, naming them.
 
-The Codex CLI refuses a prompt that is not valid UTF-8. If the diff holds bytes
-that are not valid UTF-8 text, they are shown as `?`, and so may be every other
-non-ASCII character in it. The prompt and stderr say so. The check needs
-`iconv`; without it the run stops with exit 2.
+The Codex CLI refuses a prompt that is not valid UTF-8. Bytes in the diff that
+are not valid UTF-8 text are left out, except a NUL byte, which is shown as `?`.
+The prompt and stderr say so. This needs `iconv`; without it the run stops with
+exit 2.
 
 The diff shows content as Git would commit it, after clean filters such as Git
 LFS, so an LFS file appears as its pointer. A submodule shows only its commit

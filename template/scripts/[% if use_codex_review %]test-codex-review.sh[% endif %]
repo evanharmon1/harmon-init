@@ -349,7 +349,7 @@ if [ -n "$standardize_helper" ]; then
     ! grep -Fq 'src/generated.txt' <<<"$out" || fail "pristine template path remained in the review manifest: $out"
     for kept_path in src/customized.txt .copier-answers.yml src/conflict-resolution.txt \
         src/repo-owned.txt src/mode-change.sh; do
-        grep -Fq "$kept_path" <<<"$out" || fail "standardize review omitted protected/customized path $kept_path: $out"
+        grep -Fq "$kept_path" <<<"$(without_diff <<<"$out")" || fail "standardize review omitted protected/customized path $kept_path: $out"
     done
     filtered_diff="$(cd "$std_repo" && bash -c '
     . ./scripts/lib/review-scope.sh
@@ -1364,10 +1364,11 @@ out="$(CODEX_REVIEW_MAX_DIFF_BYTES=0 sco_review --uncommitted)" || fail "unbound
 grep -Fxq '+oversized line 499' <<<"$(diff_of "$out")" || fail "0 did not disable the ceiling: $out"
 ! grep -Fq 'INCOMPLETE DIFF' <<<"$out" || fail "an unbounded diff was called incomplete: $out"
 
-echo "==> bytes a prompt cannot carry are replaced and disclosed, never sent or silently dropped"
+echo "==> bytes a prompt cannot carry are left out and disclosed, without touching other text"
 txt="${test_tmp}/embed-text"
 guidelines_fixture "$txt"
 printf 'nul.txt diff\n' >"$txt/.gitattributes"
+printf 'retries ≤ 3\n' >"$txt/policy.txt"
 git -C "$txt" add -A
 git_t -C "$txt" commit -qm 'test: text base'
 txt_review() { (cd "$txt" && ./scripts/codex-review.sh review --uncommitted 2>&1); }
@@ -1376,20 +1377,42 @@ expect_replaced() {
     [ "$(grep -Fc 'The diff holds bytes that are not valid UTF-8 text.' <<<"$out")" -eq 2 ] ||
         fail "replaced bytes were not disclosed both in the prompt and on stderr: $out"
 }
-printf 'nul\0here\n' >"$txt/nul.txt"
+printf 'nul\0here\364\220\200\200\n' >"$txt/nul.txt"
 out="$(txt_review)" || fail "NUL review failed: $out"
 expect_replaced 'a/nul.txt b/nul.txt' '+nul?here'
-# The second sequence is well formed but past U+10FFFF: glibc copies it from
-# UTF-8 to UTF-8 without complaint, and the CLI refuses it.
+# Its other four bytes are well formed but past U+10FFFF: glibc copies them from
+# UTF-8 to UTF-8 without complaint, and the CLI refuses them.
 rm "$txt/nul.txt"
-for bytes in '\351' '\364\220\200\200'; do
-    printf "bad $bytes\\n" >"$txt/invalid.txt"
-    out="$(txt_review)" || fail "invalid UTF-8 review failed: $out"
-    expect_replaced 'a/invalid.txt b/invalid.txt' "+bad $(printf "$bytes" | LC_ALL=C tr '\200-\377' '[?*]')"
-done
+printf 'retries ≥ 3\n' >"$txt/policy.txt"
+printf 'one\351two\nthree\364\220\200\200four é\n' >"$txt/invalid.txt"
+out="$(txt_review)" || fail "invalid UTF-8 review failed: $out"
+expect_replaced 'a/invalid.txt b/invalid.txt' '+onetwo'
+expect_replaced 'a/invalid.txt b/invalid.txt' '+threefour é'
+expect_section "$out" 'a/policy.txt b/policy.txt' '-retries ≤ 3'
+expect_section "$out" 'a/policy.txt b/policy.txt' '+retries ≥ 3'
+rm "$txt/invalid.txt"
+git -C "$txt" checkout -q -- policy.txt
+
+echo "==> an untracked name that ends in an unfinished UTF-8 sequence hides no file"
+# Without a UTF-8 locale the names are bytes anyway; some filesystems refuse them.
+utf8_locale="$(locale -a 2>/dev/null | grep -iE 'utf-?8$' | sed -n 1p || true)"
+if (: >"$txt/"$'caf\351') 2>/dev/null; then
+    printf 'accent\n' >"$txt/"$'caf\351'
+    printf 'good\n' >"$txt/good"
+    printf 'last\n' >"$txt/last"
+    out="$(LC_ALL="${utf8_locale:-C}" txt_review)" || fail "unfinished-name review failed: $out"
+    expect_section "$out" '"a/caf\351" "b/caf\351"' '+accent'
+    expect_section "$out" 'a/good b/good' '+good'
+    expect_section "$out" 'a/last b/last' '+last'
+    mv "$txt/"$'caf\351' "$txt/"$'zcaf\351'
+    out="$(LC_ALL="${utf8_locale:-C}" txt_review)" || fail "unfinished-last-name review failed: $out"
+    expect_section "$out" '"a/zcaf\351" "b/zcaf\351"' '+accent'
+    rm "$txt/"$'zcaf\351' "$txt/good" "$txt/last"
+fi
 
 echo "==> an iconv that is missing or broken stops the run instead of judging the text"
 mkdir -p "${test_tmp}/iconv-bin"
+printf 'small\n' >"$txt/small.txt"
 for code in 127 1; do
     printf '#!/bin/sh\nexit %s\n' "$code" >"${test_tmp}/iconv-bin/iconv"
     chmod +x "${test_tmp}/iconv-bin/iconv"
@@ -1402,9 +1425,7 @@ for code in 127 1; do
 done
 
 echo "==> a 3 MB single-line file is left out by name, within bounded memory"
-rm "$txt/invalid.txt"
 awk 'BEGIN { for (i = 0; i < 300000; i++) printf "0123456789"; print "" }' >"$txt/min.js"
-printf 'small\n' >"$txt/small.txt"
 # The limit is Linux-only; elsewhere the run is checked without it.
 out="$(
     ulimit -v 512000 2>/dev/null || true
@@ -1708,7 +1729,7 @@ grep -q "STUB-ARGS" <<<"$out" && fail "codex invoked despite conflicting flags: 
 echo "==> --commit manifests cover root and merge commits"
 root_sha="$(git rev-list --max-parents=0 HEAD | tail -1)"
 out="$(run review --commit "$root_sha")" || fail "root-commit review exited non-zero: $out"
-grep -q "codex-review.sh" <<<"$out" || fail "root commit manifest empty (missing --root): $out"
+grep -q "codex-review.sh" <<<"$(without_diff <<<"$out")" || fail "root commit manifest empty (missing --root): $out"
 git checkout -q -b mergetest feature
 git branch -q sidebr "$root_sha"
 git checkout -q sidebr
@@ -1719,7 +1740,7 @@ git checkout -q mergetest
 git_t merge -q --no-ff -m merge sidebr >/dev/null 2>&1 || fail "fixture merge failed"
 merge_sha="$(git rev-parse HEAD)"
 out="$(run review --commit "$merge_sha")" || fail "merge-commit review exited non-zero: $out"
-grep -q "side.txt" <<<"$out" || fail "merge commit manifest missing first-parent change: $out"
+grep -q "side.txt" <<<"$(without_diff <<<"$out")" || fail "merge commit manifest missing first-parent change: $out"
 grep -q "feature.txt" <<<"$out" && fail "merge manifest includes pre-merge mainline files (diff-tree -m regression): $out"
 
 echo "==> a submodule-only change is not misread as empty under diff.ignoreSubmodules=all"
@@ -1742,7 +1763,7 @@ git add vendored
 git_t commit -q -m "bump submodule pointer only"
 git_t config diff.ignoreSubmodules all
 out="$(run review --base "$submod_base")" || fail "submodule-only diff refused as empty: $out"
-grep -q "vendored" <<<"$out" || fail "submodule gitlink missing from manifest: $out"
+grep -q "vendored" <<<"$(without_diff <<<"$out")" || fail "submodule gitlink missing from manifest: $out"
 grep -Eq '^\+Subproject commit [0-9a-f]+$' <<<"$(diff_of "$out")" || fail "submodule change missing from the embedded diff: $out"
 git_t config --unset diff.ignoreSubmodules
 
@@ -1973,4 +1994,4 @@ if out="$(CLAUDE_CONFIG_DIR="${fake_claude}2" CLAUDE_PLUGIN_DATA="${test_tmp}/pl
 fi
 grep -q "non-interactive" <<<"$out" || fail "missing non-interactive disable refusal message: $out"
 
-echo "codex-review + codex-gate guards OK ($((89 + standardize_cases + selection_cases)) cases)"
+echo "codex-review + codex-gate guards OK ($((90 + standardize_cases + selection_cases)) cases)"
