@@ -4,8 +4,10 @@
 # ROOT-ONLY: the template ships the check without this suite, so a generated
 # repository's verify never depends on one reader version's wording or defaults.
 # Policies are the shipped .devflow.toml with fixed defaults and one edit, read
-# by the real vendored reader, so retuning the live policy cannot fail this
-# suite. Stand-in readers cover only the paths around the reader.
+# by the real vendored reader. The live default rigor, default strategy and gate
+# names may change freely; a change to the breadth tables, or to what a strategy
+# needs, can require an update here. Stand-in readers cover only the paths
+# around the reader.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -23,7 +25,8 @@ fail() {
 [ -f "$package/assets/devflow-policy.mjs" ] || fail "no vendored policy reader — run 'task sync:skills'"
 
 # The base policy: the cases below need a default rigor that is not forensic and
-# whose breadth holds every shipped strategy, whatever the live defaults are.
+# whose breadth holds every shipped strategy. The shipped `standard` breadth
+# does; this suite does not set it.
 base="$tmp/base.toml"
 sed -e 's/^default_rigor .*/default_rigor = "standard"/' \
     -e 's/^default_strategy .*/default_strategy = "plan"/' "$root/.devflow.toml" >"$base"

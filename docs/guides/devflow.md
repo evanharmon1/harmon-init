@@ -58,9 +58,10 @@ lists targets the way `task --list` does.
   category. It adds no tool: it runs on Node, `jq`, and `yq`, which other checks
   in `task verify` already need where the skills sync is on, with or without
   `use_node`. It takes a few seconds.
-- **When it skips.** Without a vendored reader (a fresh render before
-  `task sync:skills`) or without a `.devflow.toml`, it prints one line saying so
-  and passes. A repository without `use_skills_sync` has no such task.
+- **When it skips.** Before the first `task sync:skills` has vendored the reader,
+  or without a `.devflow.toml`, it prints one line saying so and passes. A reader
+  missing from an installed package fails. A repository without `use_skills_sync`
+  has no such task.
 - **What it does not catch.** It does not catch a fault in a strategy other than
   `default_strategy`, or a `[run.*]` table whose gates name no Taskfile target or
   whose strategy does not fit its breadth. Otherwise it is only as strict as the

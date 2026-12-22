@@ -2348,6 +2348,7 @@ minimal) # use_skills_sync=false -> none of the machinery renders
     [ -x scripts/sync-skills.sh ] || err "scripts/sync-skills.sh missing or not executable"
     grep -q 'sync:skills:' Taskfile.yml || err "sync:skills task missing (use_skills_sync default on)"
     grep -q '^  groom:' Taskfile.yml || err "groom task missing (use_skills_sync default on)"
+    suite_runs test:devflow-policy || err "\`task verify\` does not reach test:devflow-policy (use_skills_sync default on)"
     if have task; then
         devflow_policy_out=$(task --color=false test:devflow-policy 2>&1) && devflow_policy_rc=0 || devflow_policy_rc=$?
         if [ "$devflow_policy_rc" -ne 0 ] || ! grep -Fq "devflow-policy: no policy reader at" <<<"$devflow_policy_out"; then
