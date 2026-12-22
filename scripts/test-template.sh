@@ -2337,6 +2337,7 @@ minimal) # use_skills_sync=false -> none of the machinery renders
     [ ! -f scripts/sync-skills.sh ] || err "scripts/sync-skills.sh rendered but use_skills_sync=false"
     ! grep -q 'sync:skills:' Taskfile.yml || err "sync:skills task rendered but use_skills_sync=false"
     ! grep -q '^  groom:' Taskfile.yml || err "groom task rendered but use_skills_sync=false"
+    ! grep -q 'test:devflow-policy' Taskfile.yml || err "test:devflow-policy task rendered but use_skills_sync=false"
     ! grep -q 'harmon-devkit skills' renovate.json || err "skills-sync Renovate rule rendered but use_skills_sync=false"
     [ ! -f .codex/agents/implementer.toml ] || err "Codex implementer rendered without shared agents"
     ! grep -q '^\[agents\.implementer\]$' .codex/config.toml ||
@@ -2348,6 +2349,10 @@ minimal) # use_skills_sync=false -> none of the machinery renders
     grep -q 'sync:skills:' Taskfile.yml || err "sync:skills task missing (use_skills_sync default on)"
     grep -q '^  groom:' Taskfile.yml || err "groom task missing (use_skills_sync default on)"
     if have task; then
+        devflow_policy_out=$(task --color=false test:devflow-policy 2>&1) && devflow_policy_rc=0 || devflow_policy_rc=$?
+        if [ "$devflow_policy_rc" -ne 0 ] || ! grep -Fq "devflow-policy: no policy reader at" <<<"$devflow_policy_out"; then
+            err "fresh scaffold test:devflow-policy did not skip before skills were vendored: $devflow_policy_out"
+        fi
         result_schema_out=$(task --color=false test:result-schemas 2>&1) && result_schema_rc=0 || result_schema_rc=$?
         [ "$result_schema_rc" -eq 0 ] ||
             err "fresh scaffold result-schema test failed before skills were vendored: $result_schema_out"

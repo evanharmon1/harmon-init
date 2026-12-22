@@ -14,12 +14,14 @@
 #
 # Schema v2 is an incompatible change under ADR 2026-08-25: v1 consumers reject
 # this file with a migration hint; v2 consumers refuse the v1/legacy shapes.
+[% if use_skills_sync %]
 #
-# After an edit, run `task test:devflow-policy` (part of `task verify` where
-# use_skills_sync is on). It resolves this file at every rigor level with the
-# vendored .claude/skills/dev-flow-support/assets/devflow-policy.mjs, and skips
-# until `task sync:skills` has vendored it (docs/guides/devflow.md, "Policy
-# check in verify").
+# After an edit, run `task test:devflow-policy` (part of `task verify`). It fails
+# when the vendored .claude/skills/dev-flow-support/assets/devflow-policy.mjs
+# does not accept this file, and skips until `task sync:skills` has vendored
+# that reader. It does not catch an unknown or mistyped optional key
+# (docs/guides/devflow.md, "Policy check in verify").
+[% endif %]
 schema_version = 2
 
 default_rigor    = "standard"

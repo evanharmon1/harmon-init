@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
-# check-devflow-policy.sh — fail when .devflow.toml does not mean what it says.
+# check-devflow-policy.sh — fail when the vendored policy reader does not
+# accept .devflow.toml.
 #
-# A mistyped cap or a dangling pointer is valid TOML, so no linter sees it; it
-# would surface only when an agent resolves its limits. The validator is the
-# policy reader the skills sync vendors (dev-flow-support/assets/
-# devflow-policy.mjs), the same one the Dev Loop skills resolve through. This
-# script only calls it, so there is no second set of rules to keep in step.
+# A string where a cap belongs, or a pointer to a missing table, is valid TOML,
+# so no linter sees it. The reader is the one the Dev Loop skills resolve
+# through (dev-flow-support/assets/devflow-policy.mjs, vendored by the skills
+# sync). This script only calls it and adds no rules, so it catches what the
+# reader refuses and nothing more: an unknown or mistyped optional key passes.
 #
 # One `resolve` call checks only the rigor profile it resolves, so the reader
-# runs once with the defaults and then once per level of its rigor order.
+# runs once with the defaults and then once per level of its rigor order. The
+# per-level calls keep the default breadth: they check each profile, and the
+# default strategy need not fit the breadth of every level. The reader still
+# checks the breadth pointer the level itself names.
 #
 # Skips (exit 0, one line saying why): no .devflow.toml, where the built-in
 # fallback applies; or no vendored reader, as in a fresh scaffold before the
-# first `task sync:skills`. Everything else that keeps the reader from
-# accepting the policy fails, its "indeterminate" exit 3 included.
+# first `task sync:skills`. Anything else that keeps the reader from accepting
+# the policy fails, its "indeterminate" exit 3 included.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -53,32 +57,37 @@ fi
 command -v node >/dev/null 2>&1 || fail "node is required to run $reader"
 command -v jq >/dev/null 2>&1 || fail "jq is required to read the policy reader's output"
 
+# resolve WHAT [OPTION...] — one reader call; its JSON goes to $resolved and its
+# stderr straight through. If the reader does not accept the policy, print its
+# findings and what it was resolving, and return 1.
 resolve() {
-    node "$reader" resolve --policy "$policy" --registry "$registry" --taskfile-dir . "$@"
+    local what="$1" status=0
+    shift
+    resolved="$(node "$reader" resolve --policy "$policy" --registry "$registry" --taskfile-dir . --json "$@")" || status=$?
+    [ "$status" -ne 0 ] || return 0
+    printf '%s\n' "$resolved" | jq -r '.cross_validation | (.errors + .indeterminate)[]' >&2 2>/dev/null ||
+        printf '%s\n' "$resolved" >&2
+    if [ "$status" -eq 3 ]; then
+        echo "devflow-policy: $reader could not resolve $policy at $what (indeterminate, exit 3)" >&2
+    else
+        echo "devflow-policy: $reader does not accept $policy at $what (exit $status)" >&2
+    fi
+    return 1
 }
 
-# The default resolution is what a run with no selection gets. On failure, run
-# it again as text: the reader's messages are easier to read there than in JSON.
-if ! resolved="$(resolve --json 2>/dev/null)"; then
-    resolve >&2 || true
-    fail "$reader refused $policy"
-fi
+resolve "the defaults" || exit 1
 levels="$(printf '%s\n' "$resolved" | jq -r '.rigor.order[]')" || fail "cannot read the rigor order from the output of $reader"
 [ -n "$levels" ] || fail "$reader named no rigor levels, so no profile was checked"
+breadth="$(printf '%s\n' "$resolved" | jq -er '.breadth.policy')" || fail "cannot read the default breadth from the output of $reader"
 
 checked=0
-refused=
+failed=0
 while IFS= read -r level; do
-    status=0
-    output="$(resolve --rigor "$level" 2>&1)" || status=$?
-    if [ "$status" -ne 0 ]; then
-        printf 'devflow-policy: rigor %s (reader exit %s):\n%s\n' "$level" "$status" "$output" >&2
-        refused="$refused $level"
-    fi
+    resolve "rigor $level" --rigor "$level" --breadth "$breadth" || failed=1
     checked=$((checked + 1))
 done <<EOF
 $levels
 EOF
-[ -z "$refused" ] || fail "$reader refused $policy at rigor:$refused"
+[ "$failed" -eq 0 ] || exit 1
 
 echo "devflow-policy OK: $reader accepts $policy at all $checked rigor levels"

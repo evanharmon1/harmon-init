@@ -728,10 +728,11 @@ tasks:
       - ./scripts/test-devflow-config.sh
       - ./scripts/test-devflow-config-mutations.sh
 
-  # Generated repositories run this check too. test:devflow-config above is
-  # root-only: it holds the shipped policy and its twin to the schema.
+  # Generated repositories run the check too, without its fixture suite, which
+  # is root-only. So is test:devflow-config above: it holds the shipped policy
+  # and its twin to the schema.
   test:devflow-policy:
-    desc: Check .devflow.toml with the vendored policy reader at every rigor level
+    desc: Check .devflow.toml with the vendored policy reader at every rigor level, then test the check
     cmds:
       - ./scripts/check-devflow-policy.sh
       - ./scripts/test-check-devflow-policy.sh
