@@ -1424,10 +1424,12 @@ The Claude, GPT and Qwen line slugs did not change.
 
 #### The implementer record
 
-Which model implemented an issue is recorded as four values, all drawn from
-`agent-registry.json` (harmon-devkit#1262, decided 2026-10-04):
+Which model implemented an issue is recorded as four values
+(harmon-devkit#1262, decided 2026-10-04). They come from `agent-registry.json`
+when it lists the model. A model it does not list yet is recorded too, with a
+disclosure in the pull request body:
 
-| Value | Label | Issue field (organization) | Source in the registry | Example |
+| Value | Label | Issue field (organization) | Registry source, when listed | Example |
 | --- | --- | --- | --- | --- |
 | Model family | `model-family:<family>` | Model family | a family `slug` | `claude` |
 | Model | `model:<line>` | Model | a model line `slug` | `opus` |
@@ -1467,6 +1469,18 @@ Which model implemented an issue is recorded as four values, all drawn from
   Every existing option is sent back with its id, because GitHub clears the
   value on every issue holding an option that is re-sent without one. So
   assigned values survive, and no option is ever removed.
+- **A model the registry does not list is still recorded.** The vendored
+  `implement` skill's `record-implementer.sh` prints a JSON warning that names
+  each unlisted value and the model's tier, and the implementing agent
+  discloses both in the pull request body. An unlisted version takes the tier
+  of its model line. An unlisted family or line needs a tier declared by the
+  operator (`--tier`), and the disclosure marks that tier **unverified**. Once
+  all its checks have passed, the script creates the missing label for a slug
+  that is new to the registry. A missing label for a slug the registry already
+  has still needs `task setup:github-labels`. The script never creates an issue
+  field or option: on an organization, an owner must add a missing one first,
+  or the script stops before it writes anything. The harness must always be in
+  the registry, and a recorded effort must be one that harness declares.
 
 The code that *writes* these values at implement or claim time belongs to the
 vendored skills (harmon-devkit#1269 and #1262). This repository only
