@@ -54,7 +54,11 @@ scheduling only.
 ## Workflows
 
 - `build.yml` — on push/PR to `main`: changes, check, repo-guards, devcontainer-permissions, security, template-test, then the
-  aggregate **`verify`** job. Its `pull_request:` trigger is
+  aggregate **`verify`** job.
+  It also runs for pull requests into, and pushes to, `batch/**`; those runs
+  report the aggregate as **`verify-batch`** instead of `verify`. See "Batch
+  branches in CI" in [devflow.md](../guides/devflow.md).
+  Its `pull_request:` trigger is
   `[opened, synchronize, reopened]` — **no `draft` filter**, so it fires on
   draft PRs too. That is load-bearing, not incidental: PRs are drafts for their
   whole automated life (AGENTS.md, "Dev Loop"), and the readiness gate that
@@ -88,7 +92,11 @@ scheduling only.
   title and body, so a body edit genuinely changes its input. `closing-keywords`
   is a required status check in its own right, keyed by the job id — keep that
   id stable. `task guard:closing-keywords` is the local pre-flight
-  (`scripts/guard-closing-keywords.sh`).
+  (`scripts/guard-closing-keywords.sh`). It runs for PRs into `main` and into
+  `batch/**`. A lane PR into a batch may reference its unfinished issue with
+  `Refs`; if it carries a closing keyword, the issue is checked as usual. A batch
+  PR is checked through its title, body and every commit message, because the
+  lane commits carry the keywords that close issues when the batch lands.
 - `claude-plan` / `claude-implement` / `claude-review` — **mention-only**: an
   explicit `@claude` mention naming `plan`, `implement`, or `review` in a
   comment or review from a sender on the `claude_authorized_members` allowlist. There is no
@@ -169,6 +177,12 @@ scheduling only.
   issue's derived Tier and `needs-triage` current: a schedule plus a per-issue
   job for human edits (see [Issue classification reconciler](#issue-classification-reconciler)).
 - `release.yml` — release-please maintains the rolling release PR.
+- `release-content-guard.yml` — fails a PR into `main` or `batch/**` that would
+  land release-worthy content under a commit subject that cuts no release. A
+  PR is judged by its title. A batch PR (a same-repository `batch/**` head into
+  the default branch) lands by rebase merge, so each of its commits is also judged
+  by its own subject against the paths that commit changes. See
+  [conventions.md](../conventions.md#releases).
 - `close-milestone-on-release.yml` — closes the milestone matching the tag on release publish.
 - `update-shfmt.yml` prepares and verifies [shfmt migrations](#shfmt-migrations)
   before a separate job publishes a draft PR.

@@ -420,6 +420,60 @@ if [ "$template_mode" = 1 ]; then
     check_classification_registry template/label-registry.json
 fi
 
+# The stage and activity labels the vendored dev-flow-support skill projects
+# from a run record (#2198). Definitions match harmon-devkit's registry; the
+# names are read from the writer itself, so a skills bump that starts writing
+# another label fails here instead of leaving it unprovisioned. TEMPLATE
+# repository only, like the classification pins: a generated repository owns its
+# manifest values and may vendor no skills.
+stage_writer=".claude/skills/dev-flow-support/assets/stage-labels.mjs"
+check_stage_registry() {
+    local manifest="$1" written="$2" got want rendered inventory label table
+    got="$(jq -c '.families[] | select(.family == "stage") | [.prefix, .axis, .source, .writers, .lifecycle, .exclusive, .provision, .color]' "$manifest")"
+    want='["stage","workflow","inline",["human","agent"],"transient",true,true,"1D76DB"]'
+    [ "$got" = "$want" ] ||
+        fail "$manifest stage family [$got] != harmon-devkit's definition [$want]"
+    # The workflow family's own writers are human only, so the agent writer must
+    # come from the value.
+    for label in fixing verifying; do
+        [ "$(jq -c --arg v "$label" '.families[] | select(.family == "workflow") | [.writers, (.values[] | select(.value == $v) | .writers)]' "$manifest")" = '[["human"],["human","agent"]]' ] ||
+            fail "$manifest workflow:$label must override the human-only family writers with human and agent"
+    done
+    rendered="$(node scripts/label-registry-render.mjs labels "$manifest" | sed 's/|.*//')" ||
+        fail "$manifest: label rendering failed"
+    inventory="$(node scripts/label-registry-render.mjs inventory "$manifest")" ||
+        fail "$manifest: inventory rendering failed"
+    while IFS= read -r label; do
+        grep -Fqx "$label" <<<"$rendered" ||
+            fail "$manifest does not provision $label, which $stage_writer writes"
+        grep -Fqx "exact|$label" <<<"$inventory" ||
+            fail "$manifest inventory does not recognize $label, so --prune would offer to delete it"
+    done <<<"$written"
+    # ...and the docs row shows the value's writer, not the family's.
+    table="$(node scripts/label-registry-render.mjs docs-table "$manifest")" ||
+        fail "$manifest: docs table rendering failed"
+    for label in fixing verifying; do
+        grep -Fq "| \`$label\` | dev-flow-support stage-labels.mjs after a recorded transition |" <<<"$table" ||
+            fail "$manifest docs table does not name the dev-flow-support writer for $label"
+    done
+}
+if [ "$template_mode" = 1 ]; then
+    if written_labels="$(
+        node --input-type=module - "$stage_writer" <<'NODE'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const { STAGE_LABELS, ACTIVITY_LABELS } = await import(pathToFileURL(resolve(process.argv[2])))
+console.log([...STAGE_LABELS, ...ACTIVITY_LABELS].join('\n'))
+NODE
+    )" && [ -n "$written_labels" ]; then
+        check_stage_registry label-registry.json "$written_labels"
+        check_stage_registry template/label-registry.json "$written_labels"
+    else
+        fail "cannot read STAGE_LABELS and ACTIVITY_LABELS from $stage_writer — the labels it writes cannot be bound to the registry"
+    fi
+fi
+
 # The agent registry no longer declares the retired suggest namespace. The
 # retired label-manifest records must provision and protect nothing: no
 # suggest:* label is rendered for
@@ -550,6 +604,13 @@ needs-decision|E36209|Needs a decision before it can proceed
 needs-response|E36209|Awaiting a response
 needs-communication|E36209|An update needs to be communicated out
 needs-review|E36209|An agent still owes review work on the delivery PR
+fixing|E36209|A recorded fix round is in progress
+verifying|E36209|The definition-of-done gate is running
+stage:implement|1D76DB|Dev-loop stage: implement
+stage:challenge|1D76DB|Dev-loop stage: challenge
+stage:review|1D76DB|Dev-loop stage: review
+stage:security|1D76DB|Dev-loop stage: security
+stage:integration|1D76DB|Dev-loop stage: integration
 bug|D73A4A|Something isn't working
 feature|A2EEEF|New feature or request
 task|6E7781|General work: maintenance, chores, cleanup
