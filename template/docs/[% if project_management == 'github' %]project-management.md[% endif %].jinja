@@ -898,7 +898,15 @@ the taxonomy table below is generated from) and the starter set is created by
   (it is provisioned but unused). The [harmon-devkit label transition table](https://github.com/evanharmon1/harmon-devkit/blob/3b23072e279bbede7ea7aa431ad307b251a01e9d/docs/dev-loop/label-lifecycle.md)
   documents its intended lifecycle.
 - **Workflow** — transient triage and PR states; `blocked` is the external-blocker
-  flag described above
+  flag described above. `fixing` and `verifying` show what an active agent run is
+  doing now, and go with the stage labels below
+- **Stage** — the furthest Dev Loop stage an active agent run has reached
+  (`stage:*`, at most one). The `dev-flow-support` skill, where vendored, derives it,
+  `fixing` and `verifying` from the run record, writes them to the issue and its
+  open delivery PRs, and clears them at handoff or when the run ends. They mostly
+  display status, but `stage:integration` also holds back dispatch: an
+  orchestrator does not start an issue that carries it and has no lane in the
+  slate. Don't set them by hand
 - **Layer** — which stack slice the change lives in
 - **Domain** — which product capability the work serves (the *problem* space).
   Domain values are per-repository vocabulary — grow them from your product's
@@ -1238,6 +1246,9 @@ deliberately leaves it alone.
 | `parked` | the orchestrator after the handoff check | humans and the merge queue | provisioned; inert | draft delivery PR waiting behind the queue head; removed when promoted, blocked, merged or closed |
 | `merge-ready` | the orchestrator after the live handoff check | humans and the merge queue | provisioned; inert | promoted queue-head delivery PR; removed when its handoff check is invalidated, or the PR merges or closes |
 | `needs-review` | agents tracking review work they still owe | humans, the review list; the agent queue, which excludes it | provisioned; inert | added when an agent owes review work on the issue's delivery PR; removed when it owes none (handoff to a human for review or merge), when review pulls work back into fix rounds (the claim takes over), when the issue closes, or when the delivery PR ends (merged into any branch or closed unmerged) |
+| `fixing` | dev-flow-support stage-labels.mjs after a recorded transition | humans, the Triage view | provisioned; inert | derived from the current recorded transition; removed at handoff or terminal close |
+| `verifying` | dev-flow-support stage-labels.mjs after a recorded transition | humans, the Triage view | provisioned; inert | derived from the current recorded transition; removed at handoff or terminal close |
+| `stage:{implement,challenge,review,security,integration}` | dev-flow-support stage-labels.mjs after the record commits; reconcile repairs lag | humans and lifecycle audit | provisioned; inert | fix rounds retain the furthest stage; removed at handoff or terminal close |
 | `bug`, `feature`, `task`, `research` | the issue forms on personal-account repos; humans or agents at triage | humans, saved views | provisioned; inert | durable classification — org repos use native issue Type and no work-type label |
 | `documentation` | GitHub ships it at repo creation; humans or agents apply it at triage | humans, saved views | not provisioned — a GitHub repo-creation default adopted into the work-type vocabulary | durable classification — org repos use native issue Type and no work-type label |
 | `question` | GitHub ships it at repo creation; humans or agents apply it at triage | humans, saved views | not provisioned — a GitHub repo-creation default adopted into the work-type vocabulary | durable classification — org repos use native issue Type and no work-type label |
