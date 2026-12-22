@@ -1385,7 +1385,7 @@ git_t -C "$txt" commit -qm 'test: text base'
 txt_review() { (cd "$txt" && ./scripts/codex-review.sh review --uncommitted 2>&1); }
 expect_replaced() {
     expect_section "$out" "$1" "$2"
-    expect_gap "$out" 'The diff holds bytes that are not valid UTF-8 text.' 'They are shown as .* invisible here.*'
+    expect_gap "$out" 'The diff holds bytes that are not valid UTF-8 text.' 'Any shown here appear as .* invisible here.*'
 }
 printf 'nul\0here\n' >"$txt/nul.txt"
 out="$(txt_review)" || fail "NUL review failed: $out"
@@ -1405,6 +1405,18 @@ expect_invalid '\364\220\200\200' '����'
 expect_invalid '\200' '�'
 expect_invalid '\303\251\377' 'é�'
 expect_invalid '\342\202' '�'
+# 1000 invalid bytes take 3000 once replaced: under the ceiling before, over it
+# after. The size that counts, and is reported, is the later one.
+awk 'BEGIN { for (i = 0; i < 1000; i++) printf "x" (i % 100 == 99 ? "\n" : "") }' |
+    LC_ALL=C tr x '\351' >"$txt/invalid.txt"
+printf 'small\n' >"$txt/small.txt"
+out="$(CODEX_REVIEW_MAX_DIFF_BYTES=0 txt_review)" || fail "unbounded invalid-text review failed: $out"
+size=$(($(section_of "$out" 'a/invalid.txt b/invalid.txt' | wc -c)))
+[ "$size" -gt 3000 ] && [ "$((size - 2000))" -lt 2000 ] || fail "the fixture does not cross the ceiling: $size bytes"
+out="$(CODEX_REVIEW_MAX_DIFF_BYTES=2000 txt_review)" || fail "bounded invalid-text review failed: $out"
+expect_gap "$out" 'INCOMPLETE DIFF' "- left out \\($size bytes\\): a/invalid\\.txt b/invalid\\.txt \\[Uncommitted changes, untracked files\\]"
+expect_section "$out" 'a/small.txt b/small.txt' '+small'
+rm "$txt/small.txt"
 printf 'retries ≥ 3\n' >"$txt/policy.txt"
 printf 'one\351two\n' >"$txt/invalid.txt"
 out="$(txt_review)" || fail "invalid UTF-8 review failed: $out"
@@ -1454,7 +1466,8 @@ out="$(PATH="$nonode" txt_review)" || fail "review without node failed: $out"
 ) || exit 1
 
 echo "==> a node that fails stops the run"
-printf '#!/bin/sh\nexit 1\n' >"$nonode/node"
+# It writes its output first, so that only its exit status shows the failure.
+printf '#!/bin/sh\ncat "$3" >"$4"\nexit 1\n' >"$nonode/node"
 chmod +x "$nonode/node"
 : >"$stub_argv"
 status=0

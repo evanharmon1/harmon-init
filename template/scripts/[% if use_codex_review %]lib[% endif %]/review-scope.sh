@@ -726,9 +726,31 @@ $(cut -f2 "$dir/unmerged" | sort -u)"
 # by the paths of its section header, as git wrote them.
 bound_review_diff() {
     local dir="$1" max="$2" status=0
-    local note="They are shown as '�', and a NUL byte as '?'. A change in such bytes may be invisible here, so read such a file directly."
+    local note="Any shown here appear as '�', and a NUL byte as '?'. A change in such bytes may be invisible here, so read such a file directly."
     # NUL cannot travel through awk or a shell variable.
     LC_ALL=C tr '\000' '?' <"$dir/raw" >"$dir/stream" || refuse_review_diff "could not prepare it"
+    cmp -s "$dir/raw" "$dir/stream" || review_diff_replaced="$note"
+    # The Codex CLI refuses a prompt that is not valid UTF-8. Replace such bytes
+    # before anything is measured, because the replacement takes more bytes.
+    if command -v node >/dev/null 2>&1; then
+        # 64 means "some bytes were replaced"; node itself never exits with it.
+        node -e '
+const fs = require("node:fs")
+const [input, output] = process.argv.slice(1)
+const bytes = fs.readFileSync(input)
+const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes)
+fs.writeFileSync(output, text)
+process.exitCode = Buffer.from(text).equals(bytes) ? 0 : 64
+' "$dir/stream" "$dir/text" || status=$?
+        case "$status" in
+        0) ;;
+        64) review_diff_replaced="$note" ;;
+        *) refuse_review_diff "node could not check its text (exit $status)" ;;
+        esac
+        mv "$dir/text" "$dir/stream" || refuse_review_diff "could not write its text"
+    else
+        echo "Note: node is not installed, so the diff cannot be checked for bytes that are not valid UTF-8; the Codex CLI refuses a prompt that holds any." >&2
+    fi
     (
         cd "$dir" || exit 1
         LC_ALL=C awk -v max="$max" '
@@ -775,27 +797,6 @@ bound_review_diff() {
             }
         ' stream stream >embed
     ) || refuse_review_diff "could not bound it"
-    cmp -s "$dir/raw" "$dir/stream" || review_diff_replaced="$note"
-    # The Codex CLI refuses a prompt that is not valid UTF-8.
-    if ! command -v node >/dev/null 2>&1; then
-        echo "Note: node is not installed, so the diff cannot be checked for bytes that are not valid UTF-8; the Codex CLI refuses a prompt that holds any." >&2
-        return 0
-    fi
-    # 64 means "some bytes were replaced"; node itself never exits with it.
-    node -e '
-const fs = require("node:fs")
-const [input, output] = process.argv.slice(1)
-const bytes = fs.readFileSync(input)
-const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes)
-fs.writeFileSync(output, text)
-process.exitCode = Buffer.from(text).equals(bytes) ? 0 : 64
-' "$dir/embed" "$dir/text" || status=$?
-    case "$status" in
-    0) ;;
-    64) review_diff_replaced="$note" ;;
-    *) refuse_review_diff "node could not check its text (exit $status)" ;;
-    esac
-    mv "$dir/text" "$dir/embed" || refuse_review_diff "could not write its text"
 }
 
 # Collect and bound the diff for the resolved scope. $1 — an existing scratch

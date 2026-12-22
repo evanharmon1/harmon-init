@@ -151,7 +151,8 @@ cut at a line boundary. The prompt and stderr both name:
 The Codex CLI refuses a prompt that is not valid UTF-8. Bytes in the diff that
 are not valid UTF-8 are shown as `�`, and a NUL byte as `?`. A change in such
 bytes may be invisible in the diff, so such a file must be read directly. The
-prompt and stderr say so. This check needs Node. Without it the run says so on
+prompt and stderr say so, even if that file was then left out for its size,
+which is measured after the replacement. This check needs Node. Without it the run says so on
 stderr and sends the diff unchecked, and the CLI refuses the prompt if it holds
 such bytes.
 
