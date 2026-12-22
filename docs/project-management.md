@@ -1477,8 +1477,8 @@ disclosure in the pull request body:
   `./scripts/setup-github-labels.sh --repo <owner/repo> --report-unregistered`
   lists it until the registry does. On an organization, an owner adds the
   missing field option by hand, because `task setup:github-issue-fields` adds
-  only what the registry lists. The header of `record-implementer.sh` in the
-  vendored `implement` skill states the exact conditions.
+  only what the registry lists. The vendored `implement` skill states the exact
+  conditions.
 
 The code that *writes* these values at implement or claim time belongs to the
 vendored skills (harmon-devkit#1269 and #1262). This repository only
