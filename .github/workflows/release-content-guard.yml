@@ -12,7 +12,7 @@ run-name: release-content-guard checking what the PR lands
 # rebase-merged, so the script also judges each commit by its own subject against
 # the paths that commit changes. The title is still judged, in case the batch is
 # squashed by mistake. A lane PR into `batch/**` is squash-merged into the batch,
-# so its title is judged as usual.
+# so its title is judged by the batch commit rule.
 
 on:
   pull_request:

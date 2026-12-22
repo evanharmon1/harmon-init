@@ -113,12 +113,16 @@ commit() {
     g commit -q --allow-empty -m "$_cm_message"
 }
 g checkout -q -b main
+# Older history, so that a shallow clone below has something to cut off.
+commit 'chore: root'
+commit 'chore: second'
 commit 'feat: base' ai/skills/x.md docs/x.md
 
 # batch — start a fresh batch branch from the default branch.
 batch() { g checkout -q -B batch/2026-01-01 main; }
 # land HEAD_REF HEAD_REPO BASE_REF TITLE — the guard's exit code for the commits
-# main..HEAD, as the workflow would call it. Output is kept in $fixture_dir/out.
+# main..HEAD, as the workflow would call it. land_base and land_head replace
+# either end of that range. Output is kept in $fixture_dir/out.
 land() {
     _ld_rc=0
     (
@@ -126,7 +130,7 @@ land() {
         unset CHANGED_FILES
         PR_HEAD_REF="$1" PR_HEAD_REPO="$2" PR_BASE_REF="$3" PR_BASE_REPO=acme/repo \
             DEFAULT_BRANCH=main PR_TITLE="$4" PR_BODY="${land_body:-}" \
-            BASE_SHA="${land_base-main}" HEAD_SHA=HEAD "$guard_abs" ai/skills
+            BASE_SHA="${land_base-main}" HEAD_SHA="${land_head:-HEAD}" "$guard_abs" ai/skills
     ) >"$fixture_dir/out" 2>&1 || _ld_rc=$?
     echo "$_ld_rc"
 }
@@ -184,20 +188,40 @@ for message in \
     $'chore: x\n\nBREAKING CHANGE:x'; do
     batch
     commit "$message" ai/skills/x.md
-    expect 1 "$(land_batch)" "a commit release-please cannot read as releasing passed: ${message}"
+    expect 1 "$(land_batch)" "a commit without a complete releasing header passed: ${message}"
 done
 
 echo "==> batch PR: a file name that is not valid UTF-8 cannot hide the next one"
-# Written straight to the index, because some filesystems refuse such a name. It
-# sorts before the guarded path, and only a UTF-8 locale ever showed the defect.
-batch
-blob="$(g rev-parse HEAD:docs/x.md)"
-g update-index --add --cacheinfo "100644,${blob},a/"$'\xc3' --cacheinfo "100644,${blob},ai/skills/y.md"
-g commit -q -m 'chore: two files'
+# The commit is built from Git objects in a separate index and never checked out,
+# because some file systems refuse such a name. The name sorts before the guarded
+# path, and the defect shows only in a UTF-8 locale.
 locales="$(locale -a 2>/dev/null || true)"
 utf8_locale="$(grep -iEm1 '^(C|en_US)\.utf-?8$' <<<"$locales" || true)"
-expect 1 "$(LC_ALL="${utf8_locale:-C}" land_batch)" "an incomplete UTF-8 name swallowed the guarded path after it"
-g reset -q --hard
+if [ -n "$utf8_locale" ]; then
+    blob="$(g rev-parse main:docs/x.md)"
+    (
+        export GIT_INDEX_FILE="$fixture_dir/odd-name.index"
+        g read-tree main
+        g update-index --add --cacheinfo "100644,${blob},a/"$'\xc3' \
+            --cacheinfo "100644,${blob},ai/skills/y.md"
+        g write-tree
+    ) >"$fixture_dir/odd-name.tree"
+    land_head="$(g commit-tree "$(cat "$fixture_dir/odd-name.tree")" -p main -m 'chore: two files')"
+    expect 1 "$(LC_ALL="$utf8_locale" land_batch)" "an incomplete UTF-8 name swallowed the guarded path after it"
+    unset land_head
+else
+    echo "SKIP: no UTF-8 locale here, so the invalid file name case did not run"
+fi
+
+echo "==> batch PR: a submodule counts even where .gitmodules ignores it"
+batch
+printf '[submodule "sub"]\n\tpath = ai/skills/sub\n\turl = ./sub\n\tignore = all\n' >"$repo/.gitmodules"
+g add .gitmodules
+g update-index --add --cacheinfo "160000,$(g rev-parse main),ai/skills/sub"
+g commit -q -m 'fix: add a submodule'
+g update-index --cacheinfo "160000,$(g rev-parse main~1),ai/skills/sub"
+g commit -q -m 'chore: move the submodule'
+expect 1 "$(land_batch)" "a submodule update under a guarded path was not seen"
 
 echo "==> batch PR: names git would quote, and moves out of a prefix, still count"
 batch
@@ -235,10 +259,14 @@ expect 2 "$(land_batch)" "an unresolvable base must fail closed"
 land_base=''
 expect 2 "$(land_batch)" "a missing base must fail closed"
 unset land_base
-git clone -q --depth 1 "file://$repo" "$fixture_dir/shallow"
+# Deep enough to hold the base, so only the shallow check can refuse it.
+git clone -q --depth 2 --no-single-branch "file://$repo" "$fixture_dir/shallow"
 full_repo="$repo"
 repo="$fixture_dir/shallow"
+land_base=origin/main
 expect 2 "$(land_batch)" "a shallow clone must fail closed"
+grep -q 'the clone is shallow' "$fixture_dir/out" || fail "the shallow clone was refused for another reason"
+unset land_base
 repo="$full_repo"
 _n=0
 _tip="$(g rev-parse HEAD)"
@@ -269,11 +297,18 @@ for landing in \
 done
 expect 1 "$(land batch/a/b acme/repo main 'fix: a releasing title')" "batch/** covers nested names"
 
-echo "==> the stricter commit rule does not reach an ordinary PR's title"
-# The title rule accepts these three, although as batch commits they fail above.
-for title in 'Revert "feat!: drop v1"' 'fix(scope: x' 'fix:x'; do
-    expect 0 "$(land feat/lane acme/repo main "$title")" "a squash title is judged as it always was: ${title}"
+echo "==> a lane title is held to the batch commit rule, an ordinary PR's is not"
+for title in 'Revert "feat!: x"' 'fix(scope: x' 'fix:x'; do
+    expect 1 "$(land feat/lane acme/repo batch/2026-01-01 "$title")" "a lane title that would fail its batch passed: ${title}"
+    expect 0 "$(land feat/lane acme/repo main "$title")" "a title into the default branch is judged as it always was: ${title}"
 done
+land_body='BREAKING CHANGE: only in the PR body'
+expect 1 "$(land feat/lane acme/repo batch/2026-01-01 'chore: x')" "a lane PR's body is not its landing subject"
+expect 0 "$(land feat/lane acme/repo main 'chore: x')" "the body note still counts for the default branch"
+unset land_body
+batch
+commit 'chore: explain it' docs/x.md
+expect 0 "$(land feat/lane acme/repo batch/2026-01-01 'fix:x')" "a lane that changes nothing guarded needs no releasing title"
 
 echo "==> partial landing metadata is an error, never a fallback to the title"
 expect 2 "$(land batch/2026-01-01 '' main 'fix: x')" "a missing head repository must fail closed"

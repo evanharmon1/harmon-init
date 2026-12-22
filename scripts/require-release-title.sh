@@ -9,15 +9,13 @@
 # the change. This guard makes that loud at PR time instead of silent at merge
 # time. See docs/conventions.md ("Releases").
 #
-# A batch PR lands differently. Its head is a same-repository `batch/**` branch,
-# its base is the default branch, and it is meant to be REBASE-merged: every
-# commit reaches the default branch under its own subject. So each commit of a
-# batch PR is judged alone, by its own subject and its own BREAKING CHANGE footer,
-# against the paths that commit changes. Its title is judged as well, like any
-# other PR's, because nothing stops a batch being squashed by mistake. A batch
-# that changes release-worthy content therefore needs a releasing title AND a
-# releasing subject on each commit that does so. Every other PR, a lane PR into
-# `batch/**` included, is judged by its title alone.
+# A batch PR (a same-repository `batch/**` head into the default branch) is meant
+# to be REBASE-merged: each commit lands under its own subject, so each is judged
+# alone against the paths it changes. Its title is judged as well, because nothing
+# stops a batch being squashed by mistake. Every other PR is judged by its title.
+# One rule, is_releasing_commit, judges every subject that lands through a batch
+# as its own commit: the batch's commits, and the title of a lane PR into
+# `batch/**`. is_releasing_title judges the title of a PR into the default branch.
 #
 # Usage:
 #   PR_TITLE="<title>" [PR_BODY="…"] \
@@ -39,8 +37,7 @@
 # rather than a pinned sha, because the webhook's base sha goes stale when the
 # base branch moves and the three-dot merge base then falls behind it.
 # A title is "releasing" iff its type is feat/fix, or it marks a breaking
-# change (`!` before the colon, or a BREAKING CHANGE note in the body). A batch
-# commit is held to the stricter rule at is_releasing_commit.
+# change (`!` before the colon, or a BREAKING CHANGE note in the body).
 #
 # Exit: 0 = ok (releasing title, or no release-worthy path touched, or no
 #       prefixes configured), 1 = violation, 2 = usage error, or a batch PR
@@ -119,12 +116,10 @@ is_batch_pr() {
     [ "$PR_HEAD_REPO" = "$PR_BASE_REPO" ] && [ "$PR_BASE_REF" = "$DEFAULT_BRANCH" ]
 }
 
-# is_releasing_commit MESSAGE — 0 when a landed commit would cut a release.
-# Stricter than is_releasing_title: release-please ignores a commit whose subject
-# it cannot parse, so the subject must be a whole conventional header
-# (`type(scope)!: text`) before anything in the message counts. Then feat and fix
-# release, and any type does with a `!` or with a later line that starts a
-# BREAKING CHANGE footer.
+# is_releasing_commit MESSAGE — 0 when a batch commit is releasing. A strict rule:
+# the subject must be a complete header (`type(scope)!: text`) before anything in
+# the message counts. Then feat and fix release, and any type does with a `!` or
+# with a later line that starts a BREAKING CHANGE footer.
 is_releasing_commit() {
     local LC_ALL=C
     _rc_header='^([a-z]+)(\([^()]+\))?(!)?: .*[^[:space:]]'
@@ -184,7 +179,7 @@ check_landing_commits() {
         # --root so a parentless commit lists its files instead of nothing. A
         # rename lists both names, so moving content out of a prefix counts.
         git diff-tree -r -z --root --no-commit-id --no-renames --name-only \
-            "$_lc_commit" >"$work_dir/files" ||
+            --ignore-submodules=none "$_lc_commit" >"$work_dir/files" ||
             indeterminate "could not list the files ${_lc_commit} changes"
         if is_releasing_commit "$_lc_message"; then
             continue
@@ -227,7 +222,11 @@ title="${PR_TITLE:-}"
     exit 2
 }
 
-if is_releasing_title "$title" "${PR_BODY:-}"; then
+judge=is_releasing_title
+case "${PR_BASE_REF:-}" in
+batch/?*) judge=is_releasing_commit ;; # takes the title alone, not the body
+esac
+if "$judge" "$title" "${PR_BODY:-}"; then
     echo "require-release-title: title is a releasing type — ok: ${title}"
     exit 0
 fi
