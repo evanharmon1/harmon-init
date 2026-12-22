@@ -561,6 +561,40 @@ pull request body. Under the merge-base rule, a branch editing either key is
 governed by the merge-base copy. Repositories that vendor `harmon-devkit` skills
 and set either key require a `harmon-devkit` skills pin of `v0.84.0` or later.
 
+## Batch branches in CI
+
+In dev flow v3, agent lanes land together. Each lane opens a pull request into a
+`batch/**` branch, and one batch pull request carries that branch into the
+default branch. The Build workflow (`.github/workflows/build.yml`) runs for both:
+
+| Event | Build, test and security jobs | Browser jobs | Aggregate check |
+| --- | --- | --- | --- |
+| Pull request into `batch/**` | Run | Skipped | `verify-batch` |
+| Push to `batch/**` (a lane merged) | Run | Skipped | `verify-batch` |
+| Pull request into the default branch, push to it, merge queue, manual run | Run | Run | `verify` |
+
+The browser jobs are `e2e`, `lighthouse`, `render-parity` and `a11y`, where the
+repository has them. They run once, on the batch pull request, and so does the
+Preview deploy, whose workflow only targets the default branch. The push run is
+the v3 policy's `tip_ci = "build"`: it tests the lanes combined after each
+merge, so a broken batch is found at the merge that broke it. The optional
+CodeQL workflow runs for every pull request, lanes included.
+
+Only the event decides what a batch run is: `github.base_ref` for a pull request
+and `github.ref` for a push, never a title, a label or branch content. A manual
+run on a batch branch is a full run. `scripts/verify-ci-results.sh` accepts a
+skipped job in a batch run only when the workflow lists it in `BATCH_SKIP_JOBS`;
+any other skipped or failed job still fails the aggregate.
+
+**Require `verify-batch`, not `verify`, in a ruleset for `batch/**`.** The names
+differ because a check result belongs to a commit, not to a pull request. The
+tip of a batch branch is also the head of its batch pull request, and a lane
+pull request can be retargeted to the default branch without a new commit. With
+one shared name, a result without browser tests would satisfy the default
+branch's required `verify`. A retargeted pull request therefore waits for its
+new base's check until its next push. `task test:verify-ci-parity` holds this
+contract.
+
 ## Review guidelines
 
 `[review_guidelines]` names the one copy of the repository's reviewer

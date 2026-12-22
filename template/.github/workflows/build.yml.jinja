@@ -1,9 +1,12 @@
 name: Build & Validate
 
 on:
+  # batch/** holds agent lanes that land together (docs/guides/devflow.md,
+  # "Batch branches in CI").
   push:
     branches:
       - main
+      - "batch/**"
   # No `edited`: it fires on a PR title/body edit, and the dev loop's readiness
   # gate REQUIRES body edits (ticking `## Deferred findings`), so carrying it
   # here made satisfying one gate condition invalidate another — every
@@ -17,16 +20,20 @@ on:
     types: [opened, synchronize, reopened]
     branches:
       - main
+      - "batch/**"
   merge_group:
   workflow_dispatch:
 
 # Parallel jobs that all call into the Taskfile so local + CI run identical commands.
 # A final `verify` job aggregates statuses for branch protection
-# (required checks: verify + security). Every job's toolchain setup goes through
-# the shared ./.github/actions/setup composite action.
+# (required checks: verify + security; a batch run reports verify-batch instead
+# of verify). Every job's toolchain setup goes through the shared
+# ./.github/actions/setup composite action.
 
 concurrency:
-  group: build-${{ github.ref }}
+  # A batch tip gets one group per commit: a shared group keeps a single pending
+  # run, so quick lane merges would drop the run for the merge that broke it.
+  group: build-${{ github.ref }}${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/batch/') && format('-{0}', github.sha) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -41,6 +48,11 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
+[% if use_node %]
+      # From trusted event fields only, never a step's output: a pull request
+      # into the default branch cannot make its browser jobs skip.
+      batch: ${{ github.event_name == 'pull_request' && startsWith(github.base_ref, 'batch/') || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/batch/') }}
+[% endif %]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -194,6 +206,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.BROWSER_RUNS_ON || vars.CI_RUNS_ON || '[[ ci_runs_on_default ]]') }}
     if: >-
       !cancelled() &&
+      needs.changes.outputs.batch != 'true' &&
       (github.event_name != 'pull_request' ||
        (github.event.pull_request.head.repo.full_name == github.repository &&
         (needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true')))
@@ -292,6 +305,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.BROWSER_RUNS_ON || vars.CI_RUNS_ON || '[[ ci_runs_on_default ]]') }}
     if: >-
       !cancelled() &&
+      needs.changes.outputs.batch != 'true' &&
       (github.event_name != 'pull_request' ||
        (github.event.pull_request.head.repo.full_name == github.repository &&
         (needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true')))
@@ -463,6 +477,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '[[ ci_runs_on_default ]]') }}
     if: >-
       !cancelled() &&
+      needs.changes.outputs.batch != 'true' &&
       (github.event_name != 'pull_request' ||
        (github.event.pull_request.head.repo.full_name == github.repository &&
         (needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true')))
@@ -490,6 +505,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.BROWSER_RUNS_ON || vars.CI_RUNS_ON || '[[ ci_runs_on_default ]]') }}
     if: >-
       !cancelled() &&
+      needs.changes.outputs.batch != 'true' &&
       (github.event_name != 'pull_request' ||
        (github.event.pull_request.head.repo.full_name == github.repository &&
         (needs.changes.result != 'success' || needs.changes.outputs.docs_only != 'true')))
@@ -522,6 +538,11 @@ jobs:
 [% endif %]
 
   verify:
+    # A batch run (a pull request into batch/**, or a push to one) reports as
+    # `verify-batch`. Check runs belong to a commit, not to a pull request, and a
+    # batch tip is also the head of the batch pull request; under one name, a
+    # batch result would satisfy the default branch's required `verify`.
+    name: ${{ (github.event_name == 'pull_request' && startsWith(github.base_ref, 'batch/') || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/batch/')) && 'verify-batch' || 'verify' }}
     if: always()
     needs: [changes, check, repo-guards[% if project_type == 'web-app' %], codegen-guard[% endif %][% if devcontainer %], devcontainer-permissions[% endif %], security[% if use_node %], build-test, e2e[% endif %][% if project_type == 'web-astro' %], lighthouse, render-parity[% endif %]]
     # Runner switch: CI_RUNS_ON repo/org variable unset -> the rendered
@@ -593,6 +614,13 @@ jobs:
         env:
           EXPECTED_RESULT: success
           DOCS_ONLY_JOBS: "[% if project_type == 'web-app' %]codegen-guard [% endif %][% if devcontainer %]devcontainer-permissions [% endif %][% if use_node %]build-test e2e [% endif %][% if project_type == 'web-astro' %]lighthouse render-parity[% endif %]"
+[% if use_node %]
+          # The browser jobs a batch run skips; the helper accepts these skips
+          # only when the event fields below prove a batch run.
+          BATCH_SKIP_JOBS: "e2e[% if project_type == 'web-astro' %] lighthouse render-parity[% endif %]"
+          CI_BASE_REF: ${{ github.base_ref }}
+          CI_REF: ${{ github.ref }}
+[% endif %]
           CHECK_RESULT: ${{ needs.check.result }}
           REPO_GUARDS_RESULT: ${{ needs.repo-guards.result }}
 [% if project_type == 'web-app' %]

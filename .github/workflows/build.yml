@@ -1,8 +1,10 @@
 name: Build & Validate
 run-name: ${{ github.actor }} is running Build & Validate
 on:
+  # batch/** holds agent lanes that land together (docs/guides/devflow.md,
+  # "Batch branches in CI").
   push:
-    branches: [main]
+    branches: [main, "batch/**"]
   # No `edited`: it fires on a PR title/body edit, and the dev loop's readiness
   # gate REQUIRES body edits (ticking `## Deferred findings`), so carrying it
   # here made satisfying one gate condition invalidate another — every
@@ -15,12 +17,14 @@ on:
   # closing-keywords.yml and release-content-guard.yml.
   pull_request:
     types: [opened, synchronize, reopened]
-    branches: [main]
+    branches: [main, "batch/**"]
   merge_group:
   workflow_dispatch:
 
 concurrency:
-  group: build-${{ github.ref }}
+  # A batch tip gets one group per commit: a shared group keeps a single pending
+  # run, so quick lane merges would drop the run for the merge that broke it.
+  group: build-${{ github.ref }}${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/batch/') && format('-{0}', github.sha) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -233,6 +237,11 @@ jobs:
         run: task test:renovate-config -- ${{ matrix.profile }}
 
   verify:
+    # A batch run (a pull request into batch/**, or a push to one) reports as
+    # `verify-batch`. Check runs belong to a commit, not to a pull request, and a
+    # batch tip is also the head of the batch pull request; under one name, a
+    # batch result would satisfy the default branch's required `verify`.
+    name: ${{ (github.event_name == 'pull_request' && startsWith(github.base_ref, 'batch/') || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/batch/')) && 'verify-batch' || 'verify' }}
     if: always()
     needs: [changes, check, repo-guards, devcontainer-permissions, template-test, session-cleanup-stress]
     # Runner switch: CI_RUNS_ON repo/org variable unset -> the rendered

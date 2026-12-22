@@ -10,6 +10,11 @@
 # run. Plain text only — a block is the lines from its key to the next key at
 # the same two-space indent; no YAML or shell is parsed, and `task` itself is
 # not needed.
+#
+# It also holds the batch-branch contract (docs/guides/devflow.md, "Batch
+# branches in CI"): the Build workflow runs for `batch/**`, its browser jobs do
+# not, the aggregate accepts exactly those skips, and a batch result never
+# carries the name the default branch requires.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -37,6 +42,18 @@ workflow_calls_repo_guards() {
     block "$1" repo-guards | grep -E '^[[:space:]]*(-[[:space:]]+)?run:[[:space:]]+task ci:repo-guards[[:space:]]*$' >/dev/null
 }
 
+# workflow_jobs WORKFLOW — every job id, one per line.
+workflow_jobs() {
+    awk '
+        /^jobs:[[:space:]]*$/ { on = 1; next }
+        on && /^[^ #]/ { exit }
+        on && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+            sub(/^  /, "")
+            sub(/:[[:space:]]*$/, "")
+            print
+        }' "$1"
+}
+
 # An uncommented `run: task test` step (that exact command — `task test:*`
 # fails the end anchor) inside any job in the Build workflow (`build-test` in
 # the template; `test`, `test-*`, `unit-tests`, or any other job name when a
@@ -49,14 +66,7 @@ workflow_calls_test() {
         if block "$1" "$job" | grep -E '^[[:space:]]*(-[[:space:]]+)?run:[[:space:]]+task test[[:space:]]*$' >/dev/null; then
             return 0
         fi
-    done < <(awk '
-        /^jobs:[[:space:]]*$/ { on = 1; next }
-        on && /^[^ #]/ { exit }
-        on && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
-            sub(/^  /, "")
-            sub(/:[[:space:]]*$/, "")
-            print
-        }' "$1")
+    done < <(workflow_jobs "$1")
     return 1
 }
 
@@ -141,6 +151,114 @@ verify_has_no_stray_tests() {
     }
 }
 
+# event_branches WORKFLOW EVENT — the event's `branches:` entries, one per line,
+# from either the inline or the list form.
+event_branches() {
+    block "$1" "$2" | awk '
+        function item(value) {
+            gsub(/["\047[:space:]]/, "", value)
+            if (value != "") print value
+        }
+        /^[[:space:]]*#/ { next }
+        { sub(/[[:space:]]#.*$/, "") }
+        /^    branches:/ {
+            on = 1
+            sub(/^    branches:/, "")
+            gsub(/\[|\]/, "")
+            count = split($0, items, ",")
+            for (i = 1; i <= count; i++) item(items[i])
+            next
+        }
+        on && /^[[:space:]]+-[[:space:]]/ { sub(/^[[:space:]]+-/, ""); item($0); next }
+        { on = 0 }'
+}
+
+# The only expression that may select a batch run: the event's own ref fields.
+batch_event="github.event_name == 'pull_request' && startsWith(github.base_ref, 'batch/') || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/batch/')"
+batch_clause="needs.changes.outputs.batch != 'true' &&"
+
+# job_condition WORKFLOW JOB — the job's own `if:`, down to its next key.
+job_condition() {
+    block "$1" "$2" | awk '
+        /^    if:/ { on = 1; print; next }
+        on && /^    [^ ]/ { exit }
+        on'
+}
+
+skips_on_batch() {
+    job_condition "$1" "$2" | sed 's/^[[:space:]]*//' | grep -Fx "$batch_clause" >/dev/null
+}
+
+# guard_batch WORKFLOW — the Build workflow's side of the batch contract.
+guard_batch() {
+    local event job needs required='' accepted
+    for event in push pull_request; do
+        event_branches "$1" "$event" | grep -Fx 'batch/**' >/dev/null ||
+            fail "the Build workflow no longer runs on ${event} for batch/** — a lane pull request or a broken batch tip would go untested"
+    done
+    block "$1" verify | grep -Fx "    name: \${{ (${batch_event}) && 'verify-batch' || 'verify' }}" >/dev/null ||
+        fail "the aggregate no longer reports a batch run as verify-batch — a batch result without browser jobs would satisfy the default branch's required verify on the same commit"
+    needs="$(block "$1" verify | awk '/^    needs:/ { sub(/^    needs:/, ""); gsub(/[],[]/, " "); print; exit }')"
+    while IFS= read -r job; do
+        case "$job" in
+        e2e | lighthouse | render-parity | a11y)
+            skips_on_batch "$1" "$job" ||
+                fail "the ${job} job runs on a batch run — its \`if:\` needs the line: ${batch_clause}"
+            block "$1" changes | grep -Fx "      batch: \${{ ${batch_event} }}" >/dev/null ||
+                fail "the changes job's batch output is not decided by the event's own ref fields alone"
+            [[ " $needs " != *" $job "* ]] || required="${required:+$required }${job}"
+            ;;
+        *)
+            ! skips_on_batch "$1" "$job" ||
+                fail "the ${job} job skips on a batch run, but only the browser jobs may"
+            ;;
+        esac
+    done < <(workflow_jobs "$1")
+    accepted="$(block "$1" verify | sed -n 's/^          BATCH_SKIP_JOBS: "\(.*\)"[[:space:]]*$/\1/p')"
+    [ "$accepted" = "$required" ] ||
+        fail "BATCH_SKIP_JOBS is '${accepted}', but the aggregate needs these batch-skipped jobs: '${required}'"
+}
+
+# batch_aggregate WORKFLOW EVENT BASE_REF REF [JOB=RESULT...] — run the
+# workflow's own aggregate command with every needed job successful except the
+# ones given.
+batch_aggregate() {
+    local file="$1" command name job result pair
+    local -a vars
+    command="$(block "$file" verify | sed -n 's/^        run: \(\.\/scripts\/verify-ci-results\.sh .*\)$/\1/p')"
+    [ -n "$command" ] || fail "the aggregate no longer calls scripts/verify-ci-results.sh on one line"
+    vars=(CI_EVENT_NAME="$2" CI_BASE_REF="$3" CI_REF="$4" EXPECTED_RESULT=success DOCS_ONLY=false)
+    vars+=(BATCH_SKIP_JOBS="$(block "$file" verify | sed -n 's/^          BATCH_SKIP_JOBS: "\(.*\)"[[:space:]]*$/\1/p')")
+    shift 4
+    while read -r name job; do
+        result=success
+        for pair in "$@"; do
+            [ "${pair%%=*}" != "$job" ] || result="${pair#*=}"
+        done
+        vars+=("${name}=${result}")
+    done < <(block "$file" verify | sed -n 's/^ *\([A-Z0-9_]*_RESULT\): \${{ needs\.\([a-z0-9-]*\)\.result }}.*$/\1 \2/p' | sort -u)
+    (cd "$repo" && env "${vars[@]}" bash -c "$command") >/dev/null 2>&1
+}
+
+# guard_preview WORKFLOW — Preview deploys run once, on the batch pull request.
+guard_preview() {
+    local branches
+    branches="$(event_branches "$1" pull_request)"
+    [ -n "$branches" ] || fail "the Preview workflow has no pull_request branch filter, so it would deploy every lane"
+    ! grep -E '^(batch|\*)' <<<"$branches" >/dev/null ||
+        fail "the Preview workflow runs for pull requests into batch branches"
+}
+
+# guard_codeql WORKFLOW — CodeQL scans a lane: no pull_request branch filter, or
+# one that names batch/**.
+guard_codeql() {
+    local branches
+    grep -E '^  pull_request:' "$1" >/dev/null || fail "CodeQL no longer runs on pull requests"
+    branches="$(event_branches "$1" pull_request)"
+    [ -z "$branches" ] || grep -Fx 'batch/**' <<<"$branches" >/dev/null ||
+        fail "CodeQL no longer runs for pull requests into batch/**"
+}
+
 [ -f "$workflow" ] || fail "${workflow} not found"
 [ -f "$taskfile" ] || fail "${taskfile} not found"
 workflow_calls_repo_guards "$workflow" ||
@@ -152,6 +270,12 @@ verify_runs_suite "$taskfile" ||
     fail "\`verify\` no longer lists \`task: test:suite\` itself"
 verify_has_no_stray_tests "$taskfile" "$workflow" ||
     fail "\`verify\` lists the test:* entries above directly — add them to test:suite instead, or the Build workflow never runs them"
+
+guard_batch "$workflow"
+preview="${repo}/.github/workflows/deploy-preview.yml"
+[ ! -f "$preview" ] || guard_preview "$preview"
+codeql="${repo}/.github/workflows/codeql.yml"
+[ ! -f "$codeql" ] || guard_codeql "$codeql"
 
 # Planted cases: every check above must be able to fail.
 scratch="$(mktemp -d)"
@@ -259,5 +383,109 @@ printf '%s\n' 'tasks:' '  ci:repo-guards:' '    cmds:' '      - task: test:suite
 repo_guards_runs_suite "${scratch}/guards.Taskfile" || fail "planted case: CI aggregate suite call rejected"
 grep -v 'task: test:suite' "${scratch}/guards.Taskfile" >"${scratch}/guards-removed.Taskfile"
 ! repo_guards_runs_suite "${scratch}/guards-removed.Taskfile" || fail "planted case: CI aggregate without suite call passed"
+
+# Batch contract. The fixture carries every browser job, so these cases run in a
+# repository that has none; the live workflow is mutated the same way.
+batch_fixture() {
+    local job
+    printf '%s\n' 'on:' '  push:' '    branches:' '      - main' '      - "batch/**"' \
+        '  pull_request:' '    branches: [main, "batch/**"] # lanes' '  workflow_dispatch:' 'jobs:' \
+        '  changes:' '    outputs:' "      batch: \${{ ${batch_event} }}" \
+        '  build-test:' '    if: >-' '      !cancelled()' '    steps:'
+    for job in e2e lighthouse render-parity a11y; do
+        printf '%s\n' "  ${job}:" '    if: >-' '      !cancelled() &&' "      ${batch_clause}" \
+            "      github.event_name != 'x'" '    steps:'
+    done
+    printf '%s\n' '  verify:' "    name: \${{ (${batch_event}) && 'verify-batch' || 'verify' }}" \
+        '    needs: [changes, build-test, e2e, lighthouse, render-parity]' '    env:' \
+        '          CHANGES_RESULT: ${{ needs.changes.result }}' \
+        '          BATCH_SKIP_JOBS: "e2e lighthouse render-parity"' \
+        '          BUILD_TEST_RESULT: ${{ needs.build-test.result }}' \
+        '          E2E_RESULT: ${{ needs.e2e.result }}' \
+        '          LIGHTHOUSE_RESULT: ${{ needs.lighthouse.result }}' \
+        '          RENDER_PARITY_RESULT: ${{ needs.render-parity.result }}' \
+        '        run: ./scripts/verify-ci-results.sh "changes=${CHANGES_RESULT}" "build-test=${BUILD_TEST_RESULT}" "e2e=${E2E_RESULT}" "lighthouse=${LIGHTHOUSE_RESULT}" "render-parity=${RENDER_PARITY_RESULT}"'
+}
+# rejects_batch LABEL FILE — the mutation must have changed something and must fail.
+rejects_batch() {
+    ! cmp -s "$2" "$batch_source" || fail "planted batch case changed nothing: $1"
+    ! (guard_batch "$2") 2>/dev/null || fail "planted case: $1 still passed"
+}
+batch_fixture >"${scratch}/batch.yml"
+(guard_batch "${scratch}/batch.yml") || fail "planted case: a correct batch workflow was rejected"
+for batch_source in "${scratch}/batch.yml" "$workflow"; do
+    mutant="${scratch}/batch-mutant.yml"
+    for event in push pull_request; do
+        awk -v event="$event" '
+            /^  [^ #]/ { on = ($0 ~ "^  " event ":") }
+            on && /^      - "batch/ { next }
+            on { sub(/, "batch\/\*\*"/, "") }
+            { print }' "$batch_source" >"$mutant"
+        rejects_batch "a Build workflow without the batch/** ${event} trigger" "$mutant"
+    done
+    grep -v "&& 'verify-batch' ||" "$batch_source" >"$mutant"
+    rejects_batch "a batch run reporting as the default branch's verify" "$mutant"
+    while IFS= read -r job; do
+        case "$job" in e2e | lighthouse | render-parity | a11y) ;; *) continue ;; esac
+        awk -v job="$job" -v clause="$batch_clause" '
+            /^  [^ #]/ { on = ($0 ~ "^  " job ":") }
+            on && index($0, clause) { next }
+            { print }' "$batch_source" >"$mutant"
+        rejects_batch "a ${job} job that runs on a batch run" "$mutant"
+        grep -v '^      batch: ' "$batch_source" >"$mutant"
+        rejects_batch "a missing batch output" "$mutant"
+        sed "s/startsWith(github.base_ref, 'batch\/')/contains(github.event.pull_request.title, 'batch')/" "$batch_source" >"$mutant"
+        rejects_batch "a batch run decided by a pull request title" "$mutant"
+        sed '/BATCH_SKIP_JOBS: /s/e2e//' "$batch_source" >"$mutant"
+        rejects_batch "an aggregate that rejects the e2e batch skip" "$mutant"
+        sed '/BATCH_SKIP_JOBS: /s/e2e/build-test e2e/' "$batch_source" >"$mutant"
+        rejects_batch "an aggregate that accepts a skipped build-test" "$mutant"
+    done < <(workflow_jobs "$batch_source")
+
+    # The aggregate's own command, for each event that can and cannot be a batch run.
+    skips=()
+    for job in $(block "$batch_source" verify | sed -n 's/^          BATCH_SKIP_JOBS: "\(.*\)"[[:space:]]*$/\1/p'); do
+        skips+=("${job}=skipped")
+    done
+    batch_aggregate "$batch_source" pull_request main refs/pull/1/merge ||
+        fail "the aggregate rejected a fully successful pull request into the default branch"
+    [ "${#skips[@]}" -gt 0 ] || continue
+    batch_aggregate "$batch_source" pull_request batch/one refs/pull/1/merge "${skips[@]}" ||
+        fail "the aggregate rejected the deliberate skips of a pull request into a batch branch"
+    batch_aggregate "$batch_source" push '' refs/heads/batch/one "${skips[@]}" ||
+        fail "the aggregate rejected the deliberate skips of a push to a batch branch"
+    ! batch_aggregate "$batch_source" pull_request batch/one refs/pull/1/merge "${skips[@]}" build-test=skipped ||
+        fail "the aggregate accepted a skipped build-test on a batch run"
+    for job in "${skips[@]%%=*}"; do
+        ! batch_aggregate "$batch_source" pull_request batch/one refs/pull/1/merge "${job}=failure" ||
+            fail "the aggregate accepted a failed ${job} on a batch run"
+        while read -r event base ref; do
+            ! batch_aggregate "$batch_source" "$event" "${base#-}" "$ref" "${job}=skipped" ||
+                fail "the aggregate accepted a skipped ${job} on ${event} (base '${base#-}', ref ${ref})"
+        done <<'EVENTS'
+pull_request main refs/pull/1/merge
+pull_request main refs/heads/batch/one
+pull_request - refs/heads/batch/one
+pull_request not-batch/one refs/pull/1/merge
+pull_request batches refs/pull/1/merge
+push - refs/heads/main
+push - refs/tags/batch/one
+push batch/one refs/heads/main
+merge_group - refs/heads/gh-readonly-queue/main/pr-1
+merge_group - refs/heads/batch/one
+workflow_dispatch - refs/heads/batch/one
+schedule - refs/heads/main
+EVENTS
+    done
+done
+
+printf '%s\n' 'on:' '  pull_request:' '    branches:' '      - main' >"${scratch}/preview.yml"
+(guard_preview "${scratch}/preview.yml") || fail "planted case: a Preview workflow for the default branch was rejected"
+printf '%s\n' '      - "batch/**"' >>"${scratch}/preview.yml"
+! (guard_preview "${scratch}/preview.yml") 2>/dev/null || fail "planted case: a Preview workflow for batch branches passed"
+printf '%s\n' 'on:' '  pull_request:' '  push:' '    branches: [main]' >"${scratch}/codeql.yml"
+(guard_codeql "${scratch}/codeql.yml") || fail "planted case: an unfiltered CodeQL workflow was rejected"
+printf '%s\n' 'on:' '  pull_request:' '    branches: [main]' >"${scratch}/codeql.yml"
+! (guard_codeql "${scratch}/codeql.yml") 2>/dev/null || fail "planted case: CodeQL limited to the default branch passed"
 
 echo "test-verify-ci-parity: PASS"
