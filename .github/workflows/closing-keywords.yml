@@ -9,12 +9,17 @@ run-name: ${{ github.actor }} is running Closing Keywords
 # Carrying `edited` here instead of on the matrix is what lets build.yml drop
 # it. `closing-keywords` is its own required status check in the branch
 # ruleset, keyed by this job id — keep the id stable when editing this file.
+#
+# It runs for PRs into `batch/**` as well as the default branch. A lane PR into
+# a batch may reference its issue with `Refs`; one that carries a closing keyword
+# is checked like any other PR, because its squash commit closes the issue when
+# the batch lands. A batch PR is checked through its title, body and every commit.
 on:
   push:
     branches: [main]
   pull_request:
     types: [opened, edited, synchronize, reopened]
-    branches: [main]
+    branches: [main, 'batch/**']
   merge_group:
   workflow_dispatch:
 
