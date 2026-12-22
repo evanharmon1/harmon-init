@@ -501,7 +501,8 @@ jobs:
     # NOT in the `verify` needs list, so it reports but does not gate merges.
     # Self-activates once the app ships a playwright.config.* (before then
     # `task test:a11y` skips). To promote to a required check: add `a11y` to
-    # verify.needs + a `check a11y` line, and to the ruleset's required checks.
+    # verify.needs, a `check a11y` line and BATCH_SKIP_JOBS. The ruleset keeps
+    # requiring the aggregate, never `a11y` by name.
     runs-on: ${{ fromJSON(vars.BROWSER_RUNS_ON || vars.CI_RUNS_ON || '[[ ci_runs_on_default ]]') }}
     if: >-
       !cancelled() &&
