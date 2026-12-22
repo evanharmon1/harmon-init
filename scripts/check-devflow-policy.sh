@@ -83,7 +83,7 @@ breadth="$(printf '%s\n' "$resolved" | jq -er '.breadth.policy')" || fail "canno
 checked=0
 failed=0
 while IFS= read -r level; do
-    resolve "rigor $level" --rigor "$level" --breadth "$breadth" || failed=1
+    resolve "rigor $level" --rigor "$level" --breadth="$breadth" || failed=1
     checked=$((checked + 1))
 done <<EOF
 $levels

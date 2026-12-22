@@ -3,8 +3,9 @@
 #
 # ROOT-ONLY: the template ships the check without this suite, so a generated
 # repository's verify never depends on one reader version's wording or defaults.
-# Policies are the shipped .devflow.toml with one edit, read by the real
-# vendored reader. Stand-in readers cover only the paths around it.
+# Policies are the shipped .devflow.toml with fixed defaults and one edit, read
+# by the real vendored reader, so retuning the live policy cannot fail this
+# suite. Stand-in readers cover only the paths around the reader.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -21,21 +22,29 @@ fail() {
 
 [ -f "$package/assets/devflow-policy.mjs" ] || fail "no vendored policy reader — run 'task sync:skills'"
 
-# new_repo NAME — a repository with the check, the shipped policy and registry,
-# and the gate targets that policy names, but no vendored reader. Sets $repo.
+# The base policy: the cases below need a default rigor that is not forensic and
+# whose breadth holds every shipped strategy, whatever the live defaults are.
+base="$tmp/base.toml"
+sed -e 's/^default_rigor .*/default_rigor = "standard"/' \
+    -e 's/^default_strategy .*/default_strategy = "plan"/' "$root/.devflow.toml" >"$base"
+gates="$(awk -F'"' '
+    /^\[/ { on = ($0 == "[gates]") }
+    on && /^(round_code|round_docs|secret_scan|pre_pr)[ =]/ { print $2 }' "$base" | sort -u)"
+[ -n "$gates" ] || fail "the shipped policy names no gate targets"
+
+# new_repo NAME — a repository with the check, the base policy, the shipped
+# registry and the gate targets the policy names, but no vendored reader. Sets
+# $repo.
 new_repo() {
     repo="$tmp/$1"
     mkdir -p "$repo/scripts"
     cp "$root/scripts/check-devflow-policy.sh" "$repo/scripts/"
-    cp "$root/.devflow.toml" "$root/agent-registry.json" "$repo/"
-    cat >"$repo/Taskfile.yml" <<'EOF'
-version: "3"
-tasks:
-  verify: { desc: gate, cmds: ["true"] }
-  check: { desc: gate, cmds: ["true"] }
-  security: { desc: gate, cmds: ["true"] }
-  security:secrets: { desc: gate, cmds: ["true"] }
-EOF
+    cp "$base" "$repo/.devflow.toml"
+    cp "$root/agent-registry.json" "$repo/"
+    {
+        printf 'version: "3"\ntasks:\n'
+        printf '%s\n' "$gates" | sed 's/.*/  "&": { desc: gate, cmds: ["true"] }/'
+    } >"$repo/Taskfile.yml"
 }
 
 # install_reader — vendor the real package. stand_in_reader JS — a fake reader.
@@ -48,11 +57,11 @@ stand_in_reader() {
     printf '%s\n' "$1" >"$repo/.claude/skills/dev-flow-support/assets/devflow-policy.mjs"
 }
 
-# edit_policy SED — the shipped policy with one edit; an edit that matches
+# edit_policy SED — the base policy with one edit; an edit that matches
 # nothing fails instead of testing the unedited file.
 edit_policy() {
-    sed "$1" "$root/.devflow.toml" >"$repo/.devflow.toml"
-    ! cmp -s "$root/.devflow.toml" "$repo/.devflow.toml" || fail "policy edit changed nothing: $1"
+    sed "$1" "$base" >"$repo/.devflow.toml"
+    ! cmp -s "$base" "$repo/.devflow.toml" || fail "policy edit changed nothing: $1"
 }
 
 # expect NAME STATUS TEXT... — run the check in $repo with $check_path as its
@@ -118,14 +127,14 @@ check_path="$PATH"
 # ── The real reader ─────────────────────────────────────────────────
 new_repo real
 install_reader
-expect "shipped policy" 0 "accepts .devflow.toml at all 6 rigor levels"
+expect "base policy" 0 "accepts .devflow.toml at all 6 rigor levels"
 
 # Every shipped strategy is a valid default, although the smallest breadth
 # cannot hold all of them.
-strategies="$(sed -n 's/^\[strategy\.\(.*\)\]$/\1/p' "$root/.devflow.toml")"
+strategies="$(sed -n 's/^\[strategy\.\(.*\)\]$/\1/p' "$base")"
 [ -n "$strategies" ] || fail "the shipped policy names no strategies"
 for strategy in $strategies; do
-    sed "s/^default_strategy = .*/default_strategy = \"$strategy\"/" "$root/.devflow.toml" >"$repo/.devflow.toml"
+    sed "s/^default_strategy = .*/default_strategy = \"$strategy\"/" "$base" >"$repo/.devflow.toml"
     grep -q "^default_strategy = \"$strategy\"\$" "$repo/.devflow.toml" || fail "could not set default_strategy to $strategy"
     expect "default strategy $strategy" 0 "accepts .devflow.toml at all 6 rigor levels"
 done

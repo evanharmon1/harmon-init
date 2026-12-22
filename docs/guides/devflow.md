@@ -49,10 +49,10 @@ The per-level calls keep the default breadth, so a `default_strategy` that does
 not fit a smaller level's breadth is not an error. The task fails when the
 reader does not accept the file, and prints the reader's own message: a missing,
 non-integer, or negative cap, a dangling `[rounds.*]` pointer, an unknown
-`default_rigor`, a gate that names no Taskfile target, or invalid TOML. A
-resolution the reader reports as indeterminate (exit 3) fails too. A gate must
-name a Taskfile target that has a `desc`, because the reader lists targets the
-way `task --list` does.
+`default_rigor`, a gate that names no Taskfile target, or a file the reader
+cannot parse. A resolution the reader reports as indeterminate (exit 3) fails
+too. A gate must name a Taskfile target that has a `desc`, because the reader
+lists targets the way `task --list` does.
 
 - **Cost.** The check needs `use_skills_sync` and the vendored `universal`
   category. It adds no tool: it runs on Node, `jq`, and `yq`, which other checks

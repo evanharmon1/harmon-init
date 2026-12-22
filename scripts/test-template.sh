@@ -2409,6 +2409,8 @@ EOF
         vendored_schema_out=$(task --color=false test:result-schemas 2>&1) && vendored_schema_rc=0 || vendored_schema_rc=$?
         [ "$vendored_schema_rc" -eq 0 ] ||
             err "result-schema test failed with the canonical package vendored: $vendored_schema_out"
+        run_quiet devflow-policy-vendored task --color=false test:devflow-policy && grep -Fq "devflow-policy OK:" "$job_tmp/devflow-policy-vendored.log" ||
+            err "test:devflow-policy did not accept the rendered policy with the canonical package vendored"
         mv .claude/skills/dev-flow-support/assets/schemas "$job_tmp/bundled-result-schemas"
         bundle_schema_out=$(task --color=false test:result-schemas 2>&1) && bundle_schema_rc=0 || bundle_schema_rc=$?
         mv "$job_tmp/bundled-result-schemas" .claude/skills/dev-flow-support/assets/schemas
