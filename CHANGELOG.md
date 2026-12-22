@@ -8,6 +8,14 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.25.0](https://github.com/evanharmon1/harmon-init/compare/v5.24.0...v5.25.0) (2026-12-21)
+
+
+### Features
+
+* **devflow-guide:** bring the schema v3 section into the template dev-flow guide ([#2313](https://github.com/evanharmon1/harmon-init/issues/2313)) ([3a9674b](https://github.com/evanharmon1/harmon-init/commit/3a9674b5277129c1fcdc4828199901d887948620)), refs [#2301](https://github.com/evanharmon1/harmon-init/issues/2301)
+* **devflow-policy:** render the full-gate run budget and concurrency keys in the template policy, schema, guide and agent instructions ([#2311](https://github.com/evanharmon1/harmon-init/issues/2311)) ([812601f](https://github.com/evanharmon1/harmon-init/commit/812601f201f2bb8057cca279ada16a26e8d976ef)), refs [#2291](https://github.com/evanharmon1/harmon-init/issues/2291)
+
 ## [5.24.0](https://github.com/evanharmon1/harmon-init/compare/v5.23.0...v5.24.0) (2026-12-21)
 
 
