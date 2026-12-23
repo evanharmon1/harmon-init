@@ -461,12 +461,30 @@
           "description": "Shared agent skills and skills sync; subsystem workflow skills belong to that subsystem's area"
         },
         {
-          "value": "gauntlet",
-          "description": "The challenge/review second-model stage: scripts, gates, and skill wiring"
+          "value": "review",
+          "description": "Code of the challenge and review stages: reviewer agent, exit script, round tooling"
+        },
+        {
+          "value": "integration",
+          "description": "Code of the integration stage: integrator agent, handoff check, Codex cycle checker"
         },
         {
           "value": "none",
           "description": "Inapplicable: the work belongs to no single codebase subsystem"
+        },
+        {
+          "value": "gauntlet",
+          "retired": true,
+          "writer_note": "nobody — renamed",
+          "trust_note": "retired — renamed to `area:review`, after the stages it covers",
+          "lifecycle_note": "rename the label in place to `area:review` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate area:gauntlet=area:review`"
+        },
+        {
+          "value": "shepherd",
+          "retired": true,
+          "writer_note": "nobody — renamed",
+          "trust_note": "retired — renamed to `area:integration`, after the stage it covers",
+          "lifecycle_note": "rename the label in place to `area:integration` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate area:shepherd=area:integration`"
         }
       ]
     },

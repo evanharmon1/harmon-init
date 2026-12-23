@@ -714,7 +714,8 @@ area:tests|0E8A16|The shared test-*.sh suite and gates; a subsystem's own tests 
 area:deps|0E8A16|Cross-cutting dependency automation and bumps; subsystem dependencies belong to its area
 area:skills|0E8A16|Shared agent skills and skills sync; subsystem workflow skills belong to that subsystem's area
 area:foreman|0E8A16|Foreman config, wrapper tasks, adapters
-area:gauntlet|0E8A16|The challenge/review second-model stage: scripts, gates, and skill wiring
+area:review|0E8A16|Code of the challenge and review stages: reviewer agent, exit script, round tooling
+area:integration|0E8A16|Code of the integration stage: integrator agent, handoff check, Codex cycle checker
 area:worktree|0E8A16|Worktree lifecycle tooling
 area:release|0E8A16|release-please, tags, release guards
 area:security|0E8A16|Scanners, secret handling, hardening
@@ -773,7 +774,8 @@ area:release|0E8A16|release-please, tags, release guards
 area:devcontainer|0E8A16|Dev containers, images, features
 area:pm|0E8A16|Labels, projects, issue tooling, PM docs
 area:skills|0E8A16|Shared agent skills and skills sync; subsystem workflow skills belong to that subsystem's area
-area:gauntlet|0E8A16|The challenge/review second-model stage: scripts, gates, and skill wiring"
+area:review|0E8A16|Code of the challenge and review stages: reviewer agent, exit script, round tooling
+area:integration|0E8A16|Code of the integration stage: integrator agent, handoff check, Codex cycle checker"
     template_agent_reg="template/agent-registry.json"
     [ -f "$template_agent_reg" ] || template_agent_reg="agent-registry.json"
     check_lockfile template/label-registry.json "$template_agent_reg" \
@@ -794,6 +796,33 @@ $template_only_inline" "template layer"
     fi
 else
     echo "note: not the template repository — skipping the migration lockfile" >&2
+fi
+
+# The renamed Dev Loop areas (#1113), as OLD=NEW. Area values are per-product
+# vocabulary, so a generated repo that replaced its own is not held to these
+# (the list is emptied); the template repository is.
+area_renames="area:gauntlet=area:review area:shepherd=area:integration area:codex=area:review"
+area_inventory="$(node scripts/label-registry-render.mjs inventory)"
+for area_rename in $area_renames; do
+    if ! grep -Fqx "exact|${area_rename#*=}" <<<"$area_inventory" ||
+        grep -Fqx "exact|${area_rename%%=*}" <<<"$area_inventory"; then
+        [ "$template_mode" = 0 ] ||
+            fail "label-registry.json does not define ${area_rename#*=} as the current name of the retired ${area_rename%%=*}"
+        area_renames=""
+    fi
+done
+if [ "$template_mode" = 1 ]; then
+    for area_rename in area:gauntlet=area:review area:shepherd=area:integration; do
+        for manifest in label-registry.json template/label-registry.json; do
+            jq -e --arg old "${area_rename%%=*}" --arg new "${area_rename#*=}" '
+                .families[] | select(.family == "area") | .values[]
+                | select("area:" + .value == $old and .retired == true)
+                | (.trust_note | contains("`" + $new + "`")) and
+                  (.lifecycle_note | contains("--migrate " + $old + "=" + $new))
+            ' "$manifest" >/dev/null ||
+                fail "$manifest does not retire ${area_rename%%=*} with notes that name ${area_rename#*=}"
+        done
+    done
 fi
 
 # ── 4. provisioning-script binding ─────────────────────────────────────────
@@ -877,6 +906,12 @@ STUB
         grep -Fqx "$expected_label" <<<"$emitted" ||
             fail "setup-github-labels.sh did not provision $expected_label"
     done
+    for area_rename in $area_renames; do
+        grep -Fqx "${area_rename#*=}" <<<"$emitted" ||
+            fail "setup-github-labels.sh did not provision ${area_rename#*=}"
+        ! grep -Fqx "${area_rename%%=*}" <<<"$emitted" ||
+            fail "setup-github-labels.sh provisioned the retired ${area_rename%%=*}"
+    done
     [ "$emitted" = "$want_names" ] || {
         fail "setup-github-labels.sh --foreman provisions a different set than the renderer:"
         diff <(printf '%s\n' "$want_names") <(printf '%s\n' "$emitted") >&2 || true
@@ -936,6 +971,14 @@ initial_labels() {
         if [ "$1" -eq 12 ]; then
             printf '%s\n' 'legacy,comma'
         fi
+        return 0
+    fi
+    if [ "${STUB_SCENARIO:-}" = area-rename ]; then
+        case "$1" in
+        1) printf '%s\n' area:gauntlet ;;
+        2) printf '%s\n' area:shepherd ;;
+        3) printf '%s\n' area:codex ;;
+        esac
         return 0
     fi
     case "$1" in
@@ -1111,6 +1154,7 @@ api)
                 (if $scenario == "comma-name" then .[0] += [{name:"legacy,comma",color:"abcdef",description:"fixture",node_id:"legacy,comma-id"}] else . end) |
                 (if $scenario == "fixed-source" then .[1] += [{name:"agent:codex",color:"abcdef",description:"fixture",node_id:"agent:codex-id"},{name:"claim:codex",color:"abcdef",description:"fixture",node_id:"claim:codex-id"},{name:"Claim:Codex:Sol",color:"abcdef",description:"fixture",node_id:"Claim:Codex:Sol-id"}] else . end) |
                 (if ($scenario == "fixed-source" or $scenario == "tier-rename") then .[1] += [{name:"tier:local",color:"abcdef",description:"fixture",node_id:"tier:local-id"},{name:"tier:micro",color:"abcdef",description:"fixture",node_id:"tier:micro-id"},{name:"tier:orchestrator:local",color:"abcdef",description:"fixture",node_id:"tier:orchestrator:local-id"},{name:"tier:implementer:local",color:"abcdef",description:"fixture",node_id:"tier:implementer:local-id"},{name:"tier:challenger:local",color:"abcdef",description:"fixture",node_id:"tier:challenger:local-id"},{name:"Tier:Reviewer:Local",color:"abcdef",description:"fixture",node_id:"tier:reviewer:local-id"},{name:"tier:integrator:local",color:"abcdef",description:"fixture",node_id:"tier:integrator:local-id"},{name:"tier:orchestrator:micro",color:"abcdef",description:"fixture",node_id:"tier:orchestrator:micro-id"},{name:"tier:implementer:micro",color:"abcdef",description:"fixture",node_id:"tier:implementer:micro-id"},{name:"tier:challenger:micro",color:"abcdef",description:"fixture",node_id:"tier:challenger:micro-id"},{name:"tier:reviewer:micro",color:"abcdef",description:"fixture",node_id:"tier:reviewer:micro-id"},{name:"tier:integrator:micro",color:"abcdef",description:"fixture",node_id:"tier:integrator:micro-id"}] else . end) |
+                (if $scenario == "area-rename" then .[1] += (["area:gauntlet","area:shepherd","area:codex","area:review","area:integration"] | map({name:.,color:"abcdef",description:"fixture",node_id:(. + "-id")})) else . end) |
                 (if ($scenario == "completed-migration" or $scenario == "completed-migration-missing-destination") then map(map(select(.name != "enhancement"))) else . end) |
                 (if $scenario == "completed-migration-missing-destination" then map(map(select(.name != "feature"))) else . end) |
                 if $created == "" then . else .[1] += [{name:$created,color:"abcdef",description:"fixture",node_id:($created + "-id")}] end'
@@ -1425,6 +1469,28 @@ STUB
         ! grep -Fqx "delete ${tier_rename_old%:local}:micro" "$maintenance_log" ||
             fail "the provisioned ${tier_rename_old%:local}:micro was pruned"
     done
+
+    # The Dev Loop areas were renamed after their stages (#1113): where both
+    # spellings are live, each association moves before the old label goes.
+    if [ -n "$area_renames" ]; then
+        reset_maintenance
+        area_rename_args=()
+        for area_rename in $area_renames; do
+            area_rename_args+=(--migrate "$area_rename")
+        done
+        area_out="$(STUB_SCENARIO=area-rename STUB_LOG="$maintenance_log" STUB_STATE="$maintenance_state" PATH="$maintenance_stub:$PATH" \
+            bash scripts/setup-github-labels.sh --repo drift/check --prune --yes "${area_rename_args[@]}" 2>&1)" ||
+            fail "the area migrations were refused: $area_out"
+        for expected in \
+            'issue #1 add area:review' 'issue #1 remove area:gauntlet' 'delete area:gauntlet' \
+            'pr #2 add area:integration' 'pr #2 remove area:shepherd' 'delete area:shepherd' \
+            'issue #3 add area:review' 'issue #3 remove area:codex' 'delete area:codex'; do
+            grep -Fqx "$expected" "$maintenance_log" ||
+                fail "the area migrations did not reach: $expected"
+        done
+        ! grep -Eq '^delete area:(review|integration)$' "$maintenance_log" ||
+            fail "the area migrations pruned a provisioned area label"
+    fi
 
     reset_maintenance
     if flat_destination_out="$(STUB_SCENARIO=all-safe STUB_LOG="$maintenance_log" STUB_STATE="$maintenance_state" PATH="$maintenance_stub:$PATH" \
