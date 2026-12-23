@@ -112,7 +112,7 @@ run() {
 echo "==> model/reasoning defaults and overrides reach codex argv"
 for mode in review challenge; do
     out="$(run "$mode")" || fail "default selection failed: $out"
-    grep -Fxq 'exec review --model gpt-6.1-sol --config model_reasoning_effort=high -' "$stub_argv" ||
+    grep -Fxq 'exec review --model gpt-6.2-sol --config model_reasoning_effort=high -' "$stub_argv" ||
         fail "default model/reasoning changed: $out"
     for level in low medium high xhigh max ultra; do
         : >"$stub_argv"
@@ -551,7 +551,7 @@ fi
 echo "==> clean tree, no local main/master: falls back to origin/HEAD's branch"
 out="$(run challenge)" || fail "challenge exited non-zero: $out"
 grep -q "STUB-ARGS: exec review" <<<"$out" || fail "codex exec review not invoked: $out"
-grep -q -- "--model gpt-6.1-sol" <<<"$out" || fail "review model is not pinned to gpt-6.1-sol: $out"
+grep -q -- "--model gpt-6.2-sol" <<<"$out" || fail "review model is not pinned to gpt-6.2-sol: $out"
 grep -q -- "--config model_reasoning_effort=high" <<<"$out" || fail "review reasoning is not pinned high: $out"
 grep -q "base branch 'origin/develop'" <<<"$out" || fail "remote-qualified fallback base missing: $out"
 grep -q "ADVERSARIAL" <<<"$out" || fail "challenge mode instructions missing: $out"
