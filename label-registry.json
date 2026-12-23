@@ -537,14 +537,14 @@
           "retired": true,
           "writer_note": "nobody — renamed",
           "trust_note": "retired — renamed to `area:review`, after the stages it covers",
-          "lifecycle_note": "rename the label in place to `area:review` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate area:gauntlet=area:review`"
+          "lifecycle_note": "rename the label in place to `area:review` in the same sitting as merging the change that brings the new name; where both already exist, use guarded `--prune` with `--migrate area:gauntlet=area:review`"
         },
         {
           "value": "shepherd",
           "retired": true,
           "writer_note": "nobody — renamed",
           "trust_note": "retired — renamed to `area:integration`, after the stage it covers",
-          "lifecycle_note": "rename the label in place to `area:integration` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate area:shepherd=area:integration`"
+          "lifecycle_note": "rename the label in place to `area:integration` in the same sitting as merging the change that brings the new name; where both already exist, use guarded `--prune` with `--migrate area:shepherd=area:integration`"
         }
       ]
     },

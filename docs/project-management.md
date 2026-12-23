@@ -1003,9 +1003,13 @@ carrying both `tier:local` and `tier:micro` to the spelling the repository's
 `area:gauntlet` is renamed to `area:review` and `area:shepherd` to
 `area:integration`, after the Dev Loop stages whose code they cover. An area
 says which code the work changes; `stage:integration` and `needs-review` say
-where a pull request stands. Rename each old label the repository carries **in
-place**, before the first provisioning run at the release that ships the new
-names, so every issue and pull request keeps its association:
+where a pull request stands, and `layer:integration` marks work on external
+services. First check that a live `area:review` or `area:integration` does not
+already mean something else in this repository; if one does, keep it out of the
+rename and the migration, and choose your own value. Rename each old label the
+repository carries **in place**, in the same sitting as merging the change that
+brings the new names, because the scheduled classification job reads the default
+branch's registry and marks issues whose area it does not know as untriaged:
 
 ```bash
 gh label edit area:gauntlet --repo <owner/repo> --name area:review
@@ -1201,8 +1205,8 @@ deliberately leaves it alone.
 | `area:{copier,devcontainer,ci,tasks,tests,deps,skills,foreman,review,integration,worktree,release,security,pm,docs,none}` | humans or agents, at triage | humans, `gh issue list --label` | provisioned; inert | durable classification; area = solution space, domain = problem space, layer = stack slice; `area:none` records that the axis does not apply |
 | `area:template` (**retired**) | nobody — renamed | humans, `gh issue list --label` | retired — renamed to `area:copier` (the engine was what it labeled) | use guarded `--prune` with `--migrate area:template=area:copier` |
 | `area:codex` (**retired**) | nobody — renamed | humans, `gh issue list --label` | retired — renamed to `area:review`; codex is the current backend, not the stage | use guarded `--prune` with `--migrate area:codex=area:review` |
-| `area:gauntlet` (**retired**) | nobody — renamed | humans, `gh issue list --label` | retired — renamed to `area:review`, after the stages it covers | rename the label in place to `area:review` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate area:gauntlet=area:review` |
-| `area:shepherd` (**retired**) | nobody — renamed | humans, `gh issue list --label` | retired — renamed to `area:integration`, after the stage it covers | rename the label in place to `area:integration` before the first provisioning run at this release; where both already exist, use guarded `--prune` with `--migrate area:shepherd=area:integration` |
+| `area:gauntlet` (**retired**) | nobody — renamed | humans, `gh issue list --label` | retired — renamed to `area:review`, after the stages it covers | rename the label in place to `area:review` in the same sitting as merging the change that brings the new name; where both already exist, use guarded `--prune` with `--migrate area:gauntlet=area:review` |
+| `area:shepherd` (**retired**) | nobody — renamed | humans, `gh issue list --label` | retired — renamed to `area:integration`, after the stage it covers | rename the label in place to `area:integration` in the same sitting as merging the change that brings the new name; where both already exist, use guarded `--prune` with `--migrate area:shepherd=area:integration` |
 | `impact:{minimal,low,medium,high,massive}` | humans or agents, at triage or filing — agent-authored issues arrive with it set | humans, saved views | provisioned; **advisory** — a required axis for triaged; arms nothing | durable classification; required for an issue to count as triaged |
 | `risk:{trivial,low,medium,high,critical}` | humans or agents, at triage or filing — agent-authored issues arrive with it set | humans, saved views; the Tier derivation (Risk × Complexity) | provisioned; **read by agents** — an input to the derived Tier (Risk × Complexity); arms nothing | durable classification; required for triaged; whoever changes it re-derives the Tier in the same write |
 | `complexity:{xs,s,m,l,xl}` | humans or agents, at triage or filing — agent-authored issues arrive with it set | humans, saved views; the Tier derivation (Risk × Complexity) | provisioned; **read by agents** — an input to the derived Tier (Risk × Complexity); arms nothing | durable classification; required for triaged; whoever changes it re-derives the Tier in the same write |

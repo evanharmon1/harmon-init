@@ -812,8 +812,12 @@ for area_rename in $area_renames; do
     fi
 done
 if [ "$template_mode" = 1 ]; then
-    for area_rename in area:gauntlet=area:review area:shepherd=area:integration; do
+    for area_rename in area:gauntlet=area:review area:shepherd=area:integration area:codex=area:review; do
         for manifest in label-registry.json template/label-registry.json; do
+            # The template never shipped area:codex, so only the root retires it.
+            if [ "$manifest $area_rename" = "template/label-registry.json area:codex=area:review" ]; then
+                continue
+            fi
             jq -e --arg old "${area_rename%%=*}" --arg new "${area_rename#*=}" '
                 .families[] | select(.family == "area") | .values[]
                 | select("area:" + .value == $old and .retired == true)
@@ -905,12 +909,6 @@ STUB
     for expected_label in risk:high complexity:xl impact:massive priority:urgent priority-ai:p0 priority-ai:p4 effort:13 tier:pinned needs-review area:none layer:none domain:none; do
         grep -Fqx "$expected_label" <<<"$emitted" ||
             fail "setup-github-labels.sh did not provision $expected_label"
-    done
-    for area_rename in $area_renames; do
-        grep -Fqx "${area_rename#*=}" <<<"$emitted" ||
-            fail "setup-github-labels.sh did not provision ${area_rename#*=}"
-        ! grep -Fqx "${area_rename%%=*}" <<<"$emitted" ||
-            fail "setup-github-labels.sh provisioned the retired ${area_rename%%=*}"
     done
     [ "$emitted" = "$want_names" ] || {
         fail "setup-github-labels.sh --foreman provisions a different set than the renderer:"
