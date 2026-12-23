@@ -94,6 +94,18 @@ overrides:
   undici@8: '>=8.12.2 <9'
   # ws@8: GHSA-37g9-w4hg-h9qr.
   ws@8: '>=8.23.0 <9'
+  # Crosses a major, unlike the floors above: domutils 3 has no patched release,
+  # so svgo 4's own css-select moves to 7, which is built for domutils 4. It is
+  # parent-scoped because other css-select 6 and domutils 3 dependents (cheerio
+  # 1.2, for one) break on domutils 4. If you turn on Astro's SVG optimizer:
+  # css-select 7 also evaluates `:lang()` and state selectors such as `:hover`
+  # inside `:nth-child(… of …)`, so svgo's inlineStyles can fix such a style in
+  # place; turn that plugin off for these SVGs. Remove this entry only once the
+  # svgo floor above excludes every release that depends on css-select 6.
+  # svgo@4>css-select@6: GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr.
+  svgo@4>css-select@6: '>=7.0.0 <8'
+  # domutils@4: GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr.
+  domutils@4: '>=4.1.0 <5'
   # --- end harmon-init security floors; repository-local floors go below this line ---
 
 # pnpm 11 defaults minimumReleaseAge to 1440 (1 day) — freshly published
