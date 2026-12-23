@@ -1254,10 +1254,10 @@
       "severity_map": {
         "default": "P2",
         "rules": [
-          { "match": "![P0 Badge]", "priority": "P0", "anchor": "anywhere" },
-          { "match": "![P1 Badge]", "priority": "P1", "anchor": "anywhere" },
-          { "match": "![P2 Badge]", "priority": "P2", "anchor": "anywhere" },
-          { "match": "![P3 Badge]", "priority": "P3", "anchor": "anywhere" },
+          { "match": "![P0 Badge](https:", "priority": "P0", "anchor": "anywhere" },
+          { "match": "![P1 Badge](https:", "priority": "P1", "anchor": "anywhere" },
+          { "match": "![P2 Badge](https:", "priority": "P2", "anchor": "anywhere" },
+          { "match": "![P3 Badge](https:", "priority": "P3", "anchor": "anywhere" },
           { "match": "P0", "priority": "P0", "anchor": "anywhere" },
           { "match": "P1", "priority": "P1", "anchor": "anywhere" },
           { "match": "P2", "priority": "P2", "anchor": "anywhere" },

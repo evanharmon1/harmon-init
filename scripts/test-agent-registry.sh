@@ -273,6 +273,10 @@ function check(change, expected) {
   const line = registry.families.find((f) => f.slug === 'gpt').models[0]
   // Keep optional-field tests independent of future inventory additions.
   line.versions = [{ slug: '1', display_name: 'Fixture 1', status: 'current' }]
+  // The agent fixture's harness runs its role, whatever roles this project set.
+  const harness = registry.harnesses.find((entry) => entry.slug === agent.harness)
+  harness.can_restrict_writes = true
+  harness.roles = [...new Set([...harness.roles, agent.role])]
   change(registry, line, line.versions[0])
   writeFileSync(file, JSON.stringify(registry))
   const result = spawnSync(process.execPath, [validator, file, schema], { encoding: 'utf8' })
@@ -493,10 +497,12 @@ const badges = {
     `**<sub><sub>![${p} Badge](https://img.shields.io/badge/${p}-x?style=flat)</sub></sub>  Title**`,
   claude: (p) => `**${p}: title** (\`a.sh:1\`)`
 }
+// A project may use these slugs for another kind of finder.
+const prFinder = (slug) => finders.find((entry) => entry.kind === 'pr' && entry.slug === slug)
 for (const [slug, badge] of Object.entries(badges)) {
-  const finder = finders.find((entry) => entry.slug === slug)
+  const finder = prFinder(slug)
   if (!finder) {
-    console.log(`SKIP: this registry has no ${slug} finder`)
+    console.log(`SKIP: this registry has no ${slug} PR finder`)
     continue
   }
   for (const priority of ['P0', 'P1', 'P2', 'P3']) {
@@ -512,7 +518,8 @@ for (const [slug, badge] of Object.entries(badges)) {
       [[badge('P2'), 'This skips the P0/P1 gate.'], ['P2']],
       [[badge('P2'), `  ${badge('P1')}`], ['P1']],
       [[badge('P2'), `- ${badge('P1')}`], ['P1']],
-      [[badge('P1'), 'P100 requests will be skipped.'], ['P1']]
+      [[badge('P2'), 'P100 requests will be skipped.'], ['P2']],
+      [[badge('P1'), '`![P3 Badge]` is only quoted here.'], ['P1']]
     ]) {
       assert.deepEqual(decode(finder, lines), expected, `${slug}: ${lines[1]}`)
     }
@@ -520,7 +527,7 @@ for (const [slug, badge] of Object.entries(badges)) {
   console.log(`PASS: ${slug} severity rules match the provider's badges`)
 }
 
-const claude = finders.find((entry) => entry.slug === 'claude')
+const claude = prFinder('claude')
 if (claude) {
   const clean = ["Claude Review: Didn't find any major issues.", 'Claude Review complete.']
   assert.deepEqual(decode(claude, clean), [], 'clean Claude review')
