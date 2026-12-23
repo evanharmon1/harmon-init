@@ -238,7 +238,8 @@ fi
 # A model line carries one CLI id, so a default left behind when the registry
 # moves on no longer resolves to a registered line. Each layer is checked
 # against its own registry, and the ids are read from the files, never restated.
-if [ -f template/agent-registry.json.jinja ]; then
+# The answers file marks harmon-init: another template may have a template/ too.
+if [ -f .dogfood-answers.yml ]; then
     codex_ids_filter='.families[].models[]?.cli_ids["codex-cli"]? // empty'
     root_codex_ids="$(jq -r "$codex_ids_filter" "$registry")"
     # The template registry is Jinja, but its families array is plain JSON.
