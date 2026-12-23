@@ -66,7 +66,8 @@ lists targets the way `task --list` does.
   `default_strategy`, or a `[run.*]` table whose gates name no Taskfile target or
   whose strategy does not fit its breadth. Otherwise it is only as strict as the
   pinned reader: `v0.84.0`, for example, accepts a `min_rounds` above its cap and
-  an unknown or mistyped optional key.
+  an unknown or mistyped optional key. The check reads the reader's schema v2
+  result, so a schema v3 policy needs an update of this check first.
 
 ## Schema v3 (in progress)
 

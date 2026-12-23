@@ -2337,6 +2337,7 @@ minimal) # use_skills_sync=false -> none of the machinery renders
     [ ! -f scripts/sync-skills.sh ] || err "scripts/sync-skills.sh rendered but use_skills_sync=false"
     ! grep -q 'sync:skills:' Taskfile.yml || err "sync:skills task rendered but use_skills_sync=false"
     ! grep -q '^  groom:' Taskfile.yml || err "groom task rendered but use_skills_sync=false"
+    [ ! -f scripts/check-devflow-policy.sh ] || err "scripts/check-devflow-policy.sh rendered but use_skills_sync=false"
     ! grep -q 'test:devflow-policy' Taskfile.yml || err "test:devflow-policy task rendered but use_skills_sync=false"
     ! grep -q 'harmon-devkit skills' renovate.json || err "skills-sync Renovate rule rendered but use_skills_sync=false"
     [ ! -f .codex/agents/implementer.toml ] || err "Codex implementer rendered without shared agents"
