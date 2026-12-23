@@ -1066,6 +1066,31 @@ refused. During the alias window the reconciler also collapses an unpinned issue
 carrying both `tier:local` and `tier:micro` to the spelling the repository's
 `.devflow.toml` declares, writing that spelling before it removes the other.
 
+#### Renaming the review and integration areas
+
+`area:review` (was `area:gauntlet`) and `area:integration` (was `area:shepherd`)
+name the code of those Dev Loop stages. Where a pull request stands is
+`stage:integration` or `needs-review`; external services are `layer:integration`.
+
+1. Look at the issues and pull requests that carry each of these four names. If
+   one means something else here, leave it alone and give the registry entry
+   another value.
+2. Rename each old label in place, in the same sitting as merging the new
+   registry and before `task setup:github-labels`. The scheduled classification
+   job marks issues with an unknown area as untriaged. Setup, or a
+   `standardize-repo` update before its pull request, creates the new names and
+   blocks the rename; then use step 3.
+
+   ```bash
+   gh label edit area:gauntlet --repo <owner/repo> --name area:review
+   gh label edit area:shepherd --repo <owner/repo> --name area:integration
+   ```
+
+3. Where both names exist, use guarded maintenance: `--prune` with
+   `--migrate area:gauntlet=area:review` and
+   `--migrate area:shepherd=area:integration`. After either step, edit the
+   `Collector scope:` line of open P3 collectors naming an old area.
+
 **Fixed legacy mappings are authoritative.** Use the association-migration path
 for these fixed sources: `agent:claude-code` → `claim:claude`,
 `agent:codex` → `claim:gpt`, `agent:gemini-cli` → `claim:gemini`, `agent:kimi-k2` → `claim:kimi`,
@@ -1256,7 +1281,9 @@ deliberately leaves it alone.
 | `enhancement` (**retired**) | nobody — replaced by `feature` | humans, saved views | retired — the GitHub repo-creation default this vocabulary replaces with `feature`; never provisioned | use guarded `--prune` with `--migrate enhancement=feature` |
 | `layer:{ui,logic,data,integration,infra,none}` | humans or agents, at triage | humans, `gh issue list --label` | provisioned; inert | durable classification; the label family is the only surface — there is no paired project field; `layer:none` records that the axis does not apply |
 | `domain:{auth,billing,platform,none}` | humans or agents, at triage | humans, `gh issue list --label` | provisioned; inert | durable classification; the label family is the only surface — there is no paired project field; `domain:none` records that the axis does not apply |
-| `area:{ci,docs,deps,build,tests,tasks,release,devcontainer,pm,skills,gauntlet,none}` | humans or agents, at triage | humans, `gh issue list --label` | provisioned; inert | durable classification; area = solution space, domain = problem space, layer = stack slice; `area:none` records that the axis does not apply |
+| `area:{ci,docs,deps,build,tests,tasks,release,devcontainer,pm,skills,review,integration,none}` | humans or agents, at triage | humans, `gh issue list --label` | provisioned; inert | durable classification; area = solution space, domain = problem space, layer = stack slice; `area:none` records that the axis does not apply |
+| `area:gauntlet` (**retired**) | nobody — renamed | humans, `gh issue list --label` | retired — renamed to `area:review`, after the stages it covers | rename the label in place to `area:review`, in the same sitting as merging the change that brings the new names and before anyone runs `task setup:github-labels`; where both already exist, use guarded `--prune` with `--migrate area:gauntlet=area:review` |
+| `area:shepherd` (**retired**) | nobody — renamed | humans, `gh issue list --label` | retired — renamed to `area:integration`, after the stage it covers | rename the label in place to `area:integration`, in the same sitting as merging the change that brings the new names and before anyone runs `task setup:github-labels`; where both already exist, use guarded `--prune` with `--migrate area:shepherd=area:integration` |
 | `impact:{minimal,low,medium,high,massive}` | humans or agents, at triage or filing — agent-authored issues arrive with it set | humans, saved views | provisioned; **advisory** — a required axis for triaged; arms nothing | durable classification; required for an issue to count as triaged |
 | `risk:{trivial,low,medium,high,critical}` | humans or agents, at triage or filing — agent-authored issues arrive with it set | humans, saved views; the Tier derivation (Risk × Complexity) | provisioned; **read by agents** — an input to the derived Tier (Risk × Complexity); arms nothing | durable classification; required for triaged; whoever changes it re-derives the Tier in the same write |
 | `complexity:{xs,s,m,l,xl}` | humans or agents, at triage or filing — agent-authored issues arrive with it set | humans, saved views; the Tier derivation (Risk × Complexity) | provisioned; **read by agents** — an input to the derived Tier (Risk × Complexity); arms nothing | durable classification; required for triaged; whoever changes it re-derives the Tier in the same write |
