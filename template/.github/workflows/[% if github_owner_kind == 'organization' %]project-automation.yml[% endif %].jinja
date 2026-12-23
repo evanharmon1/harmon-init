@@ -154,8 +154,9 @@ jobs:
               REVIEW_DECISION=$(echo "$LIVE_PRS" | jq -r '.[0].reviewDecision')
               PR_BODY=$(echo "$LIVE_PRS" | jq -r '.[0].body // ""')
               WORKFLOW_RUNS=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SHA_WF&per_page=100")
-              # Only the PR's own runs count. A push run or a manual run tests a
-              # branch tip, which for a batch/** branch is the PR's head commit.
+              # Only the pull_request runs of Build on the PR's head commit count.
+              # A push run or a manual run tests a branch tip, which for a
+              # batch/** branch is the same commit.
               CI_RUNS=$(echo "$WORKFLOW_RUNS" | jq '[.workflow_runs[] | select(.name == "Build & Validate" and .event == "pull_request")]')
               CI_COUNT=$(echo "$CI_RUNS" | jq 'length')
               FAILED=$(echo "$CI_RUNS" | jq '[.[] | select(.conclusion != null and (.conclusion | test("^(failure|cancelled|timed_out|action_required)$")))] | length')
@@ -180,9 +181,10 @@ jobs:
           esac
 
           # The issues of this repository that a text closes, in order. Same rules
-          # as scripts/check-closing-keywords.sh: keep the two in step.
+          # as scripts/check-closing-keywords.sh: keep the two in step. Only a bare
+          # #N may touch the keyword: "fixowner/repo#1" names another repository.
           CLOSED_ISSUES='def closed_issues:
-            match("(?<![a-z0-9_-])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \\t]*:?[ \\t]*(?:https://github\\.com/([a-z0-9._-]+/[a-z0-9._-]+)/issues/|([a-z0-9._-]+/[a-z0-9._-]+)?#)([0-9]+)"; "gi")
+            match("(?<![a-z0-9_-])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[^\\S\\n]*:?[^\\S\\n]*(?:(?<=[\\s:])(?:https://github\\.com/([a-z0-9._-]+/[a-z0-9._-]+)/issues/|([a-z0-9._-]+/[a-z0-9._-]+)#)|#)([0-9]+)"; "gi")
             | [.captures[].string] as [$url, $qualified, $number]
             | select(($url // $qualified // $repo | ascii_downcase) == ($repo | ascii_downcase))
             | $number | tonumber;'
@@ -199,7 +201,7 @@ jobs:
           else
             # Extract issue number from claude/issue-N branch or the first closing reference in the PR body
             ISSUE_NUMBERS=$(jq -nr --arg branch "$BRANCH" \
-              '$branch | capture("claude/issue-(?<number>[0-9]+)") | .number')
+              '$branch | capture("claude/issue-(?<number>[0-9]+)") | .number | tonumber')
             if [ -z "$ISSUE_NUMBERS" ] && [ -n "$PR_BODY" ]; then
               ISSUE_NUMBERS=$(jq -nr --arg body "$PR_BODY" --arg repo "$GITHUB_REPOSITORY" \
                 "$CLOSED_ISSUES"'first($body | closed_issues)')

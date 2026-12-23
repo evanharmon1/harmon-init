@@ -97,6 +97,7 @@ STUB
     export PR_BODY='' PR_NUMBER=7
     # A default branch name that no script would hard-code.
     export BASE_PR=trunk DEFAULT_BRANCH=trunk
+    unset WRITE_FAILS
     cat >"$scratch/page1.json" <<'JSON'
 {"data":{"node":{"items":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[{"id":"WRONG","content":{"number":42,"repository":{"nameWithOwner":"owner/other"}}},{"id":"DRAFT","content":null}]}}}}
 JSON
@@ -197,22 +198,22 @@ JSON
         'DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}'; do
         grep -Fq "$wiring" .github/workflows/project-automation.yml || fail "missing event input: $wiring"
     done
-    # Every issue from 42 to 59 but 44 is on the board: 43 on its first page, the
+    # Every issue from 42 to 64 but 44 is on the board: 43 on its first page, the
     # others on its second.
     jq '.data.node.items.nodes += [{id:"ITEM43",content:{number:43,repository:{nameWithOwner:"owner/current"}}}]' \
         "$scratch/page1.json" >"$scratch/page.json"
     mv "$scratch/page.json" "$scratch/page1.json"
-    jq '.data.node.items.nodes += [range(45; 60) | {id:"ITEM\(.)",content:{number:.,repository:{nameWithOwner:"owner/current"}}}]' \
+    jq '.data.node.items.nodes += [range(45; 65) | {id:"ITEM\(.)",content:{number:.,repository:{nameWithOwner:"owner/current"}}}]' \
         "$scratch/page2.json" >"$scratch/page.json"
     mv "$scratch/page.json" "$scratch/page2.json"
-    # The commits close 42 to 44 and 46 to 54, in every form that
+    # The commits close 42 to 44, 46 to 54 and 62 to 64, in the forms that
     # check-closing-keywords.sh accepts, and 43 and 44 twice. They only name 45 for
-    # another repository, and 55 to 58 without a closing reference.
+    # another repository, and 55 to 58, 60 and 61 without a closing reference.
     cat >"$scratch/commits1.json" <<'JSON'
 [{"commit":{"message":"feat: first lane (#12)\n\nCloses #43"}},{"commit":{"message":"fix: second lane\n\nfixes: #44\nCloses owner/other#45\nCloses https://github.com/owner/other/issues/45"}}]
 JSON
     cat >"$scratch/commits2.json" <<'JSON'
-[{"commit":{"message":"fix #46 at the start\n\nclose #47, closed:#48\nFIXED #49\nresolve : #50\nRESOLVES: #51\nresolved #52"}},{"commit":{"message":"docs: no closing reference\n\nThis discloses #55, prefixes #56 and auto-closes #57. What it closes\n#58 does not say."}},{"commit":{"message":"fix: fourth lane\n\nCloses Owner/Current#53\nfixes https://github.com/owner/CURRENT/issues/54\n(closes #42)\n\nCloses #43\nCloses #44"}}]
+[{"commit":{"message":"fix #46 at the start\n\nclose #47, closed:#48\nFIXED #49\nresolve : #50\nRESOLVES: #51\nresolved #52"}},{"commit":{"message":"docs: no closing reference\n\nThis discloses #55, prefixes #56 and auto-closes #57. What it closes\n#58 does not say.\nSee fixowner/current#60 and fixhttps://github.com/owner/current/issues/61."}},{"commit":{"message":"docs: any space on the line\n\ncloses\u2003#62\nfixes\u00a0:\u00a0#63\nresolves\r#64"}},{"commit":{"message":"fix: fourth lane\n\nCloses Owner/Current#53\nfixes https://github.com/owner/CURRENT/issues/54\n(closes #42)\n\nCloses #43\nCloses #44"}}]
 JSON
     export COMMITS_FIXTURE=readable
     EVENT_NAME=pull_request ACTION=closed MERGED=true
@@ -223,15 +224,23 @@ JSON
             fail 'merge outside the default branch not explained'
         [ "$(grep -c '' "$scratch/log")" = 1 ] || fail 'merge outside the default branch logs more than one line'
     done
-    echo 'PASS: a merge into any branch but the default one writes nothing'
+    # Nor does a batch PR that merges elsewhere or closes without a merge.
+    BRANCH_PR=batch/m12
+    run_project none
+    BASE_PR=trunk MERGED=false
+    run_project none
+    BRANCH_PR=claude/issue-42 MERGED=true
+    echo 'PASS: only a merge into the default branch writes Done'
 
     # An ordinary PR still moves its one issue, whatever its commits name.
-    BASE_PR=trunk
     run_project done
+    BRANCH_PR=claude/issue-0042
+    run_project done
+    ! grep -q 'not in project' "$scratch/log" || fail 'issue number with leading zeros reported as missing'
     BRANCH_PR=fix/ordinary-branch PR_BODY=$(printf 'Closes #42\nCloses #43\n')
     run_project done
     # The body follows the same rules as the commits.
-    PR_BODY=$(printf 'Discloses #43.\nCloses owner/other#43\nfix:Owner/Current#42\nCloses #43\n')
+    PR_BODY=$(printf 'Discloses #43.\nCloses owner/other#43\nfixowner/current#43\nfix:Owner/Current#42\nCloses #43\n')
     run_project done
     echo 'PASS: an ordinary merge into the default branch moves its one issue'
 
@@ -239,9 +248,9 @@ JSON
     BRANCH_PR=batch/m12 PR_BODY='Closes #59'
     reset_records
     bash "$scratch/project.sh" >"$scratch/log" 2>&1 || fail 'project step failed for a batch merge'
-    [ "$(grep '^i=' "$scratch/mutations" | sort)" = "$(printf 'i=%s\n' ITEM43 ITEM46 ITEM47 ITEM48 ITEM49 ITEM50 ITEM51 ITEM52 ITEM53 ITEM54 RIGHT)" ] ||
+    [ "$(grep '^i=' "$scratch/mutations" | sort)" = "$(printf 'i=%s\n' ITEM43 ITEM46 ITEM47 ITEM48 ITEM49 ITEM50 ITEM51 ITEM52 ITEM53 ITEM54 ITEM62 ITEM63 ITEM64 RIGHT)" ] ||
         fail 'batch merge did not move exactly the issues its commits close'
-    [ "$(grep -cx 'v=done' "$scratch/mutations")" = 11 ] || fail 'batch merge wrote a status other than Done'
+    [ "$(grep -cx 'v=done' "$scratch/mutations")" = 14 ] || fail 'batch merge wrote a status other than Done'
     [ "$(grep ' not in project, skipping$' "$scratch/log")" = 'Issue #44 not in project, skipping' ] ||
         fail 'batch merge did not report exactly the issue missing from the board'
     [ "$(grep -c '' "$scratch/pages")" = 2 ] || fail 'batch merge read the board more than once'
@@ -250,7 +259,7 @@ JSON
     if WRITE_FAILS=ITEM43 bash "$scratch/project.sh" >"$scratch/log" 2>&1; then
         fail 'a failed board write did not fail the step'
     fi
-    [ "$(grep -c '^i=' "$scratch/mutations")" = 10 ] || fail 'a failed board write stopped the other issues of the batch'
+    [ "$(grep -c '^i=' "$scratch/mutations")" = 13 ] || fail 'a failed board write stopped the other issues of the batch'
     grep -qx '::error::Could not set to Done: #43' "$scratch/log" || fail 'failed board write not reported'
     COMMITS_FIXTURE=unreadable
     run_project none
