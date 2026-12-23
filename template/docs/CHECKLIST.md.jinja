@@ -703,8 +703,12 @@ Org issue types: run `task setup:github-issue-types` (needs `gh` with the
       blocks dependency build scripts by default). The `overrides` security-floor
       block is template-owned and arrives via `copier update`; every floor is
       scoped to the line it floors (`pkg@<major>` bounded below the next major,
-      or `pkg@0.<minor>` bounded below the next minor for 0.x); the block never
-      crosses a major. For 0.x, selectors cover only the fixture graph's tested
+      or `pkg@0.<minor>` bounded below the next minor for 0.x). No entry
+      crosses a major, except a parent-scoped one
+      (`parent@<major>>pkg@<major>`), which may move that parent's own
+      dependency to the next major when no release in the current major fixes
+      the advisory, with a comment saying why and when to remove it. For 0.x,
+      selectors cover only the fixture graph's tested
       minors and bounds stop below the next minor of the moved version. A 0.x
       minor is moved only where upstream published no in-minor patch and the
       entry says so; the fixture toolchain builds with the moved versions. Other
@@ -819,8 +823,11 @@ Org issue types: run `task setup:github-issue-types` (needs `gh` with the
       scoped to the line they floor (`pkg@<major>` bounded below the next major,
       or `pkg@0.<minor>` bounded below the next minor for 0.x, quoted for a
       scoped package: `'@scope/pkg@7': '>=7.0.1 <8'`). Every template floor
-      follows this shape; the block never crosses a major. Write local floors
-      with `task security:audit:fix` (the daily `security-audit-fix.yml` opens
+      follows this shape, except a parent-scoped entry
+      (`parent@<major>>pkg@<major>`), which may move that parent's own
+      dependency to the next major when no release in the current major fixes
+      the advisory, with a comment saying why and when to remove it. Write
+      local floors with `task security:audit:fix` (the daily `security-audit-fix.yml` opens
       them as one rolling PR), never raw `pnpm audit --fix`: its selectors are
       unbounded across majors and it forces a major when the patch only exists
       there. Keep the file in the template's two-space indentation with both
