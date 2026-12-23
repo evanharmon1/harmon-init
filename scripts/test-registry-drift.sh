@@ -20,9 +20,11 @@
 #   5. adapters      — the provisionable Foreman adapters are internally coherent;
 #                      the LIVE comparison against the pinned Foreman release is
 #                      `task foreman:audit-adapters` (network — out of this gate).
-#   6. codex models  — every Codex model harmon-init ships as a default is an id
-#                      the registry lists for codex-cli. Only harmon-init runs
-#                      this one: a generated repository may pin its own models.
+#   6. codex models  — the models in .codex/agents/*.toml, the devcontainer's
+#                      Codex config, codex-review.sh and the effort probe are ids
+#                      the registry lists for codex-cli, and the two guides state
+#                      the same defaults. Only harmon-init runs this one: a
+#                      generated repository may pin its own models.
 #
 # Dimensions 3 and 4 target files that only some render profiles ship
 # (setup-github-labels.sh, claude-providers.sh); each is skipped, loudly, when
@@ -247,60 +249,54 @@ if [ -f template/agent-registry.json.jinja ]; then
     } | jq -r "$codex_ids_filter")" ||
         fail "cannot read the families array of template/agent-registry.json.jinja"
 
-    # check_codex_models <registered ids> <file> <sed -E expression printing ids>
+    # check_codex_models <registered ids> <file> <sed -E expression printing one
+    # value a line> [<guide> <words before the default's id in that guide>]
     check_codex_models() {
-        local registered="$1" file="$2" expression="$3" shipped model
+        local registered="$1" file="$2" expression="$3" guide="${4:-}" words="${5:-}" shipped model stated
         if [ ! -f "$file" ]; then
             fail "$file is missing, so its Codex model cannot be checked — update its path in this check if it moved"
             return 0
         fi
         shipped="$(sed -n -E "$expression" "$file")"
-        [ -n "$shipped" ] ||
+        if [ -z "$shipped" ]; then
             fail "no Codex model could be read from $file — update the expression in this check if its form changed"
-        for model in $shipped; do
+            return 0
+        fi
+        while IFS= read -r model; do
             grep -qxF -e "$model" <<<"$registered" ||
                 fail "$file ships Codex model '$model', which the registry does not list as a codex-cli id [$(echo "$registered" | tr '\n' ' ')] — move the default to a listed id, or register the model"
-        done
+        done <<<"$shipped"
+        [ -n "$guide" ] || return 0
+        stated="$(sed -n -E "s/.*$words \`([^\`]+)\`.*/\1/p" "$guide" || true)"
+        if [ -z "$stated" ]; then
+            fail "$guide has no line with '$words' and a model id — update the words in this check if the sentence changed"
+        elif [ "$stated" != "$shipped" ]; then
+            fail "$guide states the default '$stated', but $file ships '$shipped' — update the guide"
+        fi
     }
 
     toml_model="s/^[[:space:]]*\"?model\"?[[:space:]]*=[[:space:]]*[\"']([^\"']+)[\"'].*/\1/p"
     review_model='s/^review_model="([^"]+)".*/\1/p'
-    probe_models='s/.*[$][{]CODEX_PROBE_MODELS:-([^}]+)[}].*/\1/p'
+    probe_models='/CODEX_PROBE_MODELS:-/{s/.*:-([^}]+)[}].*/\1/;y/ /\n/;p;}'
 
-    for agent in .codex/agents/*; do
+    for agent in .codex/agents/*.toml; do
         check_codex_models "$root_codex_ids" "$agent" "$toml_model"
     done
-    for agent in template/.codex/agents/*; do
+    for agent in template/.codex/agents/*.toml template/.codex/agents/*.toml"[% endif %]"; do
         check_codex_models "$template_codex_ids" "$agent" "$toml_model"
     done
-    root_config=".devcontainer/config/codex-system-config.toml"
-    template_config="template/[% if devcontainer %].devcontainer[% endif %]/config/codex-system-config.toml"
-    root_review="scripts/codex-review.sh"
-    template_review="template/scripts/[% if use_codex_review %]codex-review.sh[% endif %]"
-    check_codex_models "$root_codex_ids" "$root_config" "$toml_model"
-    check_codex_models "$template_codex_ids" "$template_config" "$toml_model"
-    check_codex_models "$root_codex_ids" "$root_review" "$review_model"
-    check_codex_models "$template_codex_ids" "$template_review" "$review_model"
+    check_codex_models "$root_codex_ids" .devcontainer/config/codex-system-config.toml "$toml_model" \
+        docs/guides/devcontainers.md "Both profiles default to"
+    check_codex_models "$template_codex_ids" \
+        "template/[% if devcontainer %].devcontainer[% endif %]/config/codex-system-config.toml" "$toml_model" \
+        "template/docs/guides/[% if devcontainer %]devcontainers.md[% endif %].jinja" "Both profiles default to"
+    check_codex_models "$root_codex_ids" scripts/codex-review.sh "$review_model" \
+        docs/guides/codex-review.md "explicitly select"
+    check_codex_models "$template_codex_ids" \
+        "template/scripts/[% if use_codex_review %]codex-review.sh[% endif %]" "$review_model" \
+        "template/docs/guides/[% if use_codex_review %]codex-review.md[% endif %]" "explicitly select"
     # The effort probe is a root-only script.
     check_codex_models "$root_codex_ids" scripts/codex-effort-probe.sh "$probe_models"
-
-    # The guides tell a reader which model is the default, so each names the id
-    # its file ships.
-    # check_codex_guide <guide> <file> <sed -E expression printing the id>
-    check_codex_guide() {
-        local guide="$1" file="$2" expression="$3" model
-        [ -f "$file" ] || return 0 # already reported above
-        for model in $(sed -n -E "$expression" "$file"); do
-            grep -qF -e "\`$model\`" "$guide" ||
-                fail "$guide does not name '$model', the Codex model $file ships — update the guide"
-        done
-    }
-    check_codex_guide docs/guides/codex-review.md "$root_review" "$review_model"
-    check_codex_guide "template/docs/guides/[% if use_codex_review %]codex-review.md[% endif %]" \
-        "$template_review" "$review_model"
-    check_codex_guide docs/guides/devcontainers.md "$root_config" "$toml_model"
-    check_codex_guide "template/docs/guides/[% if devcontainer %]devcontainers.md[% endif %].jinja" \
-        "$template_config" "$toml_model"
 else
     echo "note: this repository is not the template — skipping the shipped Codex model binding" >&2
 fi
