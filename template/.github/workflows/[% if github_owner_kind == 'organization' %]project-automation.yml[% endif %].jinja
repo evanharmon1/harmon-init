@@ -82,6 +82,8 @@ jobs:
           REVIEW_STATE: ${{ github.event.review.state }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BRANCH_PR: ${{ github.event.pull_request.head.ref }}
+          BASE_PR: ${{ github.event.pull_request.base.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           BRANCH_WF: ${{ github.event.workflow_run.head_branch }}
           SHA_WF: ${{ github.event.workflow_run.head_sha }}
           PR_BODY: ${{ github.event.pull_request.body }}
@@ -90,11 +92,19 @@ jobs:
           set -eo pipefail
 
           # Resolve target status and issue source branch from the triggering event
+          BATCH_MERGE=false
           case "$EVENT_NAME" in
             pull_request)
               BRANCH="$BRANCH_PR"
               if [ "$ACTION" = "closed" ]; then
                 [ "$MERGED" = "true" ] || { echo "PR closed without merge, skipping"; exit 0; }
+                # Done means the work reached the default branch. A lane PR
+                # that lands in a batch/** branch has not; the batch PR moves
+                # its issue later.
+                if [ "$BASE_PR" != "$DEFAULT_BRANCH" ]; then
+                  echo "PR merged into $BASE_PR, not the default branch $DEFAULT_BRANCH, skipping"; exit 0
+                fi
+                case "$BRANCH_PR" in batch/*) BATCH_MERGE=true ;; esac
                 TARGET_STATUS="Done"
               else
                 TARGET_STATUS="Verifying"
@@ -144,7 +154,9 @@ jobs:
               REVIEW_DECISION=$(echo "$LIVE_PRS" | jq -r '.[0].reviewDecision')
               PR_BODY=$(echo "$LIVE_PRS" | jq -r '.[0].body // ""')
               WORKFLOW_RUNS=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SHA_WF&per_page=100")
-              CI_RUNS=$(echo "$WORKFLOW_RUNS" | jq '[.workflow_runs[] | select(.name == "Build & Validate")]')
+              # A push run tests a branch tip, not this PR. Build also runs for
+              # pushes to batch/**, where the tip is the batch PR's head commit.
+              CI_RUNS=$(echo "$WORKFLOW_RUNS" | jq '[.workflow_runs[] | select(.name == "Build & Validate" and .event != "push")]')
               CI_COUNT=$(echo "$CI_RUNS" | jq 'length')
               FAILED=$(echo "$CI_RUNS" | jq '[.[] | select(.conclusion != null and (.conclusion | test("^(failure|cancelled|timed_out|action_required)$")))] | length')
               PENDING=$(echo "$CI_RUNS" | jq '[.[] | select(.status != "completed")] | length')
@@ -167,15 +179,30 @@ jobs:
               ;;
           esac
 
-          # Extract issue number from claude/issue-N branch or PR body Closes/Fixes/Resolves #N
-          ISSUE_NUMBER=$(jq -nr --arg branch "$BRANCH" \
-            '$branch | capture("claude/issue-(?<number>[0-9]+)") | .number')
-          if [ -z "$ISSUE_NUMBER" ] && [ -n "$PR_BODY" ]; then
-            ISSUE_NUMBER=$(jq -nr --arg body "$PR_BODY" \
-              '$body | capture("(?:Closes|Fixes|Resolves):?\\s+#(?<number>[0-9]+)"; "i") | .number')
+          CLOSING_REFERENCE='(?:Closes|Fixes|Resolves):?\s+#(?<number>[0-9]+)'
+          if [ "$BATCH_MERGE" = "true" ]; then
+            # A batch lands one commit per lane, and each lane's closing keyword
+            # sits in its commit. Every issue counts, once. An incomplete list
+            # would leave some cards behind without a trace, so a failed read of
+            # any page moves nothing.
+            if ! ISSUE_NUMBERS=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/commits?per_page=100" |
+              jq -rs --arg re "$CLOSING_REFERENCE" \
+                '[.[][].commit.message | match($re; "gi") | .captures[0].string | tonumber] | unique | .[]'); then
+              echo "::warning::Could not read the commits of batch PR #$PR_NUMBER, no card moved"; exit 0
+            fi
+          else
+            # Extract issue number from claude/issue-N branch or PR body Closes/Fixes/Resolves #N
+            ISSUE_NUMBERS=$(jq -nr --arg branch "$BRANCH" \
+              '$branch | capture("claude/issue-(?<number>[0-9]+)") | .number')
+            if [ -z "$ISSUE_NUMBERS" ] && [ -n "$PR_BODY" ]; then
+              ISSUE_NUMBERS=$(jq -nr --arg body "$PR_BODY" --arg re "$CLOSING_REFERENCE" \
+                '$body | capture($re; "i") | .number')
+            fi
           fi
-          [ -z "$ISSUE_NUMBER" ] && echo "No issue number derivable from event, skipping" && exit 0
-          echo "event=$EVENT_NAME issue=#$ISSUE_NUMBER target=$TARGET_STATUS"
+          [ -z "$ISSUE_NUMBERS" ] && echo "No issue number derivable from event, skipping" && exit 0
+          for ISSUE_NUMBER in $ISSUE_NUMBERS; do
+            echo "event=$EVENT_NAME issue=#$ISSUE_NUMBER target=$TARGET_STATUS"
+          done
 
           # Resolve the org project id: prefer the ORG_PROJECT_ID variable (set
           # by `task setup:github-project`); fall back to the project by title.
@@ -187,36 +214,49 @@ jobs:
           fi
           [ -z "$PROJECT_ID" ] && echo "No org project (set ORG_PROJECT_ID or create a project titled '[[ github_org ]] Project'), skipping" && exit 0
 
-          ITEM_ID=""
-          CURSOR=""
-          while true; do
-            PAGE=$(gh api graphql -f query='
-              query($i:ID!,$after:String){node(id:$i){...on ProjectV2{items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id content{...on Issue{number repository{nameWithOwner}}}}}}}}
-              ' -F i="$PROJECT_ID" ${CURSOR:+-F after="$CURSOR"} 2>/dev/null || true)
-            # Issue numbers are repository-local; an org board can contain
-            # the same number from several repositories, on different pages.
-            ITEM_ID=$(echo "$PAGE" | jq -r --arg repo "$GITHUB_REPOSITORY" --argjson number "$ISSUE_NUMBER" \
-              '.data.node.items.nodes[] | select(.content.number? == $number and .content.repository.nameWithOwner? == $repo) | .id' 2>/dev/null || true)
-            [ -n "$ITEM_ID" ] && break
-            HAS_NEXT=$(echo "$PAGE" | jq -r '.data.node.items.pageInfo.hasNextPage')
-            [ "$HAS_NEXT" != "true" ] && break
-            CURSOR=$(echo "$PAGE" | jq -r '.data.node.items.pageInfo.endCursor')
+          UNWRITTEN=""
+          for ISSUE_NUMBER in $ISSUE_NUMBERS; do
+            ITEM_ID=""
+            CURSOR=""
+            while true; do
+              PAGE=$(gh api graphql -f query='
+                query($i:ID!,$after:String){node(id:$i){...on ProjectV2{items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id content{...on Issue{number repository{nameWithOwner}}}}}}}}
+                ' -F i="$PROJECT_ID" ${CURSOR:+-F after="$CURSOR"} 2>/dev/null || true)
+              # Issue numbers are repository-local; an org board can contain
+              # the same number from several repositories, on different pages.
+              ITEM_ID=$(echo "$PAGE" | jq -r --arg repo "$GITHUB_REPOSITORY" --argjson number "$ISSUE_NUMBER" \
+                '.data.node.items.nodes[] | select(.content.number? == $number and .content.repository.nameWithOwner? == $repo) | .id' 2>/dev/null || true)
+              [ -n "$ITEM_ID" ] && break
+              HAS_NEXT=$(echo "$PAGE" | jq -r '.data.node.items.pageInfo.hasNextPage')
+              [ "$HAS_NEXT" != "true" ] && break
+              CURSOR=$(echo "$PAGE" | jq -r '.data.node.items.pageInfo.endCursor')
+            done
+            # A batch names several issues; one that is not on the board must
+            # not stop the others.
+            [ -z "$ITEM_ID" ] && echo "Issue #$ISSUE_NUMBER not in project, skipping" && continue
+
+            STATUS_DATA=$(gh api graphql -f query='
+              query($i:ID!){node(id:$i){...on ProjectV2{fields(first:20){nodes{...on ProjectV2SingleSelectField{id name options{id name}}}}}}}
+              ' -F i="$PROJECT_ID")
+            FIELD_ID=$(echo "$STATUS_DATA" | jq -r '.data.node.fields.nodes[]|select(.name=="Status")|.id')
+            OPTION_ID=$(echo "$STATUS_DATA" | jq -r --arg s "$TARGET_STATUS" \
+              '.data.node.fields.nodes[]|select(.name=="Status")|.options[]|select(.name==$s)|.id')
+            [ -z "$OPTION_ID" ] && echo "Status option '$TARGET_STATUS' not found, skipping" && exit 0
+
+            # A failed write must not stop the others either; the step fails
+            # at the end instead.
+            if ! gh api graphql -f query='
+              mutation($p:ID!,$i:ID!,$f:ID!,$v:String!){
+                updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$v}}){projectV2Item{id}}
+              }' -F p="$PROJECT_ID" -F i="$ITEM_ID" -F f="$FIELD_ID" -F v="$OPTION_ID"; then
+              UNWRITTEN="$UNWRITTEN #$ISSUE_NUMBER"
+              continue
+            fi
+            echo "Set issue #$ISSUE_NUMBER to $TARGET_STATUS"
           done
-          [ -z "$ITEM_ID" ] && echo "Issue #$ISSUE_NUMBER not in project, skipping" && exit 0
-
-          STATUS_DATA=$(gh api graphql -f query='
-            query($i:ID!){node(id:$i){...on ProjectV2{fields(first:20){nodes{...on ProjectV2SingleSelectField{id name options{id name}}}}}}}
-            ' -F i="$PROJECT_ID")
-          FIELD_ID=$(echo "$STATUS_DATA" | jq -r '.data.node.fields.nodes[]|select(.name=="Status")|.id')
-          OPTION_ID=$(echo "$STATUS_DATA" | jq -r --arg s "$TARGET_STATUS" \
-            '.data.node.fields.nodes[]|select(.name=="Status")|.options[]|select(.name==$s)|.id')
-          [ -z "$OPTION_ID" ] && echo "Status option '$TARGET_STATUS' not found, skipping" && exit 0
-
-          gh api graphql -f query='
-            mutation($p:ID!,$i:ID!,$f:ID!,$v:String!){
-              updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$v}}){projectV2Item{id}}
-            }' -F p="$PROJECT_ID" -F i="$ITEM_ID" -F f="$FIELD_ID" -F v="$OPTION_ID"
-          echo "Set issue #$ISSUE_NUMBER to $TARGET_STATUS"
+          if [ -n "$UNWRITTEN" ]; then
+            echo "::error::Could not set to $TARGET_STATUS:$UNWRITTEN"; exit 1
+          fi
 
   # Stable, uniquely-named required-check target: passes when sync-status
   # succeeded or skipped, fails only on a real error. The `<workflow>-verify`

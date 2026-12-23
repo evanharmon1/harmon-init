@@ -40,6 +40,14 @@ if [ "$1" = api ] && [[ "$2" == repos/*/actions/runs* ]]; then
     cat "$FIXTURES/runs.json"
     exit 0
 fi
+if [ "$1" = api ] && [[ "$*" == *" repos/owner/current/pulls/7/commits"* ]]; then
+    # One JSON array per page. Only --paginate reads past the first, and a
+    # failure on a later page still prints the earlier ones.
+    cat "$FIXTURES/commits1.json"
+    if [ "${COMMITS_FIXTURE:-}" = unreadable ]; then echo 'gh: HTTP 502' >&2; exit 1; fi
+    case " $* " in *' --paginate '*) cat "$FIXTURES/commits2.json" ;; esac
+    exit 0
+fi
 query=''
 after=''
 for arg in "$@"; do
@@ -56,7 +64,9 @@ case "$query" in
     if [ -n "$after" ]; then cat "$FIXTURES/page2.json"; else cat "$FIXTURES/page1.json"; fi
     ;;
 *'fields(first:20)'*) cat "$FIXTURES/fields.json" ;;
-*'updateProjectV2ItemFieldValue'*) printf '%s\n' "$@" >>"$FIXTURES/mutations" ;;
+*'updateProjectV2ItemFieldValue'*)
+    case " $* " in *" i=${WRITE_FAILS:-none} "*) echo 'gh: HTTP 502' >&2; exit 1 ;; esac
+    printf '%s\n' "$@" >>"$FIXTURES/mutations" ;;
 *) echo "Unexpected gh call: $*" >&2; exit 1 ;;
 esac
 STUB
@@ -172,6 +182,78 @@ JSON
     REVIEW_FIXTURE=APPROVED
     run_project ready
     echo 'PASS: merge and authorized-review event behavior retained'
+
+    # Batches: lane PRs land in batch/**, and one batch PR carries their commits
+    # into the default branch. Its name comes from the event, so the fixture
+    # uses one that no script would hard-code.
+    for wiring in 'BASE_PR: ${{ github.event.pull_request.base.ref }}' \
+        'DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}'; do
+        grep -Fq "$wiring" .github/workflows/project-automation.yml || fail "missing event input: $wiring"
+    done
+    cat >"$scratch/page2.json" <<'JSON'
+{"data":{"node":{"items":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RIGHT","content":{"number":42,"repository":{"nameWithOwner":"owner/current"}}},{"id":"ITEM43","content":{"number":43,"repository":{"nameWithOwner":"owner/current"}}},{"id":"ITEM45","content":{"number":45,"repository":{"nameWithOwner":"owner/current"}}},{"id":"ITEM46","content":{"number":46,"repository":{"nameWithOwner":"owner/current"}}},{"id":"ITEM47","content":{"number":47,"repository":{"nameWithOwner":"owner/current"}}}]}}}}
+JSON
+    # Issue 44 is not on the board, 45 is only named for another repository, and
+    # 43 is named twice.
+    cat >"$scratch/commits1.json" <<'JSON'
+[{"commit":{"message":"feat: first lane (#12)\n\nCloses #43"}},{"commit":{"message":"fix: second lane\n\nfixes: #44\nCloses owner/other#45"}}]
+JSON
+    cat >"$scratch/commits2.json" <<'JSON'
+[{"commit":{"message":"fix: third lane\n\nCloses #46\nRESOLVES #47"}},{"commit":{"message":"docs: no reference"}},{"commit":{"message":"fix: fourth lane\n\nCloses #42\n\nCloses #43"}}]
+JSON
+    export BASE_PR=trunk DEFAULT_BRANCH=trunk COMMITS_FIXTURE=readable
+    EVENT_NAME=pull_request ACTION=closed MERGED=true
+
+    for BASE_PR in batch/m12 release/1.x; do
+        run_project none
+        grep -qx "PR merged into $BASE_PR, not the default branch trunk, skipping" "$scratch/log" ||
+            fail 'merge outside the default branch not explained'
+        [ "$(grep -c '' "$scratch/log")" = 1 ] || fail 'merge outside the default branch logs more than one line'
+    done
+    echo 'PASS: a merge into any branch but the default one writes nothing'
+
+    # An ordinary PR still moves its one issue, whatever its commits name.
+    BASE_PR=trunk
+    run_project done
+    BRANCH_PR=fix/ordinary-branch PR_BODY=$(printf 'Closes #42\nCloses #43\n')
+    run_project done
+    echo 'PASS: an ordinary merge into the default branch moves its one issue'
+
+    BRANCH_PR=batch/m12 PR_BODY='| Issue | Title |'
+    : >"$scratch/mutations"
+    bash "$scratch/project.sh" >"$scratch/log" 2>&1 || fail 'project step failed for a batch merge'
+    [ "$(grep '^i=' "$scratch/mutations" | sort)" = "$(printf 'i=%s\n' ITEM43 ITEM46 ITEM47 RIGHT)" ] ||
+        fail 'batch merge did not move exactly the issues its commits close'
+    [ "$(grep -cx 'v=done' "$scratch/mutations")" = 4 ] || fail 'batch merge wrote a status other than Done'
+    grep -qx 'Issue #44 not in project, skipping' "$scratch/log" || fail 'missing batch issue not reported'
+    : >"$scratch/mutations"
+    if WRITE_FAILS=ITEM43 bash "$scratch/project.sh" >"$scratch/log" 2>&1; then
+        fail 'a failed board write did not fail the step'
+    fi
+    [ "$(grep '^i=' "$scratch/mutations" | sort)" = "$(printf 'i=%s\n' ITEM46 ITEM47 RIGHT)" ] ||
+        fail 'a failed board write stopped the other issues of the batch'
+    grep -qx '::error::Could not set to Done: #43' "$scratch/log" || fail 'failed board write not reported'
+    COMMITS_FIXTURE=unreadable
+    run_project none
+    grep -q 'Could not read the commits of batch PR #7' "$scratch/log" || fail 'unreadable batch commits not reported'
+    echo 'PASS: a batch merge moves every issue its commits close, or none when they cannot be read'
+
+    EVENT_NAME=workflow_run BRANCH_WF=batch/m12
+    live_pr current OPEN REVIEW_REQUIRED
+    ci_runs() {
+        jq -n --arg push "$1" --arg pr "$2" '{workflow_runs: [
+            {event:"push",conclusion:$push}, {event:"pull_request",conclusion:$pr}
+            | select(.conclusion != "") | . + {name:"Build & Validate",status:"completed"}]}' >"$scratch/runs.json"
+    }
+    ci_runs success ''
+    run_project none
+    ci_runs success success
+    run_project review
+    ci_runs failure success
+    run_project review
+    ci_runs success failure
+    run_project verifying
+    echo 'PASS: push runs never count as the CI of a pull request'
 else
     echo 'SKIP: organization project workflow not enabled'
 fi

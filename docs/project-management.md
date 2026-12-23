@@ -312,7 +312,8 @@ What is automated, and by which of the three:
 | Build run concludes `failure`, `cancelled`, `timed_out` or `action_required` for the unique, current same-repository open PR | **Verifying** (stays) | Actions (`project-automation.yml`) |
 | Build completion is obsolete, closed, foreign or ambiguous | *(nothing)* | Actions (`project-automation.yml`) skips it rather than overwriting the current PR's status |
 | Review submitted as approved | **Ready to Merge** | Actions (`project-automation.yml`) — only when the PR's `reviewDecision` is `APPROVED`; head repo and reviewer association are pre-filters |
-| PR merged | **Done** | Actions (`project-automation.yml`) + built-in |
+| PR merged into the default branch | **Done** | Actions (`project-automation.yml`) + built-in |
+| PR merged into any other branch, such as a lane PR into `batch/**` | *(nothing)* | Actions (`project-automation.yml`) skips it: the work has not reached the default branch |
 | Issue closed, for any reason | *(nothing)* | not automated — see below |
 | PR closed unmerged | *(nothing)* | deliberately not automated |
 | 90 days in Done | **auto-archived** off the board | built-in auto-archive (not a `Status`) |
@@ -337,7 +338,7 @@ generated **for organization repos only** — a personal-account board has no
 org project for the CI App to write, so there the built-ins plus the claim
 lifecycle are the whole story. It resolves the issue from the PR's
 `claude/issue-N` branch name or a `Closes` / `Fixes` / `Resolves` reference in
-the PR body.
+the PR body. A merged batch PR moves every issue that its commits close.
 
 **Only this repository's own branches move the board.** The branch name is the
 routing key and its author chooses it, so a fork pushing `claude/issue-N` would
