@@ -998,6 +998,32 @@ refused. During the alias window the reconciler also collapses an unpinned issue
 carrying both `tier:local` and `tier:micro` to the spelling the repository's
 `.devflow.toml` declares, writing that spelling before it removes the other.
 
+#### Renaming the review and integration areas
+
+`area:review` (was `area:gauntlet`) and `area:integration` (was `area:shepherd`)
+name the code of those Dev Loop stages. Where a pull request stands is
+`stage:integration` or `needs-review`; external services are `layer:integration`.
+
+1. Look at the issues and pull requests that carry each of these four names. If
+   one means something else here, leave it alone and give the registry entry
+   another value.
+2. Rename each old label in place, in the same sitting as merging the new
+   registry and before `task setup:github-labels`. The scheduled classification
+   job marks issues with an unknown area as untriaged. Setup, or a
+   `standardize-repo` update before its pull request, creates the new names and
+   blocks the rename; then use step 3.
+
+   ```bash
+   gh label edit area:gauntlet --repo <owner/repo> --name area:review
+   gh label edit area:shepherd --repo <owner/repo> --name area:integration
+   ```
+
+3. Where both names exist, use guarded maintenance: `--prune` with
+   `--migrate area:gauntlet=area:review` and
+   `--migrate area:shepherd=area:integration`; for a leftover `area:codex`,
+   `--migrate area:codex=area:review`. After either step, edit the
+   `Collector scope:` line of open P3 collectors naming an old area.
+
 **Fixed legacy mappings are authoritative.** Use the association-migration path
 for these fixed sources: `agent:claude-code` → `claim:claude`,
 `agent:codex` → `claim:gpt`, `agent:gemini-cli` → `claim:gemini`, `agent:kimi-k2` → `claim:kimi`,
@@ -1179,9 +1205,11 @@ deliberately leaves it alone.
 | `domain:{template,standardization,dev-loop,agent-workflow,project-tracking,auth,delivery,environment,none}` | humans or agents, at triage | humans, `gh issue list --label` | provisioned; inert | durable classification; the label family is the only surface — there is no paired project field; `domain:none` records that the axis does not apply |
 | `domain:platform` (**retired**) | nobody — retired at root | humans, `gh issue list --label` | retired — split across dev-loop/delivery/environment; never provisioned here | choose replacement domains per record, relabel each record, then use guarded `--prune` only after `domain:platform` reaches zero associations |
 | `domain:billing` (**retired**) | nobody — retired at root | humans, `gh issue list --label` | retired — a generic starter value this repo never needed | choose the replacement, then use guarded `--prune` with `--migrate OLD=NEW` |
-| `area:{copier,devcontainer,ci,tasks,tests,deps,skills,foreman,gauntlet,worktree,release,security,pm,docs,none}` | humans or agents, at triage | humans, `gh issue list --label` | provisioned; inert | durable classification; area = solution space, domain = problem space, layer = stack slice; `area:none` records that the axis does not apply |
+| `area:{copier,devcontainer,ci,tasks,tests,deps,skills,foreman,review,integration,worktree,release,security,pm,docs,none}` | humans or agents, at triage | humans, `gh issue list --label` | provisioned; inert | durable classification; area = solution space, domain = problem space, layer = stack slice; `area:none` records that the axis does not apply |
 | `area:template` (**retired**) | nobody — renamed | humans, `gh issue list --label` | retired — renamed to `area:copier` (the engine was what it labeled) | use guarded `--prune` with `--migrate area:template=area:copier` |
-| `area:codex` (**retired**) | nobody — renamed | humans, `gh issue list --label` | retired — renamed to `area:gauntlet`; codex is the current backend, not the stage | use guarded `--prune` with `--migrate area:codex=area:gauntlet` |
+| `area:codex` (**retired**) | nobody — renamed | humans, `gh issue list --label` | retired — renamed to `area:review`; codex is the current backend, not the stage | use guarded `--prune` with `--migrate area:codex=area:review` |
+| `area:gauntlet` (**retired**) | nobody — renamed | humans, `gh issue list --label` | retired — renamed to `area:review`, after the stages it covers | rename the label in place to `area:review`, in the same sitting as merging the change that brings the new names and before anyone runs `task setup:github-labels`; where both already exist, use guarded `--prune` with `--migrate area:gauntlet=area:review` |
+| `area:shepherd` (**retired**) | nobody — renamed | humans, `gh issue list --label` | retired — renamed to `area:integration`, after the stage it covers | rename the label in place to `area:integration`, in the same sitting as merging the change that brings the new names and before anyone runs `task setup:github-labels`; where both already exist, use guarded `--prune` with `--migrate area:shepherd=area:integration` |
 | `impact:{minimal,low,medium,high,massive}` | humans or agents, at triage or filing — agent-authored issues arrive with it set | humans, saved views | provisioned; **advisory** — a required axis for triaged; arms nothing | durable classification; required for an issue to count as triaged |
 | `risk:{trivial,low,medium,high,critical}` | humans or agents, at triage or filing — agent-authored issues arrive with it set | humans, saved views; the Tier derivation (Risk × Complexity) | provisioned; **read by agents** — an input to the derived Tier (Risk × Complexity); arms nothing | durable classification; required for triaged; whoever changes it re-derives the Tier in the same write |
 | `complexity:{xs,s,m,l,xl}` | humans or agents, at triage or filing — agent-authored issues arrive with it set | humans, saved views; the Tier derivation (Risk × Complexity) | provisioned; **read by agents** — an input to the derived Tier (Risk × Complexity); arms nothing | durable classification; required for triaged; whoever changes it re-derives the Tier in the same write |

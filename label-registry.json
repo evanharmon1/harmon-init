@@ -487,8 +487,12 @@
           "description": "Foreman config, wrapper tasks, adapters"
         },
         {
-          "value": "gauntlet",
-          "description": "The challenge/review second-model stage: scripts, gates, and skill wiring"
+          "value": "review",
+          "description": "Code of the challenge and review stages: reviewer agent, exit script, round tooling"
+        },
+        {
+          "value": "integration",
+          "description": "Code of the integration stage: integrator agent, handoff check, Codex cycle checker"
         },
         {
           "value": "worktree",
@@ -525,8 +529,22 @@
           "value": "codex",
           "retired": true,
           "writer_note": "nobody — renamed",
-          "trust_note": "retired — renamed to `area:gauntlet`; codex is the current backend, not the stage",
-          "lifecycle_note": "use guarded `--prune` with `--migrate area:codex=area:gauntlet`"
+          "trust_note": "retired — renamed to `area:review`; codex is the current backend, not the stage",
+          "lifecycle_note": "use guarded `--prune` with `--migrate area:codex=area:review`"
+        },
+        {
+          "value": "gauntlet",
+          "retired": true,
+          "writer_note": "nobody — renamed",
+          "trust_note": "retired — renamed to `area:review`, after the stages it covers",
+          "lifecycle_note": "rename the label in place to `area:review`, in the same sitting as merging the change that brings the new names and before anyone runs `task setup:github-labels`; where both already exist, use guarded `--prune` with `--migrate area:gauntlet=area:review`"
+        },
+        {
+          "value": "shepherd",
+          "retired": true,
+          "writer_note": "nobody — renamed",
+          "trust_note": "retired — renamed to `area:integration`, after the stage it covers",
+          "lifecycle_note": "rename the label in place to `area:integration`, in the same sitting as merging the change that brings the new names and before anyone runs `task setup:github-labels`; where both already exist, use guarded `--prune` with `--migrate area:shepherd=area:integration`"
         }
       ]
     },
