@@ -60,7 +60,7 @@ esac
 # options; review-scope.sh receives the scope/profile options and focus text.
 repo_root="$script_dir/.."
 repo_root_seen=false
-review_model="gpt-6.1-sol"
+review_model="gpt-6.2-sol"
 review_reasoning="high"
 model_set=false
 reasoning_set=false
