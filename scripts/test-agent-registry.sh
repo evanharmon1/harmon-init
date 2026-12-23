@@ -273,6 +273,10 @@ function check(change, expected) {
   const line = registry.families.find((f) => f.slug === 'gpt').models[0]
   // Keep optional-field tests independent of future inventory additions.
   line.versions = [{ slug: '1', display_name: 'Fixture 1', status: 'current' }]
+  // The agent fixture's harness runs its role, whatever roles this project set.
+  const harness = registry.harnesses.find((entry) => entry.slug === agent.harness)
+  harness.can_restrict_writes = true
+  harness.roles = [...new Set([...harness.roles, agent.role])]
   change(registry, line, line.versions[0])
   writeFileSync(file, JSON.stringify(registry))
   const result = spawnSync(process.execPath, [validator, file, schema], { encoding: 'utf8' })
@@ -307,8 +311,37 @@ for (const [finder, required] of [
 }
 withFinder({ ...agent, harness: 'unknown-cli' }, 'references unknown harness unknown-cli')
 withFinder({ ...agent, family: 'claude' }, 'harness codex-cli, which is fixed to family gpt')
-withFinder({ ...agent, harness: 'opencode', family: 'claude' })
+withFinder({ ...agent, family: 'unknown-family' }, 'references unknown family unknown-family')
 withFinder({ ...agent, harness: 'opencode', family: 'unknown-family' }, 'references unknown family unknown-family')
+// A broker harness accepts any registered family, but only the roles it
+// supports. The copy sets those roles, so a project may give opencode others.
+for (const supported of [true, false]) {
+  check((registry) => {
+    const broker = registry.harnesses.find((harness) => harness.slug === 'opencode')
+    broker.can_restrict_writes = true
+    broker.roles = supported ? ['implementer', agent.role] : ['implementer']
+    registry.finders = [{ ...agent, harness: 'opencode', family: 'claude' }]
+  }, supported ? undefined : `does not support role ${agent.role}`)
+}
+const rule = (match, priority, anchor = 'anywhere') => ({ match, priority, anchor })
+for (const [rules, expected] of [
+  [[rule('P1', 'P1'), rule('P1', 'P2')], 'severity_map repeats match "p1" at anchor anywhere'],
+  [[rule('P1', 'P1'), rule('p1', 'P1')], 'severity_map repeats match "p1" at anchor anywhere'],
+  // Neither padding nor another anchor is a repeat: the reader keeps both apart.
+  [[rule('P1', 'P1'), rule(' P1 ', 'P3'), rule('P1', 'P2', 'leading-token')]],
+  // A later match that starts with an earlier one as a whole word is hidden.
+  [[rule('issue', 'P1'), rule('Issue found', 'P2')], 'hides later rule "Issue found" (P2)'],
+  [[rule('issue', 'P1'), rule('issues found', 'P2')]],
+  // A leading-token rule hides nothing: the later match may stand elsewhere.
+  [[rule('issue', 'P1', 'leading-token'), rule('issue found', 'P2')]],
+  // So is one that does after leading markup: the Claude rules, last two swapped.
+  [
+    [rule('P0', 'P0'), rule('P1', 'P1'), rule('P2', 'P2'), rule('P3', 'P2'), rule('**P3', 'P3')],
+    'rule "P3" (P2) hides later rule "**P3" (P3)'
+  ]
+]) {
+  withFinder({ ...pr, severity_map: { default: 'P2', rules } }, expected)
+}
 withFinder({ ...cli, kind: 'script' }, 'must be one of')
 withFinder({ ...cli, surface: 'pr-cloud' }, 'surface must be local-cli')
 withFinder({ ...pr, surface: 'local-cli' }, 'surface must be pr-cloud')
@@ -428,6 +461,85 @@ for (const order of [lines, [...lines].reverse()]) {
 }
 console.log('PASS: finder kinds, CLI identifiers, version status and optional efforts')
 NODE
+
+# Decode PR review comments with the vendored normalizer, so the finder profiles
+# harmon-init ships are tested against their real reader. A generated repository
+# owns its profiles, so what they decode is not this test's to decide.
+if [ -f template/agent-registry.json.jinja ]; then
+    normalizer=".claude/skills/review/assets/normalize-finder-findings.mjs"
+    node --input-type=module - "$registry" "$normalizer" <<'NODE' || fail "a PR finder profile does not decode its provider's comments"
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+
+const [registry, normalizer] = process.argv.slice(2)
+const { finders } = JSON.parse(readFileSync(registry, 'utf8'))
+const head = 'a'.repeat(40)
+
+// Returns the priorities of the decoded findings, or null when the normalizer
+// finds no evidence for this head.
+function decode(finder, lines, reviewed = head) {
+  const body = [...lines, `**Reviewed commit:** \`${reviewed}\``].join('\n\n')
+  const payload = {
+    top_level_comments: [{ id: 1, user: { id: Number(finder.trusted_actor_id) }, body }]
+  }
+  const result = spawnSync(
+    process.execPath,
+    [
+      normalizer, '--finder', finder.slug, '--stage', 'integration', '--round', '1',
+      '--reviewed-head', head, '--registry', registry
+    ],
+    { input: JSON.stringify(payload), encoding: 'utf8' }
+  )
+  if (result.status === 3) return null
+  assert.equal(result.status, 0, result.stderr)
+  return JSON.parse(result.stdout).severity_hypotheses.map(({ priority }) => priority)
+}
+
+const badges = {
+  'codex-cloud': (p) =>
+    `**<sub><sub>![${p} Badge](https://img.shields.io/badge/${p}-x?style=flat)</sub></sub>  Title**`,
+  claude: (p) => `**${p}: title** (\`a.sh:1\`)`
+}
+for (const [slug, badge] of Object.entries(badges)) {
+  const finder = finders.find((entry) => entry.slug === slug)
+  assert.ok(finder, `this registry has no ${slug} finder`)
+  for (const priority of ['P0', 'P1', 'P2', 'P3']) {
+    assert.deepEqual(decode(finder, [badge(priority)]), [priority], `${slug} badge ${priority}`)
+  }
+  // A plain mention of P3 keeps an unbadged finding at the P2 floor.
+  assert.deepEqual(decode(finder, ['This drops the P3 rows.']), ['P2'], `${slug}: P3 mention`)
+  assert.deepEqual(decode(finder, ['This skips the P0/P1 gate.']), ['P0'], `${slug}: P0/P1 mention`)
+  if (slug === 'codex-cloud') {
+    for (const priority of ['P1', 'P2']) {
+      const mention = [`This drops the ${priority} rows.`]
+      assert.deepEqual(decode(finder, mention), [priority], `${slug}: ${priority} mention`)
+    }
+    // One comment stays one finding, at the highest priority it is badged with.
+    for (const [lines, expected] of [
+      [[badge('P1'), badge('P0')], ['P0']],
+      [[badge('P2'), 'This skips the P0/P1 gate.'], ['P2']],
+      [[badge('P2'), `  ${badge('P1')}`], ['P1']],
+      [[badge('P2'), `- ${badge('P1')}`], ['P1']],
+      [[badge('P2'), 'P100 requests will be skipped.'], ['P2']],
+      [[badge('P1'), '`![P3 Badge]` is only quoted here.'], ['P1']]
+    ]) {
+      assert.deepEqual(decode(finder, lines), expected, `${slug}: ${lines[1]}`)
+    }
+  }
+  console.log(`PASS: ${slug} severity rules match the provider's badges`)
+}
+
+const claude = finders.find((entry) => entry.slug === 'claude')
+const clean = ["Claude Review: Didn't find any major issues.", 'Claude Review complete.']
+assert.deepEqual(decode(claude, clean), [], 'clean Claude review')
+assert.equal(decode(claude, clean, 'b'.repeat(40)), null, 'clean Claude review of another head')
+assert.equal(decode(claude, [...clean, 'Something else.']), null, 'unrecognized extra text')
+console.log('PASS: a clean current-head Claude review has no findings')
+NODE
+else
+    echo "SKIP: this generated repository owns its finder profiles; harmon-init tests the ones it ships"
+fi
 
 rejects() {
     local description="$1"
