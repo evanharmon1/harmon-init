@@ -22,9 +22,8 @@
 #
 # It guards a second kind of dependency a consumer cannot satisfy
 # (harmon-init#1240): a path to a script the generated repository does not have.
-# The dev-flow runtime scripts arrive with the vendored skills, never under
-# scripts/, so shipped text must not name them there, and every asset path the
-# vendored skills name must exist in the vendored tree.
+# The scripts of the vendored skills are never under scripts/, and an explicit
+# path to one, in shipped text or in a vendored document, has to exist.
 #
 # ROOT-ONLY: a generated repo has no template/ and never runs this check.
 set -euo pipefail
@@ -107,87 +106,78 @@ if [ "$fail" -ne 0 ]; then
 fi
 echo "template independence OK: ${scanned} consumer-facing target(s) name no personal dotfiles repo, path, or chezmoi"
 
-# --- Runtime script paths (harmon-init#1240) ---------------------------------
+# --- Script paths of the vendored skills (harmon-init#1240) ------------------
 SKILLS=.claude/skills
+SHIPPED='template copier.yml'
 
-# The names come from the packages that carry the runtime, so a script added
-# there is covered at the next pin bump. test-result-schemas.sh is left out: the
-# template ships its own scripts/test-result-schemas.sh.
-runtime_scripts=$(
-    for package in dev-flow-support orchestrate review; do
-        for path in "$SKILLS/$package"/assets/*.sh "$SKILLS/$package"/assets/*.mjs; do
+managed_names() { sed -n 's/^# managed: *//p' "$1" | tr -d ' ' | tr ',' '\n'; }
+packages=$(managed_names "$SKILLS/.SKILLS_PROVENANCE")
+agents=$(managed_names .claude/agents/.AGENTS_PROVENANCE)
+
+# grep, where finding nothing is fine and an unreadable file is a failure.
+scan() {
+    local status=0
+    grep "$@" || status=$?
+    [ "$status" -lt 2 ] || echo "FAIL: could not read every file this check covers" >&2
+    [ "$status" -lt 2 ]
+}
+
+# The scripts the packages carry, except names the template ships itself.
+script_names=$(
+    for package in $packages; do
+        for path in "$SKILLS/$package"/assets/*.sh "$SKILLS/$package"/assets/*.mjs "$SKILLS/$package"/assets/*.py; do
             [ ! -f "$path" ] || printf '%s\n' "${path##*/}"
         done
-    done | grep -vx 'test-result-schemas.sh' | sort -u
+    done | sort -u | grep -vxF -f <(find template/scripts -type f | sed -e 's/\[%[^]]*%\]//g' -e 's/\.jinja$//' -e 's#.*/##') || true
 )
-for expected in devflow-policy.mjs dev-flow-exit.mjs render-dev-flow.sh dev-flow-monitor.sh round-push.sh; do
-    grep -qx "$expected" <<<"$runtime_scripts" || {
-        echo "FAIL: ${expected} is in none of the vendored runtime packages under ${SKILLS}; update this check" >&2
-        exit 1
-    }
-done
-
-# Turn script names on stdin into a pattern for scripts/<name>.
-root_path_pattern() {
-    printf '(^|[^A-Za-z0-9_-])scripts/(%s)([^A-Za-z0-9_-]|$)' "$(sed 's/\./\\./g' | paste -sd '|' -)"
-}
-any_script=$(root_path_pattern <<<"$runtime_scripts")
-not_the_reader=$(grep -vx 'devflow-policy.mjs' <<<"$runtime_scripts" | root_path_pattern)
-
-while IFS= read -r file; do
-    [ -n "$file" ] || continue
-    pattern=$any_script
-    case "$file" in
-    # These look for harmon-init's own reader first and then for the vendored
-    # copies, so they work without the first path. Their tests cover that order.
-    # tier-ladder.mjs only explains harmon-init's reader in a comment.
-    'template/scripts/[% if use_codex_review %]codex-review.sh[% endif %]' | \
-        'template/scripts/[% if use_codex_review %]test-codex-review.sh[% endif %]' | \
-        "template/scripts/[% if project_management == 'github' %]classification-reconcile.mjs[% endif %]" | \
-        "template/scripts/[% if project_management == 'github' %]test-classification-reconcile.sh[% endif %]" | \
-        template/scripts/lib/tier-ladder.mjs) pattern=$not_the_reader ;;
-    esac
-    hits=$(grep -nE "$pattern" "$file" || true)
-    [ -n "$hits" ] || continue
-    echo "FAIL: ${file} names a dev-flow runtime script under scripts/, where a generated repository has none" >&2
-    sed 's/^/      /' <<<"$hits" >&2
-    fail=1
-done < <(grep -rlIE "$any_script" template copier.yml || true)
-
-# Every asset path in the vendored documents. The segment before assets/ names
-# the package. A bare assets/<file>, or one behind a variable or a <placeholder>,
-# names none, so some package has to carry it.
-paths_checked=0
-while IFS=: read -r file path; do
-    [ -n "$path" ] || continue
-    asset=${path#*assets/}
-    asset=${asset%.}
-    package=${path%%assets/*}
-    package=${package%/}
-    package=${package##*/}
-    case "$asset" in
-    '' | *'<'* | *'*'* | *'$'*) continue ;; # a pattern, not a file
-    esac
-    # The one path that is about another repository: standardize-repo names the
-    # older skill's gate for a target that has not moved to integrate yet.
-    [ "$package/assets/$asset" != shepherd/assets/readiness-gate.sh ] || continue
-    paths_checked=$((paths_checked + 1))
-    case "$package" in
-    '' | *[!a-z0-9-]*) set -- "$SKILLS"/*/assets/"$asset" ;;
-    *) set -- "$SKILLS/$package/assets/$asset" ;;
-    esac
-    [ ! -e "$1" ] || continue
-    echo "FAIL: ${file} names ${path}, which is not under ${SKILLS}" >&2
-    fail=1
-done < <(grep -roE --include='*.md' '[A-Za-z0-9_./<>${}*-]*assets/[A-Za-z0-9_./<>${}*-]+' "$SKILLS" .claude/agents | sort -u)
-
-if [ "$paths_checked" -eq 0 ] || [ ! -d .claude/agents ]; then
-    echo "FAIL: no vendored agents, or no asset path in the vendored documents; the scan is broken" >&2
-    fail=1
-fi
-if [ "$fail" -ne 0 ]; then
-    echo "runtime script paths: name the vendored copy (${SKILLS}/<package>/assets/<file>) in shipped text;" >&2
-    echo "  a path a vendored skill gets wrong is fixed in harmon-devkit, not in the vendored copy" >&2
+[ -n "$script_names" ] || {
+    echo "FAIL: found no script in the managed packages under ${SKILLS}/<package>/assets" >&2
     exit 1
+}
+root_path() { printf '(^|[^A-Za-z0-9_-])scripts/(%s)([^A-Za-z0-9_-]|$)' "$(sed 's/\./\\./g' | paste -sd '|' -)"; }
+
+# Rule 1: shipped text names none of them under scripts/. The files excluded for
+# the policy reader look for harmon-init's own copy first and then for the
+# vendored one, or (tier-ladder.mjs) only mention it in a comment.
+reader=devflow-policy.mjs
+hits=$(
+    scan -rnIE "$(grep -vx "$reader" <<<"$script_names" | root_path)" $SHIPPED &&
+        scan -rnIE --exclude='*codex-review.sh*' --exclude='*classification-reconcile.*' --exclude='tier-ladder.mjs' \
+            "$(root_path <<<"$reader")" $SHIPPED
+)
+if [ -n "$hits" ]; then
+    echo "FAIL: shipped text names a vendored script under scripts/; name ${SKILLS}/<package>/assets/<file>:" >&2
+    printf '%s\n' "$hits" >&2
+    fail=1
 fi
-echo "runtime script paths OK: shipped text names none under scripts/; ${paths_checked} vendored asset path(s) resolve"
+
+# Rule 2: an explicit <package>/assets/<file> path exists, in shipped text and in
+# the managed skills and agents. A trailing [*<$] marks a pattern, not a file.
+# The template's test scripts are left out: they name files of their fixtures.
+documents=$(
+    for package in $packages; do echo "$SKILLS/$package/SKILL.md"; done
+    for agent in $agents; do echo ".claude/agents/$agent.md"; done
+)
+asset_path='[a-z0-9-]+/assets/[A-Za-z0-9_./-]+([._/-][*<$])?'
+hits=$(
+    scan -rnoIE --exclude='*test-*' "$asset_path" $SHIPPED &&
+        scan -HnoE "$asset_path" $documents
+)
+checked=0
+while IFS= read -r hit; do
+    path=${hit##*:}
+    path=${path%.}
+    case "$path" in *[*\<$]) continue ;; esac
+    grep -qxF "${path%%/*}" <<<"$packages" || continue
+    checked=$((checked + 1))
+    [ ! -e "$SKILLS/$path" ] || continue
+    echo "FAIL: ${hit} is not under ${SKILLS}" >&2
+    fail=1
+done <<<"$hits"
+
+[ -n "$agents" ] && [ "$checked" -gt 0 ] || {
+    echo "FAIL: no managed agent, or no asset path found to check" >&2
+    fail=1
+}
+[ "$fail" -eq 0 ] || exit 1
+echo "vendored script paths OK: none named under scripts/; ${checked} explicit asset path(s) exist"

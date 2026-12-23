@@ -1194,7 +1194,8 @@ This section documents the executable reader and exit computer maintained by
 `harmon-devkit`; it is retained as design context for the result contracts in
 this directory. It is **not a list of locally shipped commands**. Repositories
 with skills sync enabled receive both scripts in the vendored
-`dev-flow-support` package, at the pinned harmon-devkit release:
+`dev-flow-support` package, at the pinned harmon-devkit release, once
+`task sync:skills` has vendored the `universal` category:
 `.claude/skills/dev-flow-support/assets/devflow-policy.mjs` and
 `.claude/skills/dev-flow-support/assets/dev-flow-exit.mjs`. They do not receive
 the exit fixture corpus or the scripts' Taskfile targets. Every other path,
@@ -1207,7 +1208,7 @@ together with `[review.*]` and a `[rigor.<level>].review` pointer for v1;
 direct `[rigor.<level>]` caps together with `default_method` and `[method]`
 for legacy — never `[tier.*]`, which can occur in either older shape) and
 refuses to operate
-under anything but v2, naming the markers found. harmon-devkit's exit suite
+under an older or mixed shape, naming the markers found. harmon-devkit's exit suite
 asserts the refusal on a legacy-shaped policy under
 `ai/schemas/fixtures/exit/`, not on a live file. A "mixed marker set"
 means what it says even when `schema_version = 2` is present — review round
@@ -1302,7 +1303,7 @@ mapping) and supplies built-in `[gates]` defaults (`round_code = "verify"`,
 all and falls back to a built-in constant — see the
 `BUILTIN_*` constants at the top of `devflow-policy.mjs` for the exact
 values. **The operating-path shape gate always runs first and is
-unconditional**: `resolve --policy <file>` refuses a non-v2 `--policy`
+unconditional**: `resolve --policy <file>` refuses a legacy, v1 or mixed `--policy`
 regardless of whether `--merge-base-policy` is also given — the decoder is
 never invoked to interpret the *operating* policy, only ever the merge-base
 one, per `specs/dev-flow-v2.md`'s "Shape refusal applies only to the file a
@@ -1442,7 +1443,7 @@ pass from a substitution and to know which primary slot a substitute fills,
 so this issue adds both as **optional** properties to both schemas (and
 their inlined `$defs.reviewer`/`$defs.challenger` twins in
 `result.schema.json`, kept byte-identical to their standalone originals —
-`scripts/test-result-schemas.sh`'s own drift check enforces this) —
+harmon-devkit's own `test-result-schemas.sh` enforces this) —
 additive only, `required` is unchanged on either, so every existing fixture
 and producer stays valid without them. `dev-flow-exit.mjs` itself requires
 `slot` on every pass it consumes (falling back to `finder` when absent,
@@ -1977,7 +1978,7 @@ source of truth: every rendered fact is read from an `adjudication.schema.json`
 document, `run.schema.json`, or a result envelope, and disposition/priority
 always come from the adjudication record, never re-inferred from a raw
 reviewer/challenger finding ([#637](https://github.com/evanharmon1/harmon-devkit/issues/637)).
-Where skills sync is enabled, invoke it via
+Once `task sync:skills` has vendored the `universal` category, invoke it via
 `.claude/skills/dev-flow-support/assets/render-dev-flow.sh <projection> --record <dir> [options]`
 (a thin wrapper; `render-dev-flow.mjs` is the implementation, same pairing as
 this family's other scripts). Requires `gitleaks` on `PATH` (every rendered
