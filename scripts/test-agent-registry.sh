@@ -331,6 +331,8 @@ for (const [rules, expected] of [
   // A later match that starts with an earlier one as a whole word is hidden.
   [[rule('issue', 'P1'), rule('Issue found', 'P2')], 'hides later rule "Issue found" (P2)'],
   [[rule('issue', 'P1'), rule('issues found', 'P2')]],
+  // A leading-token rule hides nothing: the later match may stand elsewhere.
+  [[rule('issue', 'P1', 'leading-token'), rule('issue found', 'P2')]],
   // So is one that does after leading markup: the Claude rules, last two swapped.
   [
     [rule('P0', 'P0'), rule('P1', 'P1'), rule('P2', 'P2'), rule('P3', 'P2'), rule('**P3', 'P3')],
@@ -460,9 +462,10 @@ console.log('PASS: finder kinds, CLI identifiers, version status and optional ef
 NODE
 
 # Decode PR review comments with the vendored normalizer, so the finder profiles
-# are tested against their real reader.
-normalizer=".claude/skills/review/assets/normalize-finder-findings.mjs"
-if [ -f "$normalizer" ]; then
+# harmon-init ships are tested against their real reader. A generated repository
+# owns its profiles, so what they decode is not this test's to decide.
+if [ -f template/agent-registry.json.jinja ]; then
+    normalizer=".claude/skills/review/assets/normalize-finder-findings.mjs"
     node --input-type=module - "$registry" "$normalizer" <<'NODE' || fail "a PR finder profile does not decode its provider's comments"
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -497,24 +500,19 @@ const badges = {
     `**<sub><sub>![${p} Badge](https://img.shields.io/badge/${p}-x?style=flat)</sub></sub>  Title**`,
   claude: (p) => `**${p}: title** (\`a.sh:1\`)`
 }
-// A project may use these slugs for another kind of finder.
-const prFinder = (slug) => finders.find((entry) => entry.kind === 'pr' && entry.slug === slug)
 for (const [slug, badge] of Object.entries(badges)) {
-  const finder = prFinder(slug)
-  if (!finder) {
-    console.log(`SKIP: this registry has no ${slug} PR finder`)
-    continue
-  }
+  const finder = finders.find((entry) => entry.slug === slug)
+  assert.ok(finder, `this registry has no ${slug} finder`)
   for (const priority of ['P0', 'P1', 'P2', 'P3']) {
     assert.deepEqual(decode(finder, [badge(priority)]), [priority], `${slug} badge ${priority}`)
   }
   // A plain mention of P3 keeps an unbadged finding at the P2 floor.
   assert.deepEqual(decode(finder, ['This drops the P3 rows.']), ['P2'], `${slug}: P3 mention`)
-  const [gate] = decode(finder, ['This skips the P0/P1 gate.'])
-  assert.ok(['P0', 'P1', 'P2'].includes(gate), `${slug}: P0/P1 mention`)
+  assert.deepEqual(decode(finder, ['This skips the P0/P1 gate.']), ['P0'], `${slug}: P0/P1 mention`)
   if (slug === 'codex-cloud') {
     // One comment stays one finding, at the highest priority it is badged with.
     for (const [lines, expected] of [
+      [[badge('P1'), badge('P0')], ['P0']],
       [[badge('P2'), 'This skips the P0/P1 gate.'], ['P2']],
       [[badge('P2'), `  ${badge('P1')}`], ['P1']],
       [[badge('P2'), `- ${badge('P1')}`], ['P1']],
@@ -527,17 +525,15 @@ for (const [slug, badge] of Object.entries(badges)) {
   console.log(`PASS: ${slug} severity rules match the provider's badges`)
 }
 
-const claude = prFinder('claude')
-if (claude) {
-  const clean = ["Claude Review: Didn't find any major issues.", 'Claude Review complete.']
-  assert.deepEqual(decode(claude, clean), [], 'clean Claude review')
-  assert.equal(decode(claude, clean, 'b'.repeat(40)), null, 'clean Claude review of another head')
-  assert.equal(decode(claude, [...clean, 'Something else.']), null, 'unrecognized extra text')
-  console.log('PASS: a clean current-head Claude review has no findings')
-}
+const claude = finders.find((entry) => entry.slug === 'claude')
+const clean = ["Claude Review: Didn't find any major issues.", 'Claude Review complete.']
+assert.deepEqual(decode(claude, clean), [], 'clean Claude review')
+assert.equal(decode(claude, clean, 'b'.repeat(40)), null, 'clean Claude review of another head')
+assert.equal(decode(claude, [...clean, 'Something else.']), null, 'unrecognized extra text')
+console.log('PASS: a clean current-head Claude review has no findings')
 NODE
 else
-    echo "SKIP: pinned review normalizer is not vendored"
+    echo "SKIP: this generated repository owns its finder profiles; harmon-init tests the ones it ships"
 fi
 
 rejects() {
