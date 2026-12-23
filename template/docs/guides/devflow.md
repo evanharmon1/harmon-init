@@ -15,9 +15,10 @@ read it without duplicating its tunable numbers.
 The shipped policy declares `schema_version = 2`. Its structural contract is
 `.devflow.schema.json`; unknown top-level keys are errors. A v2 consumer must
 reject v1 and unversioned input with a migration diagnostic rather than guess
-at an interpretation. The frozen `.devflow-conformance-v1.json` remains a v1
-compatibility artifact. `.devflow-conformance-v2.json` is the corpus for v2
-readers.
+at an interpretation. harmon-init keeps the test cases for readers at its
+own root, and the template does not ship them: `.devflow-conformance-v1.json`,
+frozen for v1, and `.devflow-conformance-v2.json` for v2. A copy of the v2 file
+comes with the vendored `dev-flow-support` package.
 
 harmon-init has its own reference reader, which reads schema v2 only and does
 not ship. A generated repository has the vendored reader at
