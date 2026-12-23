@@ -22,7 +22,8 @@
 #
 # It guards a second kind of dependency a consumer cannot satisfy
 # (harmon-init#1240): a path to a script the generated repository does not have.
-# Rule 1: shipped files name no script of a vendored skill under scripts/.
+# Rule 1: shipped files name no script of a vendored skill under scripts/. It
+# covers the scripts directly in a package's assets/, not those in a subfolder.
 # Rule 2: a <package>/assets/<file> path in a shipped or vendored document
 # exists. Names of packages the skills sync does not manage are ignored.
 #
@@ -158,7 +159,7 @@ documents=$(
     printf "$SKILLS/%s\n" $packages
     printf '.claude/agents/%s.md\n' $agents
 )
-hits=$(scan -rnoIE --include='*.md*' --include=copier.yml '[a-z0-9-]+/assets/[A-Za-z0-9_./-]+' $SHIPPED $documents)
+hits=$(scan -rnoIE --include='*.md*' --include=copier.yml '[A-Za-z0-9_.-]+/assets/[A-Za-z0-9_./-]+' $SHIPPED $documents)
 checked=0
 while IFS= read -r hit; do
     path=${hit##*:}

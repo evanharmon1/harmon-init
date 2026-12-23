@@ -218,9 +218,10 @@ before the reader projects it. The run says which copy governed:
 ==> Review guidelines: docs/review-guidelines.md at 1f7f961b
 ```
 
-A configured `file` that does not exist at the base revision is refused before
-Codex is invoked (exit 2); an unsafe path — absolute, option-like, a `..`
-segment, a backslash or NUL — is refused by the reader and the schema
+Where the reader knows the table, a configured `file` that does not exist at the
+base revision is refused before Codex is invoked (exit 2), and an unsafe path —
+absolute, option-like, a `..` segment, a backslash or NUL — is refused too. The
+schema also refuses an unsafe path
 (`task test:devflow-config`). The validation rules and the reader's projection
 are in [devflow.md](devflow.md) under "Review guidelines".
 
