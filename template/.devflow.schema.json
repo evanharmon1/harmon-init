@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://evanharmon1.github.io/harmon-init/devflow.schema.json",
   "title": "Harmon Init devflow configuration v2",
-  "description": "Structural contract for schema-version 2 policy files; cross-file references are validated by the policy reader, which scripts/check-devflow-policy.sh runs where the skills sync is on.",
+  "description": "Structural contract for schema-version 2 policy files; cross-file references are validated by the policy reader, which scripts/check-devflow-policy.sh runs once the skills sync has vendored it.",
   "type": "object",
   "additionalProperties": false,
   "required": [

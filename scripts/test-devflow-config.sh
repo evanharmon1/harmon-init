@@ -490,8 +490,9 @@ python3 scripts/test-devflow-conformance.py \
     --config .devflow.toml
 # The template ships no conformance file: a generated repository has no runner
 # for one, and the v2 file reaches it with the vendored dev-flow-support package
-# (harmon-init#1202). The leading * also finds a name with a Copier condition.
-shipped_conformance="$(find template -name '*.devflow-conformance*')"
+# (harmon-init#1202). The pattern finds the name in every form, with or without
+# its dot or a Copier condition around it.
+shipped_conformance="$(find template -name '*devflow-conformance*')"
 if [ -n "$shipped_conformance" ]; then
     echo "FAIL: the template must not ship a policy conformance file: $shipped_conformance" >&2
     exit 1
