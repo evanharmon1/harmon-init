@@ -488,9 +488,16 @@ PY
 python3 scripts/test-devflow-conformance.py \
     --fixture .devflow-conformance-v2.json \
     --config .devflow.toml
-python3 scripts/test-devflow-conformance.py \
-    --fixture template/.devflow-conformance-v2.json \
-    --config .devflow.toml
+# The template ships no conformance file: a generated repository has no runner
+# for one, and a copy of the v2 file, which can be older than the one here,
+# reaches it with the vendored dev-flow-support package (harmon-init#1202). The
+# pattern finds the name in every usual form, with or without its dot or a
+# Copier condition around it.
+shipped_conformance="$(find template -name '*devflow-conformance*')"
+if [ -n "$shipped_conformance" ]; then
+    echo "FAIL: the template must not ship a policy conformance file: $shipped_conformance" >&2
+    exit 1
+fi
 # Both readers answer the corpus alike: the one vendored at the skills pin is
 # held to the same cases, the bottom-rung alias ones included (ADR 2026-12-20).
 python3 scripts/test-devflow-conformance.py \
