@@ -219,11 +219,11 @@ before the reader projects it. The run says which copy governed:
 ```
 
 Where the reader knows the table, a configured `file` that does not exist at the
-base revision is refused before Codex is invoked (exit 2), and an unsafe path —
-absolute, option-like, a `..` segment, a backslash or NUL — is refused too. The
-schema also refuses an unsafe path
-(`task test:devflow-config`). The validation rules and the reader's projection
-are in [devflow.md](devflow.md) under "Review guidelines".
+base revision stops the run with exit 2, before Codex starts. An unsafe path —
+absolute, option-like, a `..` segment, a backslash or NUL — does not stop it:
+the runner prints a note and reads the conventional `docs/review-guidelines.md`.
+The schema refuses an unsafe path. The validation rules and the reader's
+projection are in [devflow.md](devflow.md) under "Review guidelines".
 
 ### Trusted runner for another checkout
 

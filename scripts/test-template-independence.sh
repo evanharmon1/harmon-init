@@ -23,7 +23,7 @@
 # It guards a second kind of dependency a consumer cannot satisfy
 # (harmon-init#1240): a path to a script the generated repository does not have.
 # Rule 1: shipped files name no script of a vendored skill under scripts/. It
-# covers the scripts directly in a package's assets/, not those in a subfolder.
+# covers the .sh, .mjs and .py scripts directly in a package's assets/.
 # Rule 2: a <package>/assets/<file> path in a shipped or vendored document
 # exists. Names of packages the skills sync does not manage are ignored.
 #
