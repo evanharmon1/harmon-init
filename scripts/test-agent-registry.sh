@@ -307,8 +307,30 @@ for (const [finder, required] of [
 }
 withFinder({ ...agent, harness: 'unknown-cli' }, 'references unknown harness unknown-cli')
 withFinder({ ...agent, family: 'claude' }, 'harness codex-cli, which is fixed to family gpt')
-withFinder({ ...agent, harness: 'opencode', family: 'claude' })
-withFinder({ ...agent, harness: 'opencode', family: 'unknown-family' }, 'references unknown family unknown-family')
+withFinder({ ...agent, family: 'unknown-family' }, 'references unknown family unknown-family')
+withFinder({ ...agent, harness: 'opencode', family: 'claude' }, `does not support role ${agent.role}`)
+// A broker harness that supports the role accepts any registered family.
+check((registry) => {
+  const broker = registry.harnesses.find((harness) => harness.slug === 'opencode')
+  broker.can_restrict_writes = true
+  broker.roles = [...broker.roles, agent.role]
+  registry.finders.push({ ...agent, harness: 'opencode', family: 'claude' })
+})
+const rule = (match, priority, anchor = 'anywhere') => ({ match, priority, anchor })
+for (const [rules, expected] of [
+  [[rule('P1', 'P1'), rule('P1', 'P2')], 'severity_map repeats match "p1" at anchor anywhere'],
+  [[rule('P1', 'P1'), rule('p1', 'P1')], 'severity_map repeats match "p1" at anchor anywhere'],
+  [[rule('P1', 'P1'), rule('P2', 'P2'), rule(' P1 ', 'P3')], 'severity_map repeats match "p1"'],
+  [[rule('**P3', 'P3'), rule('P3', 'P2')]],
+  // An earlier word-bounded prefix hides the later rule.
+  [[rule('issue', 'P1'), rule('Issue found', 'P2')], 'shadows later rule "Issue found" (P2)'],
+  [[rule('issue', 'P1'), rule('issues found', 'P2')]],
+  // An earlier anywhere rule hides a later leading-token rule, not the reverse.
+  [[rule('P1', 'P1'), rule('p1', 'P2', 'leading-token')], '(P2) at anchor leading-token'],
+  [[rule('P1', 'P1', 'leading-token'), rule('P1', 'P2')]]
+]) {
+  withFinder({ ...pr, severity_map: { default: 'P2', rules } }, expected)
+}
 withFinder({ ...cli, kind: 'script' }, 'must be one of')
 withFinder({ ...cli, surface: 'pr-cloud' }, 'surface must be local-cli')
 withFinder({ ...pr, surface: 'local-cli' }, 'surface must be pr-cloud')
@@ -428,6 +450,75 @@ for (const order of [lines, [...lines].reverse()]) {
 }
 console.log('PASS: finder kinds, CLI identifiers, version status and optional efforts')
 NODE
+
+# Decode PR review comments with the vendored normalizer, so the finder profiles
+# are tested against their real reader.
+normalizer=".claude/skills/review/assets/normalize-finder-findings.mjs"
+if [ -f "$normalizer" ]; then
+    node --input-type=module - "$registry" "$normalizer" <<'NODE' || fail "a PR finder profile does not decode its provider's comments"
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+
+const [registry, normalizer] = process.argv.slice(2)
+const { finders } = JSON.parse(readFileSync(registry, 'utf8'))
+const head = 'a'.repeat(40)
+
+// Returns the priorities of the decoded findings, or null when the normalizer
+// finds no evidence for this head.
+function decode(finder, lines, reviewed = head) {
+  const body = [...lines, `**Reviewed commit:** \`${reviewed}\``].join('\n\n')
+  const payload = {
+    top_level_comments: [{ id: 1, user: { id: Number(finder.trusted_actor_id) }, body }]
+  }
+  const result = spawnSync(
+    process.execPath,
+    [
+      normalizer, '--finder', finder.slug, '--stage', 'integration', '--round', '1',
+      '--reviewed-head', head, '--registry', registry
+    ],
+    { input: JSON.stringify(payload), encoding: 'utf8' }
+  )
+  if (result.status === 3) return null
+  assert.equal(result.status, 0, result.stderr)
+  return JSON.parse(result.stdout).severity_hypotheses.map(({ priority }) => priority)
+}
+
+const badges = {
+  'codex-cloud': (p) =>
+    `**<sub><sub>![${p} Badge](https://img.shields.io/badge/${p}-x?style=flat)</sub></sub>  Title**`,
+  claude: (p) => `**${p}: title** (\`a.sh:1\`)`
+}
+for (const [slug, badge] of Object.entries(badges)) {
+  const finder = finders.find((entry) => entry.slug === slug)
+  if (!finder) {
+    console.log(`SKIP: this registry has no ${slug} finder`)
+    continue
+  }
+  const all = ['P0', 'P1', 'P2', 'P3']
+  for (const priority of all) {
+    assert.deepEqual(decode(finder, [badge(priority)]), [priority], `${slug} badge ${priority}`)
+  }
+  assert.deepEqual(decode(finder, all.map(badge)), all, `${slug}: one finding per badge`)
+  // A mention is not a badge: it never takes an unbadged finding below P2.
+  assert.deepEqual(decode(finder, ['This drops the P3 rows.']), ['P2'], `${slug}: P3 mention`)
+  const [gate] = decode(finder, ['This skips the P0/P1 gate.'])
+  assert.ok(['P0', 'P1', 'P2'].includes(gate), `${slug}: P0/P1 mention`)
+  console.log(`PASS: ${slug} severity rules match the provider's badges`)
+}
+
+const claude = finders.find((entry) => entry.slug === 'claude')
+if (claude) {
+  const clean = ["Claude Review: Didn't find any major issues.", 'Claude Review complete.']
+  assert.deepEqual(decode(claude, clean), [], 'clean Claude review')
+  assert.equal(decode(claude, clean, 'b'.repeat(40)), null, 'clean Claude review of another head')
+  assert.equal(decode(claude, [...clean, 'Something else.']), null, 'unrecognized extra text')
+  console.log('PASS: a clean current-head Claude review has no findings')
+}
+NODE
+else
+    echo "SKIP: pinned review normalizer is not vendored"
+fi
 
 rejects() {
     local description="$1"

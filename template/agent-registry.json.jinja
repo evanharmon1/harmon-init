@@ -1270,10 +1270,14 @@
       "severity_map": {
         "default": "P2",
         "rules": [
+          { "match": "<sub><sub>![P0 Badge]", "priority": "P0", "anchor": "anywhere" },
+          { "match": "<sub><sub>![P1 Badge]", "priority": "P1", "anchor": "anywhere" },
+          { "match": "<sub><sub>![P2 Badge]", "priority": "P2", "anchor": "anywhere" },
+          { "match": "<sub><sub>![P3 Badge]", "priority": "P3", "anchor": "anywhere" },
           { "match": "P0", "priority": "P0", "anchor": "anywhere" },
           { "match": "P1", "priority": "P1", "anchor": "anywhere" },
           { "match": "P2", "priority": "P2", "anchor": "anywhere" },
-          { "match": "P3", "priority": "P3", "anchor": "anywhere" }
+          { "match": "P3", "priority": "P2", "anchor": "anywhere" }
         ]
       },
       "display_name": "Codex Cloud Review",
@@ -1318,7 +1322,8 @@
           { "match": "P0", "priority": "P0", "anchor": "anywhere" },
           { "match": "P1", "priority": "P1", "anchor": "anywhere" },
           { "match": "P2", "priority": "P2", "anchor": "anywhere" },
-          { "match": "P3", "priority": "P3", "anchor": "anywhere" }
+          { "match": "**P3", "priority": "P3", "anchor": "anywhere" },
+          { "match": "P3", "priority": "P2", "anchor": "anywhere" }
         ]
       },
       "display_name": "Claude Review",
@@ -1343,9 +1348,9 @@
           "actionable_pattern": null,
           "severity_marker": "\\bp[0-9]+\\b",
           "metadata_line": "^\\*\\*reviewed commit:\\*\\*[% raw %][[:space:]][% endraw %]*`[0-9a-f]{7,40}`[% raw %][[:space:]][% endraw %]*$",
-          "about_summary": null,
+          "about_summary": "about claude",
           "heading": "^#{1,6}[^a-z0-9]*claude review$",
-          "carrier_sentence": null,
+          "carrier_sentence": "claude review complete.",
           "success_reaction": null,
           "pending_reaction": null
         }

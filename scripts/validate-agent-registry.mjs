@@ -94,16 +94,28 @@ if (errors.length === 0) {
     semanticError(`duplicate Foreman adapter slug: ${slug}`)
   }
 
-  function checkHarnessFamily(label, harnessSlug, familySlug) {
+  // The one check of a row that names a harness: the harness is registered,
+  // accepts the family and, when the row names a role, supports that role.
+  function checkHarness(label, harnessSlug, familySlug, role = null) {
     const harness = harnessesBySlug.get(harnessSlug)
+    if (!familySlugs.has(familySlug)) {
+      semanticError(`${label} references unknown family ${familySlug}`)
+    }
     if (!harness) {
       semanticError(`${label} references unknown harness ${harnessSlug}`)
-    } else if (
+      return
+    }
+    if (
       harness.family_constraint.kind === 'fixed' &&
       harness.family_constraint.family !== familySlug
     ) {
       semanticError(
         `${label} references harness ${harnessSlug}, which is fixed to family ${harness.family_constraint.family}`
+      )
+    }
+    if (role !== null && !harness.roles.includes(role)) {
+      semanticError(
+        `${label} references harness ${harnessSlug}, which does not support role ${role} (roles: ${harness.roles.join(', ')})`
       )
     }
   }
@@ -122,11 +134,7 @@ if (errors.length === 0) {
     }
     for (const model of family.models) {
       for (const [harnessSlug, cliId] of Object.entries(model.cli_ids ?? {})) {
-        checkHarnessFamily(
-          `family ${family.slug} model ${model.slug} cli_ids`,
-          harnessSlug,
-          family.slug
-        )
+        checkHarness(`family ${family.slug} model ${model.slug} cli_ids`, harnessSlug, family.slug)
         if (typeof cliId !== 'string' || cliId.trim().length === 0 || cliId !== cliId.trim()) {
           semanticError(
             `family ${family.slug} model ${model.slug} cli_ids.${harnessSlug} must be a non-empty string without surrounding whitespace`
@@ -401,10 +409,62 @@ if (errors.length === 0) {
       if (finder[field] == null) semanticError(`${label}: missing ${field}`)
     }
     if (finder.kind === 'agent' && finder.harness && finder.family) {
-      if (!familySlugs.has(finder.family)) {
-        semanticError(`${label} references unknown family ${finder.family}`)
+      checkHarness(label, finder.harness, finder.family, finder.role)
+    }
+    // Severity rules are ordered and the first match wins, so a second rule
+    // with the same normalized match and anchor can never apply. uniqueItems
+    // in the schema refuses only identical objects.
+    const seenRules = new Set()
+    for (const rule of finder.severity_map?.rules ?? []) {
+      const match = rule.match.trim().toLowerCase()
+      const key = JSON.stringify([match, rule.anchor])
+      if (seenRules.has(key)) {
+        semanticError(
+          `${label}: severity_map repeats match ${JSON.stringify(match)} at anchor ${rule.anchor} — the first rule wins, so the later one can never apply`
+        )
       }
-      checkHarnessFamily(label, finder.harness, finder.family)
+      seenRules.add(key)
+    }
+    // Both checks below are ported from harmon-devkit's validator, because the
+    // finding normalizer relies on them. A match that is a word-bounded prefix
+    // of a later one has a hit at every line start where the later one has.
+    const anywhereRules = (finder.severity_map?.rules ?? []).filter(
+      (rule) => rule.anchor === 'anywhere'
+    )
+    for (let j = 1; j < anywhereRules.length; j++) {
+      const later = String(anywhereRules[j].match).toLowerCase()
+      for (let i = 0; i < j; i++) {
+        const earlier = String(anywhereRules[i].match).toLowerCase()
+        if (earlier === later) continue
+        if (
+          later.startsWith(earlier) &&
+          (earlier.length === later.length || !/[a-z0-9]/.test(later[earlier.length]))
+        ) {
+          semanticError(
+            `finder ${finder.slug} severity_map rule "${anywhereRules[i].match}" (${anywhereRules[i].priority}) at anchor anywhere shadows later rule "${anywhereRules[j].match}" (${anywhereRules[j].priority}) — the earlier match is a word-bounded prefix, so the later rule can never fire`
+          )
+        }
+      }
+    }
+    // An earlier anywhere rule also shadows a later leading-token rule. The
+    // reverse order is fine: leading-token needs the exact first token, so the
+    // anywhere rule still applies to every other occurrence.
+    const allRules = finder.severity_map?.rules ?? []
+    for (let j = 1; j < allRules.length; j++) {
+      for (let i = 0; i < j; i++) {
+        if (allRules[i].anchor === allRules[j].anchor) continue
+        if (allRules[i].anchor !== 'anywhere' || allRules[j].anchor !== 'leading-token') continue
+        const earlier = String(allRules[i].match).toLowerCase()
+        const later = String(allRules[j].match).toLowerCase()
+        if (
+          later.startsWith(earlier) &&
+          (earlier.length === later.length || !/[a-z0-9]/.test(later[earlier.length]))
+        ) {
+          semanticError(
+            `finder ${finder.slug} severity_map rule "${allRules[i].match}" (${allRules[i].priority}) at anchor ${allRules[i].anchor} shadows later rule "${allRules[j].match}" (${allRules[j].priority}) at anchor ${allRules[j].anchor} — the earlier anywhere match fires first at any line start`
+          )
+        }
+      }
     }
     if ((finder.kind === 'agent' || finder.kind === 'cli') && finder.role === 'integrator') {
       semanticError(`${label}: role must be challenger or reviewer`)
