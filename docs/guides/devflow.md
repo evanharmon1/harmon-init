@@ -40,6 +40,35 @@ resolve in, not the trust decisions behind them.
 reader. Generated repositories receive the declarative policy and schema; the
 reader is distributed separately at a pinned harmon-devkit release.
 
+### Policy check in verify
+
+Where `use_skills_sync` is on, `task verify` and CI run
+`task test:devflow-policy`. It calls the vendored reader once with the defaults
+and once per rigor level, because one call checks only the profile it resolves.
+The per-level calls keep the default breadth, so a `default_strategy` that does
+not fit a smaller level's breadth is not an error. The task fails when the
+reader does not accept the file, and prints the reader's own message: a missing,
+non-integer, or negative cap, a dangling `[rounds.*]` pointer, an unknown
+`default_rigor`, a gate that names no Taskfile target, or a file the reader
+cannot parse. A resolution the reader reports as indeterminate (exit 3) fails
+too. A gate must name a Taskfile target that has a `desc`, because the reader
+lists targets the way `task --list` does.
+
+- **Cost.** The check needs `use_skills_sync` and the vendored `universal`
+  category. It adds no tool: it runs on Node, `jq`, and `yq`, which other checks
+  in `task verify` already need where the skills sync is on, with or without
+  `use_node`. It takes a few seconds.
+- **When it skips.** Before the first `task sync:skills` has vendored the reader,
+  or without a `.devflow.toml`, it prints one line saying so and passes. A reader
+  missing from an installed package fails. A repository without `use_skills_sync`
+  has no such task.
+- **What it does not catch.** It does not catch a fault in a strategy other than
+  `default_strategy`, or a `[run.*]` table whose gates name no Taskfile target or
+  whose strategy does not fit its breadth. Otherwise it is only as strict as the
+  pinned reader: `v0.84.0`, for example, accepts a `min_rounds` above its cap and
+  an unknown or mistyped optional key. The check reads the reader's schema v2
+  result, so a schema v3 policy needs an update of this check first.
+
 ## Schema v3 (in progress)
 
 This section describes the vendored `dev-flow-support` reader

@@ -14,6 +14,12 @@
 #
 # Schema v2 is an incompatible change under ADR 2026-08-25: v1 consumers reject
 # this file with a migration hint; v2 consumers refuse the v1/legacy shapes.
+#
+# After an edit, run `task test:devflow-policy` (part of `task verify`). It fails
+# when the vendored .claude/skills/dev-flow-support/assets/devflow-policy.mjs
+# does not accept this file, and skips until `task sync:skills` has vendored
+# that reader. It does not catch an unknown or mistyped optional key
+# (docs/guides/devflow.md, "Policy check in verify").
 schema_version = 2
 
 default_rigor    = "standard"

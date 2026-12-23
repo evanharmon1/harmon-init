@@ -146,6 +146,7 @@ tasks:
 [% if use_skills_sync %]
       - task: test:result-schemas
       - task: test:skills-template-compatibility
+      - task: test:devflow-policy
 [% endif %]
       - task: test:registry-drift
       - task: test:registry-docs
@@ -825,6 +826,11 @@ tasks:
     desc: Schema-check the dev-flow-v2 result/record contracts and receipt smoke fixtures
     cmds:
       - ./scripts/test-result-schemas.sh
+
+  test:devflow-policy:
+    desc: Check .devflow.toml with the vendored policy reader at every rigor level
+    cmds:
+      - ./scripts/check-devflow-policy.sh
 [% endif %]
 
   test:worktree:

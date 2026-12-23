@@ -185,6 +185,7 @@ tasks:
       - task: test:dogfood-structure
       - task: test:permission-allowlist
       - task: test:devflow-config
+      - task: test:devflow-policy
       - task: test:starship-glyphs
       - task: test:template-independence
       - task: test:category-gates
@@ -726,6 +727,15 @@ tasks:
     cmds:
       - ./scripts/test-devflow-config.sh
       - ./scripts/test-devflow-config-mutations.sh
+
+  # Generated repositories run the check too, without its fixture suite, which
+  # is root-only. So is test:devflow-config above: it holds the shipped policy
+  # and its twin to the schema.
+  test:devflow-policy:
+    desc: Check .devflow.toml with the vendored policy reader at every rigor level, then test the check
+    cmds:
+      - ./scripts/check-devflow-policy.sh
+      - ./scripts/test-check-devflow-policy.sh
 
   test:status:
     desc: Unit-test the status board-writes + local-credential checks (stubbed CLIs, no network)
