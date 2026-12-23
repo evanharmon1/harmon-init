@@ -308,26 +308,30 @@ for (const [finder, required] of [
 withFinder({ ...agent, harness: 'unknown-cli' }, 'references unknown harness unknown-cli')
 withFinder({ ...agent, family: 'claude' }, 'harness codex-cli, which is fixed to family gpt')
 withFinder({ ...agent, family: 'unknown-family' }, 'references unknown family unknown-family')
-withFinder({ ...agent, harness: 'opencode', family: 'claude' }, `does not support role ${agent.role}`)
-// A broker harness that supports the role accepts any registered family.
-check((registry) => {
-  const broker = registry.harnesses.find((harness) => harness.slug === 'opencode')
-  broker.can_restrict_writes = true
-  broker.roles = [...broker.roles, agent.role]
-  registry.finders.push({ ...agent, harness: 'opencode', family: 'claude' })
-})
+// A broker harness accepts any registered family, but only the roles it
+// supports. The copy sets those roles, so a project may give opencode others.
+for (const supported of [true, false]) {
+  check((registry) => {
+    const broker = registry.harnesses.find((harness) => harness.slug === 'opencode')
+    broker.can_restrict_writes = true
+    broker.roles = supported ? ['implementer', agent.role] : ['implementer']
+    registry.finders = [{ ...agent, harness: 'opencode', family: 'claude' }]
+  }, supported ? undefined : `does not support role ${agent.role}`)
+}
 const rule = (match, priority, anchor = 'anywhere') => ({ match, priority, anchor })
 for (const [rules, expected] of [
   [[rule('P1', 'P1'), rule('P1', 'P2')], 'severity_map repeats match "p1" at anchor anywhere'],
   [[rule('P1', 'P1'), rule('p1', 'P1')], 'severity_map repeats match "p1" at anchor anywhere'],
-  [[rule('P1', 'P1'), rule('P2', 'P2'), rule(' P1 ', 'P3')], 'severity_map repeats match "p1"'],
-  [[rule('**P3', 'P3'), rule('P3', 'P2')]],
-  // An earlier word-bounded prefix hides the later rule.
-  [[rule('issue', 'P1'), rule('Issue found', 'P2')], 'shadows later rule "Issue found" (P2)'],
+  // Neither padding nor another anchor is a repeat: the reader keeps both apart.
+  [[rule('P1', 'P1'), rule(' P1 ', 'P3'), rule('P1', 'P2', 'leading-token')]],
+  // A later match that starts with an earlier one as a whole word is hidden.
+  [[rule('issue', 'P1'), rule('Issue found', 'P2')], 'hides later rule "Issue found" (P2)'],
   [[rule('issue', 'P1'), rule('issues found', 'P2')]],
-  // An earlier anywhere rule hides a later leading-token rule, not the reverse.
-  [[rule('P1', 'P1'), rule('p1', 'P2', 'leading-token')], '(P2) at anchor leading-token'],
-  [[rule('P1', 'P1', 'leading-token'), rule('P1', 'P2')]]
+  // So is one that does after leading markup: the Claude rules, last two swapped.
+  [
+    [rule('P0', 'P0'), rule('P1', 'P1'), rule('P2', 'P2'), rule('P3', 'P2'), rule('**P3', 'P3')],
+    'rule "P3" (P2) hides later rule "**P3" (P3)'
+  ]
 ]) {
   withFinder({ ...pr, severity_map: { default: 'P2', rules } }, expected)
 }
@@ -495,15 +499,24 @@ for (const [slug, badge] of Object.entries(badges)) {
     console.log(`SKIP: this registry has no ${slug} finder`)
     continue
   }
-  const all = ['P0', 'P1', 'P2', 'P3']
-  for (const priority of all) {
+  for (const priority of ['P0', 'P1', 'P2', 'P3']) {
     assert.deepEqual(decode(finder, [badge(priority)]), [priority], `${slug} badge ${priority}`)
   }
-  assert.deepEqual(decode(finder, all.map(badge)), all, `${slug}: one finding per badge`)
-  // A mention is not a badge: it never takes an unbadged finding below P2.
+  // A plain mention of P3 keeps an unbadged finding at the P2 floor.
   assert.deepEqual(decode(finder, ['This drops the P3 rows.']), ['P2'], `${slug}: P3 mention`)
   const [gate] = decode(finder, ['This skips the P0/P1 gate.'])
   assert.ok(['P0', 'P1', 'P2'].includes(gate), `${slug}: P0/P1 mention`)
+  if (slug === 'codex-cloud') {
+    // One comment stays one finding, at the highest priority it is badged with.
+    for (const [lines, expected] of [
+      [[badge('P2'), 'This skips the P0/P1 gate.'], ['P2']],
+      [[badge('P2'), `  ${badge('P1')}`], ['P1']],
+      [[badge('P2'), `- ${badge('P1')}`], ['P1']],
+      [[badge('P1'), 'P100 requests will be skipped.'], ['P1']]
+    ]) {
+      assert.deepEqual(decode(finder, lines), expected, `${slug}: ${lines[1]}`)
+    }
+  }
   console.log(`PASS: ${slug} severity rules match the provider's badges`)
 }
 

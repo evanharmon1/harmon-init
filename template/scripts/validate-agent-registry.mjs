@@ -412,11 +412,11 @@ if (errors.length === 0) {
       checkHarness(label, finder.harness, finder.family, finder.role)
     }
     // Severity rules are ordered and the first match wins, so a second rule
-    // with the same normalized match and anchor can never apply. uniqueItems
+    // with the same lower-cased match and anchor can never apply. uniqueItems
     // in the schema refuses only identical objects.
     const seenRules = new Set()
     for (const rule of finder.severity_map?.rules ?? []) {
-      const match = rule.match.trim().toLowerCase()
+      const match = rule.match.toLowerCase()
       const key = JSON.stringify([match, rule.anchor])
       if (seenRules.has(key)) {
         semanticError(
@@ -425,43 +425,23 @@ if (errors.length === 0) {
       }
       seenRules.add(key)
     }
-    // Both checks below are ported from harmon-devkit's validator, because the
-    // finding normalizer relies on them. A match that is a word-bounded prefix
-    // of a later one has a hit at every line start where the later one has.
+    // Among the anywhere rules, an earlier match also hides a later one that
+    // starts with it as a whole word, directly or after the markup the finding
+    // normalizer skips before a badge (* _ ` [ and the opening parenthesis).
+    // Any text the later rule matches then matches the earlier one too.
     const anywhereRules = (finder.severity_map?.rules ?? []).filter(
       (rule) => rule.anchor === 'anywhere'
     )
-    for (let j = 1; j < anywhereRules.length; j++) {
-      const later = String(anywhereRules[j].match).toLowerCase()
-      for (let i = 0; i < j; i++) {
-        const earlier = String(anywhereRules[i].match).toLowerCase()
-        if (earlier === later) continue
-        if (
-          later.startsWith(earlier) &&
-          (earlier.length === later.length || !/[a-z0-9]/.test(later[earlier.length]))
-        ) {
+    for (const [index, laterRule] of anywhereRules.entries()) {
+      const later = laterRule.match.toLowerCase()
+      for (const earlierRule of anywhereRules.slice(0, index)) {
+        const earlier = earlierRule.match.toLowerCase()
+        const at = later.indexOf(earlier)
+        if (at === -1 || earlier === later) continue
+        const next = later[at + earlier.length] ?? ''
+        if (/^[*_`[(]*$/.test(later.slice(0, at)) && !/[a-z0-9]/.test(next)) {
           semanticError(
-            `finder ${finder.slug} severity_map rule "${anywhereRules[i].match}" (${anywhereRules[i].priority}) at anchor anywhere shadows later rule "${anywhereRules[j].match}" (${anywhereRules[j].priority}) — the earlier match is a word-bounded prefix, so the later rule can never fire`
-          )
-        }
-      }
-    }
-    // An earlier anywhere rule also shadows a later leading-token rule. The
-    // reverse order is fine: leading-token needs the exact first token, so the
-    // anywhere rule still applies to every other occurrence.
-    const allRules = finder.severity_map?.rules ?? []
-    for (let j = 1; j < allRules.length; j++) {
-      for (let i = 0; i < j; i++) {
-        if (allRules[i].anchor === allRules[j].anchor) continue
-        if (allRules[i].anchor !== 'anywhere' || allRules[j].anchor !== 'leading-token') continue
-        const earlier = String(allRules[i].match).toLowerCase()
-        const later = String(allRules[j].match).toLowerCase()
-        if (
-          later.startsWith(earlier) &&
-          (earlier.length === later.length || !/[a-z0-9]/.test(later[earlier.length]))
-        ) {
-          semanticError(
-            `finder ${finder.slug} severity_map rule "${allRules[i].match}" (${allRules[i].priority}) at anchor ${allRules[i].anchor} shadows later rule "${allRules[j].match}" (${allRules[j].priority}) at anchor ${allRules[j].anchor} — the earlier anywhere match fires first at any line start`
+            `${label}: severity_map rule "${earlierRule.match}" (${earlierRule.priority}) hides later rule "${laterRule.match}" (${laterRule.priority}) at anchor anywhere — the later match starts with the earlier one as a whole word, ignoring leading markup, so it can never apply`
           )
         }
       }
