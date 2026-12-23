@@ -207,8 +207,8 @@ parent for `--commit`, `HEAD` for `--uncommitted`. A change therefore cannot
 rewrite the instructions that review it: editing `docs/review-guidelines.md`
 or `[review_guidelines]` on the branch takes effect for the *next* branch,
 once it has merged. The policy reader is materialized from the same revision
-(`scripts/devflow-policy.mjs` here; the vendored `dev-flow-support` copy in a
-generated repository), for the same reason. A reader that predates the table
+(harmon-init's own reader in harmon-init; elsewhere the `dev-flow-support` copy,
+where that package is vendored), for the same reason. A reader that predates the table
 ignores it — the pinned harmon-devkit reader does until
 evanharmon1/harmon-devkit#1289 is released and pinned — and the finder then
 falls back to the conventional path at that revision, so the table can ship
@@ -218,11 +218,12 @@ before the reader projects it. The run says which copy governed:
 ==> Review guidelines: docs/review-guidelines.md at 1f7f961b
 ```
 
-A configured `file` that does not exist at the base revision is refused before
-Codex is invoked (exit 2); an unsafe path — absolute, option-like, a `..`
-segment, a backslash or NUL — is refused by the reader and the schema
-(`task test:devflow-config`). The validation rules and the reader's projection
-are in [devflow.md](devflow.md) under "Review guidelines".
+Where the reader knows the table, a configured `file` that does not exist at the
+base revision stops the run with exit 2, before Codex starts. An unsafe path —
+absolute, option-like, a `..` segment, a backslash or NUL — does not stop it:
+the runner prints a note and reads the conventional `docs/review-guidelines.md`.
+The schema refuses an unsafe path. The validation rules and the reader's
+projection are in [devflow.md](devflow.md) under "Review guidelines".
 
 ### Trusted runner for another checkout
 

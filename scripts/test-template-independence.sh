@@ -20,6 +20,13 @@
 # the Hard Rule's own text all name harmon-dotfiles legitimately. A repo-wide guard
 # would fail on the rule that motivates it.
 #
+# It guards a second kind of dependency a consumer cannot satisfy
+# (harmon-init#1240): a path to a script the generated repository does not have.
+# Rule 1: shipped files name no script of a vendored skill under scripts/. It
+# covers the .sh, .mjs and .py scripts directly in a package's assets/.
+# Rule 2: a <package>/assets/<file> path in a shipped or vendored document
+# exists. Names of packages the skills sync does not manage are ignored.
+#
 # ROOT-ONLY: a generated repo has no template/ and never runs this check.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -100,3 +107,73 @@ if [ "$fail" -ne 0 ]; then
     exit 1
 fi
 echo "template independence OK: ${scanned} consumer-facing target(s) name no personal dotfiles repo, path, or chezmoi"
+
+# --- Script paths of the vendored skills (harmon-init#1240) ------------------
+SKILLS=.claude/skills
+SHIPPED='template copier.yml'
+
+managed_names() { sed -n 's/^# managed: *//p' "$1" | tr -d ' ' | tr ',' '\n'; }
+packages=$(managed_names "$SKILLS/.SKILLS_PROVENANCE")
+agents=$(managed_names .claude/agents/.AGENTS_PROVENANCE)
+
+# grep, where finding nothing is fine and an unreadable file is a failure.
+scan() {
+    local status=0
+    grep "$@" || status=$?
+    [ "$status" -lt 2 ] || echo "FAIL: could not read every file this check covers" >&2
+    [ "$status" -lt 2 ]
+}
+
+# The scripts the packages carry, except names the template ships itself.
+script_names=$(
+    for package in $packages; do
+        for path in "$SKILLS/$package"/assets/*.sh "$SKILLS/$package"/assets/*.mjs "$SKILLS/$package"/assets/*.py; do
+            [ ! -f "$path" ] || printf '%s\n' "${path##*/}"
+        done
+    done | sort -u | grep -vxF -f <(find template/scripts -type f | sed -e 's/\[%[^]]*%\]//g' -e 's/\.jinja$//' -e 's#.*/##') || true
+)
+[ -n "$script_names" ] || {
+    echo "FAIL: found no script in the managed packages under ${SKILLS}/<package>/assets" >&2
+    exit 1
+}
+root_path() { printf '(^|[^A-Za-z0-9_-])scripts/(%s)([^A-Za-z0-9_-]|$)' "$(sed 's/\./\\./g' | paste -sd '|' -)"; }
+
+# Rule 1: shipped text names none of them under scripts/. The files excluded for
+# the policy reader look for harmon-init's own copy first and then for the
+# vendored one, or (tier-ladder.mjs) only mention it in a comment.
+reader=devflow-policy.mjs
+hits=$(
+    scan -rnIE "$(grep -vx "$reader" <<<"$script_names" | root_path)" $SHIPPED &&
+        scan -rnIE --exclude='*codex-review.sh*' --exclude='*classification-reconcile.*' --exclude='tier-ladder.mjs' \
+            "$(root_path <<<"$reader")" $SHIPPED
+)
+if [ -n "$hits" ]; then
+    echo "FAIL: shipped text names a vendored script under scripts/; name ${SKILLS}/<package>/assets/<file>:" >&2
+    printf '%s\n' "$hits" >&2
+    fail=1
+fi
+
+# Rule 2: an explicit <package>/assets/<file> path in a document exists. '*.md*'
+# is Markdown in all its template forms: x.md, x.md.jinja and [% if … %]x.md[% endif %].
+documents=$(
+    printf "$SKILLS/%s\n" $packages
+    printf '.claude/agents/%s.md\n' $agents
+)
+hits=$(scan -rnoIE --include='*.md*' --include=copier.yml '[A-Za-z0-9_.-]+/assets/[A-Za-z0-9_./-]+' $SHIPPED $documents)
+checked=0
+while IFS= read -r hit; do
+    path=${hit##*:}
+    path=${path%.}
+    grep -qxF "${path%%/*}" <<<"$packages" || continue
+    checked=$((checked + 1))
+    [ ! -e "$SKILLS/$path" ] || continue
+    echo "FAIL: ${hit} is not under ${SKILLS}" >&2
+    fail=1
+done <<<"$hits"
+
+[ -n "$agents" ] && [ "$checked" -gt 0 ] || {
+    echo "FAIL: no managed agent, or no asset path found to check" >&2
+    fail=1
+}
+[ "$fail" -eq 0 ] || exit 1
+echo "vendored script paths OK: none named under scripts/; ${checked} explicit asset path(s) exist"

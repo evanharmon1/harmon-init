@@ -1192,29 +1192,25 @@ named in-memory receipt mutations, and rejects any README/inventory drift.
 
 This section documents the executable reader and exit computer maintained by
 `harmon-devkit`; it is retained as design context for the result contracts in
-this directory. It is **not a list of locally shipped commands**. Generated
-repositories receive the declarative `.devflow.toml`, schema, and result
-contracts, but do not receive `scripts/devflow-policy.mjs`,
-`scripts/dev-flow-exit.mjs`, the exit fixture corpus, or their Taskfile
-targets. Reader distribution is tracked separately in harmon-init#1155 and
-will pin a compatible harmon-devkit release rather than copying an unreleased
-implementation into generated output. Every path, fixture, Task target, and
-CLI example below is therefore relative to an upstream harmon-devkit checkout
-unless a paragraph explicitly says otherwise.
+this directory. It is **not a list of locally shipped commands**. Repositories
+with skills sync enabled receive both scripts in the vendored
+`dev-flow-support` package, at the pinned harmon-devkit release, once
+`task sync:skills` has vendored the `universal` category:
+`.claude/skills/dev-flow-support/assets/devflow-policy.mjs` and
+`.claude/skills/dev-flow-support/assets/dev-flow-exit.mjs`. They do not receive
+the exit fixture corpus or the scripts' Taskfile targets. Every other path,
+fixture, Task target, and CLI example below is therefore relative to an
+upstream harmon-devkit checkout unless a paragraph explicitly says otherwise.
 
 **Shape detection and refusal.** `devflow-policy.mjs` detects `.devflow.toml`'s
 shape from controlling markers only (`schema_version = 2` for v2; `rigor_order`
 together with `[review.*]` and a `[rigor.<level>].review` pointer for v1;
 direct `[rigor.<level>]` caps together with `default_method` and `[method]`
-for legacy — never `[tier.*]`, which can occur in either older shape) and
-refuses to operate
-under anything but v2, naming the markers found. This repository's own live
-`.devflow.toml` is still legacy-shaped (pending the harmon-init v2 template
-migration, harmon-init#1081) — `scripts/test-dev-flow-exit.sh` asserts that
-`devflow-policy.mjs resolve --policy .devflow.toml` is refused, and every
-other fixture in this corpus resolves a policy under
-`ai/schemas/fixtures/exit/`, never the live file, so this test suite passes
-identically before and after that migration lands. A "mixed marker set"
+for legacy — never `[tier.*]`, which can occur in either older shape).
+harmon-init's own reader accepts v2 and the vendored one accepts v2 and v3; both
+refuse an older or mixed shape, naming the markers found. harmon-devkit's exit suite
+asserts the refusal on a legacy-shaped policy under
+`ai/schemas/fixtures/exit/`, not on a live file. A "mixed marker set"
 means what it says even when `schema_version = 2` is present — review round
 3 (confirmed): `hasV2` used to short-circuit straight to `"v2"` without
 checking for coexisting v1/legacy markers, so a partially migrated file
@@ -1307,7 +1303,7 @@ mapping) and supplies built-in `[gates]` defaults (`round_code = "verify"`,
 all and falls back to a built-in constant — see the
 `BUILTIN_*` constants at the top of `devflow-policy.mjs` for the exact
 values. **The operating-path shape gate always runs first and is
-unconditional**: `resolve --policy <file>` refuses a non-v2 `--policy`
+unconditional**: `resolve --policy <file>` refuses a legacy, v1 or mixed `--policy`
 regardless of whether `--merge-base-policy` is also given — the decoder is
 never invoked to interpret the *operating* policy, only ever the merge-base
 one, per `specs/dev-flow-v2.md`'s "Shape refusal applies only to the file a
@@ -1359,7 +1355,7 @@ empty `families`/`harnesses` (no registry-independent default family exists,
 so cross-validation reports the resulting unresolvable family honestly rather
 than inventing one), an empty finder set for every stage, the simplest
 single-agent/no-delegation strategy, and `tier_order` copied from the spec's
-own fixed ladder. `scripts/dev-flow-exit.mjs` treats an empty resolved
+own fixed ladder. `dev-flow-exit.mjs` treats an empty resolved
 `stages.<stage>.finders` the same way — as "no configured authority", not
 "this stage configures zero finders" — and falls back to the observed
 passes' own slots (unioned across every round of the stage) for logical-round
@@ -1447,7 +1443,7 @@ pass from a substitution and to know which primary slot a substitute fills,
 so this issue adds both as **optional** properties to both schemas (and
 their inlined `$defs.reviewer`/`$defs.challenger` twins in
 `result.schema.json`, kept byte-identical to their standalone originals —
-`scripts/test-result-schemas.sh`'s own drift check enforces this) —
+harmon-devkit's own `test-result-schemas.sh` enforces this) —
 additive only, `required` is unchanged on either, so every existing fixture
 and producer stays valid without them. `dev-flow-exit.mjs` itself requires
 `slot` on every pass it consumes (falling back to `finder` when absent,
@@ -1975,17 +1971,17 @@ same pinned ref, without either implementation reading the other's source.
   terminal settlement (`run.schema.json`'s `settlements[]`), and neither
   document is edited to reflect the other.
 
-## Rendering: `scripts/render-dev-flow.mjs`
+## Rendering: `render-dev-flow.mjs`
 
 Deterministic projections from this family's documents — never a second
 source of truth: every rendered fact is read from an `adjudication.schema.json`
 document, `run.schema.json`, or a result envelope, and disposition/priority
 always come from the adjudication record, never re-inferred from a raw
 reviewer/challenger finding ([#637](https://github.com/evanharmon1/harmon-devkit/issues/637)).
-Invoke via
-`scripts/render-dev-flow.sh <projection> --record <dir> [options]` (a thin
-wrapper; `render-dev-flow.mjs` is the implementation, same pairing as this
-family's other scripts). Requires `gitleaks` on `PATH` (every rendered
+Once `task sync:skills` has vendored the `universal` category, invoke it via
+`.claude/skills/dev-flow-support/assets/render-dev-flow.sh <projection> --record <dir> [options]`
+(a thin wrapper; `render-dev-flow.mjs` is the implementation, same pairing as
+this family's other scripts). Requires `gitleaks` on `PATH` (every rendered
 projection and every `publish` section is secret-scanned before being
 returned — see "Secret scanning" below) and, for `publish`, `gh`
 authenticated against the target repo.
