@@ -798,21 +798,11 @@ else
     echo "note: not the template repository — skipping the migration lockfile" >&2
 fi
 
-# The renamed Dev Loop areas (#1113), as OLD=NEW. Area values are per-product
-# vocabulary, so a generated repo that replaced its own is not held to these
-# (the list is emptied); the template repository is.
+# The renamed Dev Loop areas (#1113), as OLD=NEW. Checked only in the template
+# repository, like the lockfiles: a generated repo owns its area values.
 area_renames="area:gauntlet=area:review area:shepherd=area:integration area:codex=area:review"
-area_inventory="$(node scripts/label-registry-render.mjs inventory)"
-for area_rename in $area_renames; do
-    if ! grep -Fqx "exact|${area_rename#*=}" <<<"$area_inventory" ||
-        grep -Fqx "exact|${area_rename%%=*}" <<<"$area_inventory"; then
-        [ "$template_mode" = 0 ] ||
-            fail "label-registry.json does not define ${area_rename#*=} as the current name of the retired ${area_rename%%=*}"
-        area_renames=""
-    fi
-done
 if [ "$template_mode" = 1 ]; then
-    for area_rename in area:gauntlet=area:review area:shepherd=area:integration area:codex=area:review; do
+    for area_rename in $area_renames; do
         for manifest in label-registry.json template/label-registry.json; do
             # The template never shipped area:codex, so only the root retires it.
             if [ "$manifest $area_rename" = "template/label-registry.json area:codex=area:review" ]; then
@@ -1470,7 +1460,7 @@ STUB
 
     # The Dev Loop areas were renamed after their stages (#1113): where both
     # spellings are live, each association moves before the old label goes.
-    if [ -n "$area_renames" ]; then
+    if [ "$template_mode" = 1 ]; then
         reset_maintenance
         area_rename_args=()
         for area_rename in $area_renames; do

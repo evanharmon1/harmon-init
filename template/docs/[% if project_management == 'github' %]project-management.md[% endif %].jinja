@@ -1068,25 +1068,27 @@ carrying both `tier:local` and `tier:micro` to the spelling the repository's
 
 #### Renaming the review and integration areas
 
-`area:gauntlet` is renamed to `area:review` and `area:shepherd` to
-`area:integration`, after the Dev Loop stages whose code they cover. An area
-says which code the work changes; `stage:integration` and `needs-review` say
-where a pull request stands, and `layer:integration` marks work on external
-services. First check that a live `area:review` or `area:integration` does not
-already mean something else in this repository; if one does, keep it out of the
-rename and the migration, and choose your own value. Rename each old label the
-repository carries **in place**, in the same sitting as merging the change that
-brings the new names, because the scheduled classification job reads the default
-branch's registry and marks issues whose area it does not know as untriaged:
+`area:review` (was `area:gauntlet`) and `area:integration` (was `area:shepherd`)
+name the code of those Dev Loop stages. Where a pull request stands is
+`stage:integration` or `needs-review`; external services are `layer:integration`.
 
-```bash
-gh label edit area:gauntlet --repo <owner/repo> --name area:review
-gh label edit area:shepherd --repo <owner/repo> --name area:integration
-```
+1. Look at the issues that carry each of these four names. If one means
+   something else here, leave it alone and give the registry entry another
+   value.
+2. Rename each old label in place, in the same sitting as merging the change
+   that brings the new names and before anyone runs `task setup:github-labels`.
+   The scheduled classification job marks issues with an unknown area as
+   untriaged, and setup creates the new names, which blocks the rename.
 
-Where both spellings already exist, move the associations with guarded
-maintenance instead: `--prune --migrate area:gauntlet=area:review` and
-`--migrate area:shepherd=area:integration`.
+   ```bash
+   gh label edit area:gauntlet --repo <owner/repo> --name area:review
+   gh label edit area:shepherd --repo <owner/repo> --name area:integration
+   ```
+
+3. Where both names exist, use guarded maintenance: `--prune` with
+   `--migrate area:gauntlet=area:review` and
+   `--migrate area:shepherd=area:integration`. After either step, edit the
+   `Collector scope:` line of any open P3 collector that names an old area.
 
 **Fixed legacy mappings are authoritative.** Use the association-migration path
 for these fixed sources: `agent:claude-code` → `claim:claude`,
@@ -1279,8 +1281,8 @@ deliberately leaves it alone.
 | `layer:{ui,logic,data,integration,infra,none}` | humans or agents, at triage | humans, `gh issue list --label` | provisioned; inert | durable classification; the label family is the only surface — there is no paired project field; `layer:none` records that the axis does not apply |
 | `domain:{auth,billing,platform,none}` | humans or agents, at triage | humans, `gh issue list --label` | provisioned; inert | durable classification; the label family is the only surface — there is no paired project field; `domain:none` records that the axis does not apply |
 | `area:{ci,docs,deps,build,tests,tasks,release,devcontainer,pm,skills,review,integration,none}` | humans or agents, at triage | humans, `gh issue list --label` | provisioned; inert | durable classification; area = solution space, domain = problem space, layer = stack slice; `area:none` records that the axis does not apply |
-| `area:gauntlet` (**retired**) | nobody — renamed | humans, `gh issue list --label` | retired — renamed to `area:review`, after the stages it covers | rename the label in place to `area:review` in the same sitting as merging the change that brings the new name; where both already exist, use guarded `--prune` with `--migrate area:gauntlet=area:review` |
-| `area:shepherd` (**retired**) | nobody — renamed | humans, `gh issue list --label` | retired — renamed to `area:integration`, after the stage it covers | rename the label in place to `area:integration` in the same sitting as merging the change that brings the new name; where both already exist, use guarded `--prune` with `--migrate area:shepherd=area:integration` |
+| `area:gauntlet` (**retired**) | nobody — renamed | humans, `gh issue list --label` | retired — renamed to `area:review`, after the stages it covers | rename the label in place to `area:review`, in the same sitting as merging the change that brings the new names and before anyone runs `task setup:github-labels`; where both already exist, use guarded `--prune` with `--migrate area:gauntlet=area:review` |
+| `area:shepherd` (**retired**) | nobody — renamed | humans, `gh issue list --label` | retired — renamed to `area:integration`, after the stage it covers | rename the label in place to `area:integration`, in the same sitting as merging the change that brings the new names and before anyone runs `task setup:github-labels`; where both already exist, use guarded `--prune` with `--migrate area:shepherd=area:integration` |
 | `impact:{minimal,low,medium,high,massive}` | humans or agents, at triage or filing — agent-authored issues arrive with it set | humans, saved views | provisioned; **advisory** — a required axis for triaged; arms nothing | durable classification; required for an issue to count as triaged |
 | `risk:{trivial,low,medium,high,critical}` | humans or agents, at triage or filing — agent-authored issues arrive with it set | humans, saved views; the Tier derivation (Risk × Complexity) | provisioned; **read by agents** — an input to the derived Tier (Risk × Complexity); arms nothing | durable classification; required for triaged; whoever changes it re-derives the Tier in the same write |
 | `complexity:{xs,s,m,l,xl}` | humans or agents, at triage or filing — agent-authored issues arrive with it set | humans, saved views; the Tier derivation (Risk × Complexity) | provisioned; **read by agents** — an input to the derived Tier (Risk × Complexity); arms nothing | durable classification; required for triaged; whoever changes it re-derives the Tier in the same write |
