@@ -20,6 +20,9 @@
 #   5. adapters      — the provisionable Foreman adapters are internally coherent;
 #                      the LIVE comparison against the pinned Foreman release is
 #                      `task foreman:audit-adapters` (network — out of this gate).
+#   6. codex models  — every Codex model harmon-init ships as a default is an id
+#                      the registry lists for codex-cli. Only harmon-init runs
+#                      this one: a generated repository may pin its own models.
 #
 # Dimensions 3 and 4 target files that only some render profiles ship
 # (setup-github-labels.sh, claude-providers.sh); each is skipped, loudly, when
@@ -229,11 +232,84 @@ if [ -n "$stem_mismatch" ]; then
     fail "foreman adapter slug != source_file stem [$(echo "$stem_mismatch" | tr '\n' ' ')] — foreman:<slug> would not resolve to its backend file; rename the slug or the source_file so they match"
 fi
 
+# ── 6. shipped Codex models ────────────────────────────────────────────────
+# A model line carries one CLI id, so a default left behind when the registry
+# moves on no longer resolves to a registered line. Each layer is checked
+# against its own registry, and the ids are read from the files, never restated.
+if [ -f template/agent-registry.json.jinja ]; then
+    codex_ids_filter='.families[].models[]?.cli_ids["codex-cli"]? // empty'
+    root_codex_ids="$(jq -r "$codex_ids_filter" "$registry")"
+    # The template registry is Jinja, but its families array is plain JSON.
+    template_codex_ids="$({
+        echo '{'
+        sed -n '/^  "families": \[/,/^  \]/p' template/agent-registry.json.jinja | sed '$s/,$//'
+        echo '}'
+    } | jq -r "$codex_ids_filter")" ||
+        fail "cannot read the families array of template/agent-registry.json.jinja"
+
+    # check_codex_models <registered ids> <file> <sed -E expression printing ids>
+    check_codex_models() {
+        local registered="$1" file="$2" expression="$3" shipped model
+        if [ ! -f "$file" ]; then
+            fail "$file is missing, so its Codex model cannot be checked — update its path in this check if it moved"
+            return 0
+        fi
+        shipped="$(sed -n -E "$expression" "$file")"
+        [ -n "$shipped" ] ||
+            fail "no Codex model could be read from $file — update the expression in this check if its form changed"
+        for model in $shipped; do
+            grep -qxF -e "$model" <<<"$registered" ||
+                fail "$file ships Codex model '$model', which the registry does not list as a codex-cli id [$(echo "$registered" | tr '\n' ' ')] — move the default to a listed id, or register the model"
+        done
+    }
+
+    toml_model="s/^[[:space:]]*\"?model\"?[[:space:]]*=[[:space:]]*[\"']([^\"']+)[\"'].*/\1/p"
+    review_model='s/^review_model="([^"]+)".*/\1/p'
+    probe_models='s/.*[$][{]CODEX_PROBE_MODELS:-([^}]+)[}].*/\1/p'
+
+    for agent in .codex/agents/*; do
+        check_codex_models "$root_codex_ids" "$agent" "$toml_model"
+    done
+    for agent in template/.codex/agents/*; do
+        check_codex_models "$template_codex_ids" "$agent" "$toml_model"
+    done
+    root_config=".devcontainer/config/codex-system-config.toml"
+    template_config="template/[% if devcontainer %].devcontainer[% endif %]/config/codex-system-config.toml"
+    root_review="scripts/codex-review.sh"
+    template_review="template/scripts/[% if use_codex_review %]codex-review.sh[% endif %]"
+    check_codex_models "$root_codex_ids" "$root_config" "$toml_model"
+    check_codex_models "$template_codex_ids" "$template_config" "$toml_model"
+    check_codex_models "$root_codex_ids" "$root_review" "$review_model"
+    check_codex_models "$template_codex_ids" "$template_review" "$review_model"
+    # The effort probe is a root-only script.
+    check_codex_models "$root_codex_ids" scripts/codex-effort-probe.sh "$probe_models"
+
+    # The guides tell a reader which model is the default, so each names the id
+    # its file ships.
+    # check_codex_guide <guide> <file> <sed -E expression printing the id>
+    check_codex_guide() {
+        local guide="$1" file="$2" expression="$3" model
+        [ -f "$file" ] || return 0 # already reported above
+        for model in $(sed -n -E "$expression" "$file"); do
+            grep -qF -e "\`$model\`" "$guide" ||
+                fail "$guide does not name '$model', the Codex model $file ships — update the guide"
+        done
+    }
+    check_codex_guide docs/guides/codex-review.md "$root_review" "$review_model"
+    check_codex_guide "template/docs/guides/[% if use_codex_review %]codex-review.md[% endif %]" \
+        "$template_review" "$review_model"
+    check_codex_guide docs/guides/devcontainers.md "$root_config" "$toml_model"
+    check_codex_guide "template/docs/guides/[% if devcontainer %]devcontainers.md[% endif %].jinja" \
+        "$template_config" "$toml_model"
+else
+    echo "note: this repository is not the template — skipping the shipped Codex model binding" >&2
+fi
+
 if [ "$fails" -ne 0 ]; then
     echo "test-registry-drift: $fails drift finding(s) above." >&2
     echo "Live Foreman adapter roster check (network, non-gating): task foreman:audit-adapters" >&2
     exit 1
 fi
 
-echo "test-registry-drift: registry, labels, provisioning, wrappers, and adapters agree."
+echo "test-registry-drift: every binding that applies to this repository agrees with the registry."
 echo "  (live Foreman roster check is task foreman:audit-adapters — network, not part of this gate)"
