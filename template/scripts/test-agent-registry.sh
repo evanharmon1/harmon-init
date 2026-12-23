@@ -312,6 +312,7 @@ for (const [finder, required] of [
 withFinder({ ...agent, harness: 'unknown-cli' }, 'references unknown harness unknown-cli')
 withFinder({ ...agent, family: 'claude' }, 'harness codex-cli, which is fixed to family gpt')
 withFinder({ ...agent, family: 'unknown-family' }, 'references unknown family unknown-family')
+withFinder({ ...agent, harness: 'opencode', family: 'unknown-family' }, 'references unknown family unknown-family')
 // A broker harness accepts any registered family, but only the roles it
 // supports. The copy sets those roles, so a project may give opencode others.
 for (const supported of [true, false]) {
@@ -510,6 +511,10 @@ for (const [slug, badge] of Object.entries(badges)) {
   assert.deepEqual(decode(finder, ['This drops the P3 rows.']), ['P2'], `${slug}: P3 mention`)
   assert.deepEqual(decode(finder, ['This skips the P0/P1 gate.']), ['P0'], `${slug}: P0/P1 mention`)
   if (slug === 'codex-cloud') {
+    for (const priority of ['P1', 'P2']) {
+      const mention = [`This drops the ${priority} rows.`]
+      assert.deepEqual(decode(finder, mention), [priority], `${slug}: ${priority} mention`)
+    }
     // One comment stays one finding, at the highest priority it is badged with.
     for (const [lines, expected] of [
       [[badge('P1'), badge('P0')], ['P0']],
