@@ -22,8 +22,9 @@
 #
 # It guards a second kind of dependency a consumer cannot satisfy
 # (harmon-init#1240): a path to a script the generated repository does not have.
-# The scripts of the vendored skills are never under scripts/, and an explicit
-# path to one, in shipped text or in a vendored document, has to exist.
+# Rule 1: shipped files name no script of a vendored skill under scripts/.
+# Rule 2: a <package>/assets/<file> path in a shipped or vendored document
+# exists. Names of packages the skills sync does not manage are ignored.
 #
 # ROOT-ONLY: a generated repo has no template/ and never runs this check.
 set -euo pipefail
@@ -151,23 +152,17 @@ if [ -n "$hits" ]; then
     fail=1
 fi
 
-# Rule 2: an explicit <package>/assets/<file> path exists, in shipped text and in
-# the managed skills and agents. A trailing [*<$] marks a pattern, not a file.
-# The template's test scripts are left out: they name files of their fixtures.
+# Rule 2: an explicit <package>/assets/<file> path in a document exists. '*.md*'
+# is Markdown in all its template forms: x.md, x.md.jinja and [% if … %]x.md[% endif %].
 documents=$(
-    for package in $packages; do echo "$SKILLS/$package/SKILL.md"; done
-    for agent in $agents; do echo ".claude/agents/$agent.md"; done
+    printf "$SKILLS/%s\n" $packages
+    printf '.claude/agents/%s.md\n' $agents
 )
-asset_path='[a-z0-9-]+/assets/[A-Za-z0-9_./-]+([._/-][*<$])?'
-hits=$(
-    scan -rnoIE --exclude='*test-*' "$asset_path" $SHIPPED &&
-        scan -HnoE "$asset_path" $documents
-)
+hits=$(scan -rnoIE --include='*.md*' --include=copier.yml '[a-z0-9-]+/assets/[A-Za-z0-9_./-]+' $SHIPPED $documents)
 checked=0
 while IFS= read -r hit; do
     path=${hit##*:}
     path=${path%.}
-    case "$path" in *[*\<$]) continue ;; esac
     grep -qxF "${path%%/*}" <<<"$packages" || continue
     checked=$((checked + 1))
     [ ! -e "$SKILLS/$path" ] || continue

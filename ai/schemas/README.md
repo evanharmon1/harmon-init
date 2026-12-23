@@ -1206,9 +1206,9 @@ upstream harmon-devkit checkout unless a paragraph explicitly says otherwise.
 shape from controlling markers only (`schema_version = 2` for v2; `rigor_order`
 together with `[review.*]` and a `[rigor.<level>].review` pointer for v1;
 direct `[rigor.<level>]` caps together with `default_method` and `[method]`
-for legacy — never `[tier.*]`, which can occur in either older shape) and
-refuses to operate
-under an older or mixed shape, naming the markers found. harmon-devkit's exit suite
+for legacy — never `[tier.*]`, which can occur in either older shape).
+harmon-init's own reader accepts v2 and the vendored one accepts v2 and v3; both
+refuse an older or mixed shape, naming the markers found. harmon-devkit's exit suite
 asserts the refusal on a legacy-shaped policy under
 `ai/schemas/fixtures/exit/`, not on a live file. A "mixed marker set"
 means what it says even when `schema_version = 2` is present — review round
