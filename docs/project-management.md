@@ -1519,7 +1519,7 @@ provisions the vocabulary.
 
 | Family | Name | Model lines and version status |
 | --- | --- | --- |
-| `claude` | Claude | `fable` 5.2 (current), 5.1 (superseded) · `opus` 5.5 (current) · `sonnet` 5.5 (current) · `haiku` 5.5 (current) |
+| `claude` | Claude | `fable` 5.2 (current), 5.1 (superseded) · `opus` 5.6 (current), 5.5 (superseded) · `sonnet` 5.6 (current), 5.5 (superseded) · `haiku` 5.5 (current) |
 | `gpt` | GPT | `astra` 6.3 (current), 6.2 (superseded), 6 (superseded) · `sol` 6.2 (current), 6.1 (superseded), 5.6 (retired) · `terra` 6.1 (current), 5.6 (retired) · `luna` 6 (current) |
 | `mai` | MAI | `code` 2 (current) · `thinking` 1 (current) · `code-flash` 2 (current), 1.1 (retired) |
 | `qwen` | Qwen | `max` 4 (current), 3.8 (superseded) · `plus` 3.7 (current) · `coder-plus` 3 (current) · `coder` 3 (current) · `flash` 3.8 (current) · `coder-next` 3 (current) · `coder-30b` 3 (current) |
