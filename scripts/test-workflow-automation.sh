@@ -206,14 +206,15 @@ JSON
     jq '.data.node.items.nodes += [range(45; 65) | {id:"ITEM\(.)",content:{number:.,repository:{nameWithOwner:"owner/current"}}}]' \
         "$scratch/page2.json" >"$scratch/page.json"
     mv "$scratch/page.json" "$scratch/page2.json"
-    # The commits close 42 to 44, 46 to 54 and 62 to 64, in the forms that
-    # check-closing-keywords.sh accepts, and 43 and 44 twice. They only name 45 for
-    # another repository, and 55 to 58, 60 and 61 without a closing reference.
+    # The commits close 42 to 44, 46 to 54 and 62 to 64, and 43 and 44 twice, in
+    # the forms that check-closing-keywords.sh accepts. Only 63 differs: the check
+    # does not take its no-break spaces. They only name 45 for another repository,
+    # and 55 to 58, 60 and 61 without a closing reference.
     cat >"$scratch/commits1.json" <<'JSON'
 [{"commit":{"message":"feat: first lane (#12)\n\nCloses #43"}},{"commit":{"message":"fix: second lane\n\nfixes: #44\nCloses owner/other#45\nCloses https://github.com/owner/other/issues/45"}}]
 JSON
     cat >"$scratch/commits2.json" <<'JSON'
-[{"commit":{"message":"fix #46 at the start\n\nclose #47, closed:#48\nFIXED #49\nresolve : #50\nRESOLVES: #51\nresolved #52"}},{"commit":{"message":"docs: no closing reference\n\nThis discloses #55, prefixes #56 and auto-closes #57. What it closes\n#58 does not say.\nSee fixowner/current#60 and fixhttps://github.com/owner/current/issues/61."}},{"commit":{"message":"docs: any space on the line\n\ncloses\u2003#62\nfixes\u00a0:\u00a0#63\nresolves\r#64"}},{"commit":{"message":"fix: fourth lane\n\nCloses Owner/Current#53\nfixes https://github.com/owner/CURRENT/issues/54\n(closes #42)\n\nCloses #43\nCloses #44"}}]
+[{"commit":{"message":"fix #46 at the start\n\nclose#47, closed:#48\nFIXED #49\nresolve : #50\nRESOLVES: #51\nresolved #52"}},{"commit":{"message":"docs: no closing reference\n\nThis discloses #55, prefixes #56 and auto-closes #57. What it closes\n#58 does not say.\nSee fixowner/current#60 and fixhttps://github.com/owner/current/issues/61."}},{"commit":{"message":"docs: any space on the line\n\ncloses\u2003#62\nfixes\u00a0:\u00a0#63\nresolves\r#64"}},{"commit":{"message":"fix: fourth lane\n\nCloses Owner/Current#53\nfixes https://github.com/owner/CURRENT/issues/54\n(closes #42)\n\nCloses #43\nCloses #44"}}]
 JSON
     export COMMITS_FIXTURE=readable
     EVENT_NAME=pull_request ACTION=closed MERGED=true
@@ -237,12 +238,22 @@ JSON
     BRANCH_PR=claude/issue-0042
     run_project done
     ! grep -q 'not in project' "$scratch/log" || fail 'issue number with leading zeros reported as missing'
-    BRANCH_PR=fix/ordinary-branch PR_BODY=$(printf 'Closes #42\nCloses #43\n')
+    # A name that only begins like a batch is an ordinary branch.
+    BRANCH_PR=batch-fix/ordinary PR_BODY=$(printf 'Closes #42\nCloses #43\n')
     run_project done
     # The body follows the same rules as the commits.
     PR_BODY=$(printf 'Discloses #43.\nCloses owner/other#43\nfixowner/current#43\nfix:Owner/Current#42\nCloses #43\n')
     run_project done
     echo 'PASS: an ordinary merge into the default branch moves its one issue'
+
+    # Opening a lane PR or a batch PR moves its one issue, as for any other PR.
+    ACTION=opened MERGED=false PR_BODY='Closes #42'
+    BASE_PR=batch/m12 BRANCH_PR=fix/lane
+    run_project verifying
+    BASE_PR=trunk BRANCH_PR=batch/m12
+    run_project verifying
+    ACTION=closed MERGED=true
+    echo 'PASS: opened lane and batch pull requests behave like any other'
 
     # The body of the batch PR names an issue that no commit closes.
     BRANCH_PR=batch/m12 PR_BODY='Closes #59'
