@@ -207,8 +207,8 @@ parent for `--commit`, `HEAD` for `--uncommitted`. A change therefore cannot
 rewrite the instructions that review it: editing `docs/review-guidelines.md`
 or `[review_guidelines]` on the branch takes effect for the *next* branch,
 once it has merged. The policy reader is materialized from the same revision
-(`scripts/devflow-policy.mjs` here; the vendored `dev-flow-support` copy in a
-generated repository), for the same reason. A reader that predates the table
+(harmon-init's own reader in harmon-init; the vendored `dev-flow-support` copy
+in a generated repository), for the same reason. A reader that predates the table
 ignores it — the pinned harmon-devkit reader does until
 evanharmon1/harmon-devkit#1289 is released and pinned — and the finder then
 falls back to the conventional path at that revision, so the table can ship

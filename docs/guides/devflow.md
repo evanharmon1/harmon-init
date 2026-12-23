@@ -19,8 +19,8 @@ at an interpretation. The frozen `.devflow-conformance-v1.json` remains a v1
 compatibility artifact. `.devflow-conformance-v2.json` is the corpus for v2
 readers.
 
-The reference reader is `scripts/devflow-policy.mjs` (where a repository carries
-one; it reads schema v2 only). A generated repository has the vendored reader at
+harmon-init has its own reference reader, which reads schema v2 only and does
+not ship. A generated repository has the vendored reader at
 `.claude/skills/dev-flow-support/assets/devflow-policy.mjs` only after
 `task sync:skills` vendors the `universal` category (`use_skills_sync`); a fresh
 render does not contain it. Each reader parses TOML, accepts
@@ -36,7 +36,7 @@ authorized `tier:<role>:*` labels (`--tier-labels`), the issue's classification
 and stored Tier (`--risk`, `--complexity`, `--stored-tier`), and any pin (`--pinned-tier` with
 `--pin-marker-trusted` / `--pin-value-trusted`). The reader owns the order those
 resolve in, not the trust decisions behind them.
-`scripts/test-devflow-config.sh` checks both dogfood copies and exercises the
+harmon-init's own tests check both dogfood copies and exercise the
 reader. Generated repositories receive the declarative policy and schema; the
 reader is distributed separately at a pinned harmon-devkit release.
 
@@ -73,9 +73,8 @@ lists targets the way `task --list` does.
 
 This section describes the vendored `dev-flow-support` reader
 (`.claude/skills/dev-flow-support/assets/devflow-policy.mjs`) at harmon-devkit
-`v0.84.0` — a repository's own reference reader `scripts/devflow-policy.mjs`,
-where one exists, reads v2 only. At `v0.84.0`, that vendored reader and
-harmon-devkit's own
+`v0.84.0` — harmon-init's own reference reader reads v2 only. At `v0.84.0`,
+that vendored reader and harmon-devkit's own
 [`.devflow.schema.json`](https://github.com/evanharmon1/harmon-devkit/blob/v0.84.0/.devflow.schema.json)
 also accept `schema_version = 3`, the shape in
 [`specs/dev-flow-v3.md`](https://github.com/evanharmon1/harmon-devkit/blob/v0.84.0/specs/dev-flow-v3.md)
@@ -526,16 +525,15 @@ Both v2 and v3 check whether the strategy fits the numeric limits; consumers
 report the incompatibility rather than substitute another topology or widen the
 envelope. For `lead-and-workers`, v2 counts the lane lead while v3 excludes it
 from both limits; for `independent-proposals`, both versions count every
-proposer and add one run only for synthesis. For v2, the repository's own
-reference reader (`scripts/devflow-policy.mjs`) checks council's
+proposer and add one run only for synthesis. For v2, harmon-init's own
+reference reader, which does not ship, checks council's
 distinct-family requirement against the configured implementation pool, the
 implementer role's eligible families and tier, and the registry; the vendored
 `dev-flow-support` reader counts only fixed-family harnesses in the
 implement-stage pool and checks neither the implementer's eligible families nor
 tier. V3 does not yet check that requirement. Confidence passes spend the rounds
-envelope rather than decrementing implementation breadth. The repository's own
-reference reader (`scripts/devflow-policy.mjs`, not shipped to generated
-repositories) still enforces a numeric retry allowance covering each configured
+envelope rather than decrementing implementation breadth. harmon-init's own
+reference reader still enforces a numeric retry allowance covering each configured
 primary finder's one retry for v2; the vendored `dev-flow-support` reader
 excludes confidence passes from that check for both v2 and v3.
 
@@ -652,7 +650,7 @@ read the same text. All four keys are optional and every value is a string:
 
 Unknown keys are refused. The table cannot be named `[review]`: a non-empty
 `[review]` table is a v1 marker, and a v2 file carrying one is refused as
-mixed. The reference reader (`scripts/devflow-policy.mjs`, where present) validates
+mixed. harmon-init's own reference reader validates
 this table, never opens the file, projects it as `review_guidelines` in its
 JSON (every key present, unset keys `null`; the whole object `null` when the
 table is absent), and names the source on its `review guidelines:` text line.
