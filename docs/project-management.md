@@ -1004,13 +1004,14 @@ carrying both `tier:local` and `tier:micro` to the spelling the repository's
 name the code of those Dev Loop stages. Where a pull request stands is
 `stage:integration` or `needs-review`; external services are `layer:integration`.
 
-1. Look at the issues that carry each of these four names. If one means
-   something else here, leave it alone and give the registry entry another
-   value.
-2. Rename each old label in place, in the same sitting as merging the change
-   that brings the new names and before anyone runs `task setup:github-labels`.
-   The scheduled classification job marks issues with an unknown area as
-   untriaged, and setup creates the new names, which blocks the rename.
+1. Look at the issues and pull requests that carry each of these four names. If
+   one means something else here, leave it alone and give the registry entry
+   another value.
+2. Rename each old label in place, in the same sitting as merging the new
+   registry and before `task setup:github-labels`. The scheduled classification
+   job marks issues with an unknown area as untriaged. Setup, or a
+   `standardize-repo` update before its pull request, creates the new names and
+   blocks the rename; then use step 3.
 
    ```bash
    gh label edit area:gauntlet --repo <owner/repo> --name area:review
@@ -1019,9 +1020,9 @@ name the code of those Dev Loop stages. Where a pull request stands is
 
 3. Where both names exist, use guarded maintenance: `--prune` with
    `--migrate area:gauntlet=area:review` and
-   `--migrate area:shepherd=area:integration`. A leftover `area:codex` moves the
-   same way, with `--migrate area:codex=area:review`. After either step, edit
-   the `Collector scope:` line of any open P3 collector that names an old area.
+   `--migrate area:shepherd=area:integration`; for a leftover `area:codex`,
+   `--migrate area:codex=area:review`. After either step, edit the
+   `Collector scope:` line of open P3 collectors naming an old area.
 
 **Fixed legacy mappings are authoritative.** Use the association-migration path
 for these fixed sources: `agent:claude-code` → `claim:claude`,
