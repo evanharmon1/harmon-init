@@ -570,13 +570,22 @@ bound_stderr_lines() {
     # callers are told to read growing output as "still running, not hung"
     # (docs/guides/codex-review.md), which a block-buffered filter would break.
     LC_ALL=C awk -v max="$MAX_STDERR_BYTES" -v by_chunk="$by_chunk" '
-        function relay(line) {
-            if (length(line) > max) {
-                printf "%s... [%d-byte line truncated by codex-review.sh; set CODEX_REVIEW_MAX_STDERR_BYTES=0 for the full text]\n", substr(line, 1, max), length(line)
+        # Only the part of a line that can be printed is kept, with its full size.
+        # Joining a long line from its chunks would copy all of it every time.
+        function add(text) {
+            size += length(text)
+            room = max - length(line)
+            line = line (length(text) > room ? substr(text, 1, room) : text)
+        }
+        function end_line() {
+            if (size > max) {
+                printf "%s... [%d-byte line truncated by codex-review.sh; set CODEX_REVIEW_MAX_STDERR_BYTES=0 for the full text]\n", line, size
             } else {
                 print line
             }
             fflush()
+            line = ""
+            size = 0
         }
         BEGIN {
             # The dot marks the end of a chunk: what stands before it on the
@@ -585,20 +594,24 @@ bound_stderr_lines() {
             chunk = "dd bs=65536 count=1 2>/dev/null; echo ."
             while (by_chunk) {
                 lines = 0
-                while ((chunk | getline line) > 0) {
+                while ((chunk | getline text) > 0) {
                     if (lines++) {
-                        relay(begun last)
-                        begun = ""
+                        add(last)
+                        end_line()
                     }
-                    last = line
+                    last = text
                 }
                 close(chunk)
                 if (lines == 0 || (lines == 1 && last == ".")) break
-                begun = begun substr(last, 1, length(last) - 1)
+                add(substr(last, 1, length(last) - 1))
             }
-            if (begun != "") relay(begun)
         }
-        { relay($0) }
+        # If dd stopped in the middle of a line, its rest is the first line here.
+        {
+            add($0)
+            end_line()
+        }
+        END { if (size) end_line() }
     '
 }
 

@@ -2179,6 +2179,8 @@ awk 'function x(n, s) { while (length(s) < n) s = s "0123456789abcdef"; return s
     BEGIN { printf "%s\nshort\n%s\n%s\n\n\n.\nend\r\n", x(200000), x(4096), x(1025) }' >"${test_tmp}/bound-in"
 printf 'nul \000 byte\nno line break.' >>"${test_tmp}/bound-in"
 export bound_in="${test_tmp}/bound-in"
+real_dd="$(command -v dd)" || true
+export real_dd dd_broken="${test_tmp}/dd-broken"
 marker='line truncated by codex-review.sh; set CODEX_REVIEW_MAX_STDERR_BYTES=0 for the full text]'
 head_1024="$(head -c 1024 "$bound_in")"
 {
@@ -2221,6 +2223,25 @@ for bound_awk in "${bound_awks[@]}"; do
         cmp "${test_tmp}/bound-all" "${test_tmp}/bound-got" || fail "${bound_awk}: the bounded stderr changed"
         rm -f "${test_tmp}/bin/dd"
     done
+
+    echo "==> stderr bound: a line stays whole when dd stops working inside it (${bound_awk})"
+    rm -f "$dd_broken"
+    cat >"${test_tmp}/bin/dd" <<'DDSTUB'
+#!/bin/sh
+# Works until it has passed on a chunk that ends inside a line, then fails.
+[ ! -e "$dd_broken" ] || exit 1
+"$real_dd" "$@" >"${dd_broken}.chunk"
+cat "${dd_broken}.chunk"
+[ -z "$(tail -c 1 "${dd_broken}.chunk")" ] || : >"$dd_broken"
+DDSTUB
+    chmod +x "${test_tmp}/bin/dd"
+    STUB_DO='printf "begun, " >&2; sleep 0.5; printf "and ended\nno line break" >&2' \
+        assert_effort "dd that stops (${bound_awk})" "$(start_banner 'reasoning effort: high')" high high
+    [ "$(tail -n 4 "$big_err" | sed '$d')" = $'Review the changes\nbegun, and ended\nno line break' ] ||
+        fail "${bound_awk}: the line that dd left unfinished did not stay whole: $(tail -n 5 "$big_err")"
+    [ -e "$dd_broken" ] || ! [ "$bound_awk" -ef "$real_mawk" ] ||
+        fail "${bound_awk}: dd never stopped inside a line, so the case proves nothing"
+    rm -f "${test_tmp}/bin/dd"
 done
 rm -f "${test_tmp}/bin/awk"
 
@@ -2352,4 +2373,4 @@ if out="$(CLAUDE_CONFIG_DIR="${fake_claude}2" CLAUDE_PLUGIN_DATA="${test_tmp}/pl
 fi
 grep -q "non-interactive" <<<"$out" || fail "missing non-interactive disable refusal message: $out"
 
-echo "codex-review + codex-gate guards OK ($((93 + 3 * ${#bound_awks[@]} + standardize_cases + selection_cases)) cases)"
+echo "codex-review + codex-gate guards OK ($((93 + 4 * ${#bound_awks[@]} + standardize_cases + selection_cases)) cases)"
