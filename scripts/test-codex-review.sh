@@ -2135,16 +2135,26 @@ export real_awk
 cat >"${test_tmp}/bin/awk" <<'AWKSTUB'
 #!/usr/bin/env bash
 case "$*" in
-*'truncated by codex-review.sh'*) cat >/dev/null && exit 3 ;;
+*'truncated by codex-review.sh'*)
+    input="$(cat)"
+    case "$input" in *"$STUB_AWK_FAILS_ON"*) exit 3 ;; esac
+    printf '%s\n' "$input" | "$real_awk" "$@"
+    exit
+    ;;
 esac
 exec "$real_awk" "$@"
 AWKSTUB
 chmod +x "${test_tmp}/bin/awk"
-status=0
-STUB_STDERR="$(start_banner 'reasoning effort: high')" \
-    ./scripts/codex-review.sh review --uncommitted >/dev/null 2>&1 || status=$?
+# The runner filters each banner line on its own and the rest in one piece, so
+# the filter fails in one place at a time: on a banner line, then after it.
+for fails_on in 'session id: ' 'Review the changes'; do
+    status=0
+    STUB_AWK_FAILS_ON="$fails_on" STUB_STDERR="$(start_banner 'reasoning effort: high')" \
+        ./scripts/codex-review.sh review --uncommitted >/dev/null 2>"$big_err" || status=$?
+    [ "$status" -eq 3 ] || fail "filter that fails on '${fails_on}': its exit status was lost (got ${status}, want 3)"
+    tail -n 1 "$big_err" | grep -q "$effort_line" || fail "filter that fails on '${fails_on}': the report is missing"
+done
 rm -f "${test_tmp}/bin/awk"
-[ "$status" -eq 3 ] || fail "the filter's exit status was lost (got ${status}, want 3)"
 
 echo "==> effort: with the bound off a line arrives while Codex still runs"
 rm -f "$effort_seen"
