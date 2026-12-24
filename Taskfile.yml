@@ -151,6 +151,7 @@ tasks:
       - task: test:status
       - task: test:gh-scopes
       - task: test:related-repos
+      - task: test:agent-access
       - task: test:setup-remote
       - task: test:reconcile-toolchain
       - task: test:web-identity
@@ -763,6 +764,11 @@ tasks:
     desc: Unit-test the related-repo bootstrap fallback and idempotency (stubbed gh/git, no network)
     cmds:
       - ./scripts/test-bootstrap-related-repos.sh
+
+  test:agent-access:
+    desc: Unit-test the agent access sync for related repos (temporary fixtures, no network)
+    cmds:
+      - ./scripts/test-sync-agent-access.sh
 
   test:setup-remote:
     desc: Unit-test task setup:remote — idempotency, the lefthook shim, sibling clone/fetch cases, and the SessionStart wrapper (stubbed tools, no network)
@@ -1446,6 +1452,11 @@ tasks:
     interactive: true
     cmds:
       - ./scripts/status.sh env
+
+  sync:agent-access:
+    desc: Give the coding agents read and write access to the repos in .devcontainer/related-repos.txt
+    cmds:
+      - ./scripts/sync-agent-access.sh
 
   devcontainer:rebuild:
     desc: Recreate a devcontainer on the host (default dev; pass dev, bot, or agent)

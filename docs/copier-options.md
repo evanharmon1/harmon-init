@@ -258,13 +258,14 @@ Not answers — copier's own configuration, all in `copier.yml`.
 | `_envops` | `[[ ]]` / `[% %]` / `[# #]`, `trim_blocks`, `lstrip_blocks` — so Actions `${{ }}`, go-task `{{.VAR}}`, and lefthook `{staged_files}` appear verbatim with zero escaping |
 | `_secret_questions` | `password`, `key` — excluded from the answers file. **Neither is a defined question today**; it is a pre-emptive filter |
 | `_skip_if_exists` | 6 entries — see [Consumer-owned files](#consumer-owned-files) |
-| `_tasks` | 7 post-generation commands |
+| `_tasks` | 8 post-generation commands |
 
-### `_tasks` (7)
+### `_tasks` (8)
 
 | Command | Gate |
 |---|---|
 | `[ -d .git ] \|\| git init -b main` | `git_init and _copier_operation == 'copy'` |
+| `bash scripts/sync-agent-access.sh` (agent access to the related repos; only warns on failure) | `devcontainer and _copier_operation == 'copy'` |
 | scaffold commit (guarded on `HEAD` not existing) | `git_init and _copier_operation == 'copy'` |
 | `gh repo create --private --source=. --push` (guarded on no `origin`) | `git_init and github_remote_create and _copier_operation == 'copy'` |
 | `task install` | `run_task_install` — **the one ungated task**; re-running it on update refreshes brew deps + lefthook hooks |
