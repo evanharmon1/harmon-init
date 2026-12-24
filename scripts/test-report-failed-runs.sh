@@ -74,10 +74,11 @@ found="$(complaints "$repo")"
 [ -z "$found" ] || fail "$found"
 pass
 
-# Only the template repository has template/. There, a name in the list must be
-# rendered under exactly the condition that renders its workflow file.
+# Only in harmon-init, which its answers file marks: another repository may have
+# a template/ too. A name in the template's list must be rendered under exactly
+# the condition that renders its workflow file.
 template="$repo/template/.github/workflows"
-if [ -d "$template" ]; then
+if [ -f "$repo/.dogfood-answers.yml" ]; then
     case_name="the template's list follows the conditions of its workflow files"
     checked=0
     for file in "$template"/*; do
