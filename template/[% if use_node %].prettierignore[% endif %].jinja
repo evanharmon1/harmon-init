@@ -49,9 +49,10 @@ specs/*/
 # release-please owns CHANGELOG.md (writes double blanks Prettier would strip).
 CHANGELOG.md
 
-# Config JSON Prettier can't cleanly own: JSONC (devcontainer) and templated
-# JSON whose rendered structure differs from Prettier's. Validity is checked by
-# lint:hygiene (JSON parse), so they don't need Prettier formatting too.
+# Config JSON Prettier can't cleanly own: JSONC (devcontainer) and templated or
+# script-written JSON whose structure differs from Prettier's. Validity is checked
+# by lint:hygiene (JSON parse), so they don't need Prettier formatting too.
 .devcontainer/
 renovate.json
 .github/github-app-manifest.json
+.gemini/settings.json
