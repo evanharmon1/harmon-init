@@ -168,6 +168,7 @@ tasks:
       - task: test:claude-workflow-result
       - task: test:release-title
       - task: test:claim-release-merged
+      - task: test:report-failed-runs
       - task: test:setup-github
       - task: test:setup-github-project
       - task: test:classification-reconcile
@@ -848,6 +849,11 @@ tasks:
     desc: Unit-test terminal delivery claim release and review cleanup (offline, stubbed gh)
     cmds:
       - ./scripts/test-claim-release-merged.sh
+
+  test:report-failed-runs:
+    desc: Test the failed-run report, and that it watches every scheduled workflow and the build (offline, stubbed gh)
+    cmds:
+      - ./scripts/test-report-failed-runs.sh
 
   test:setup-github:
     desc: Unit-test repository-setting outcomes and failure propagation (stubbed gh, no network)

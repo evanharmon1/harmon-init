@@ -159,6 +159,7 @@ split. Matrix variants inherit their job's class. Pinned placement is an excepti
 | `project-automation.yml` | `project-automation-verify` | default | Aggregate check |
 | `classification-event.yml` | `reconcile` | isolated | Reusable-workflow caller; no `runs-on`, inherits callee placement |
 | `classification-reconcile.yml` | `reconcile` | isolated | API-only classification automation |
+| `report-failed-runs.yml` | `report` | isolated | API-only issue automation with `issues: write` |
 | `closing-keywords.yml` | `closing-keywords` | isolated | API automation parsing issue/PR bodies |
 | `close-milestone-on-release.yml` | `close-milestone` | isolated | API-only milestone automation |
 | `release-content-guard.yml` | `guard` | isolated | Parses attacker-writable PR title/body |
