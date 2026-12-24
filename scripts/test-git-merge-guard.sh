@@ -481,9 +481,11 @@ same_answer "git-merge-guard: merge/pull would land on" "$guard" "$r" 'git merge
 FOREMAN_DEVCONTAINER=bot same_answer silent "$guard" "$r" 'git merge feat'
 helper_start "${tmp}/failed-guard.py"
 same_answer rc29 "${tmp}/failed-guard.py" "$r" command
-# A guard that prints what reached it: the payload byte for byte, every
-# variable the shell exports, and the working directory. The shell sets `_`
-# itself for each program it starts.
+# A guard that prints what reached it: the payload byte for byte, the working
+# directory, and the two variables that the calls below set. It looks at no
+# other variable: a failure prints what the probe saw, which must not put a
+# caller's credentials into a log, and a `python3` that is a shim, or the
+# interpreter itself, may change others (PATH, LC_CTYPE) for a real process.
 probe_guard="${tmp}/probe-guard.py"
 cat >"$probe_guard" <<'PY'
 import json
@@ -491,18 +493,15 @@ import os
 import sys
 
 if __name__ == "__main__":
-    names = [name for name in os.environ["PROBE_NAMES"].split() if name != "_"]
     print(json.dumps({
         "payload": sys.stdin.buffer.read().decode(),
-        "environment": {name: os.environ.get(name) for name in names},
+        "environment": {name: os.environ.get(name) for name in ("PROBE_VALUE", "GH_HOST")},
         "cwd": os.getcwd(),
         "argv": sys.argv,
     }))
 PY
 probe_command=$'printf "%s\\n" \'a\tb\' | cat # \xc3\xa9\xe2\x82\xac\nsecond line \\ end\n'
 helper_start "$probe_guard"
-export PROBE_NAMES
-PROBE_NAMES="PROBE_VALUE GH_HOST $(compgen -e)"
 start_dir=$PWD
 cd "${r}/wt"
 PROBE_VALUE=$'two\nlines = \xc3\xa9' GH_HOST='' same_answer unexpected: "$probe_guard" "$r" "$probe_command"
@@ -512,7 +511,6 @@ cd "$start_dir"
 same_answer unexpected: "$probe_guard" "$r" "$probe_command"
 [[ $decision == *'"PROBE_VALUE": null, "GH_HOST": null'* ]] ||
     helper_fail "a case saw the environment of the one before it: ${decision}"
-unset PROBE_NAMES
 
 echo "==> a guard helper that hangs or dies stops the test"
 printf 'import time\nif __name__ == "__main__":\n    time.sleep(300)\n' >"${tmp}/hanging-guard.py"
@@ -526,8 +524,18 @@ helper_case_seconds=60
 helper_start "$guard"
 kill "$helper_pid"
 wait "$helper_pid" 2>/dev/null || true
-if (decide "$guard" "$r" 'git merge feat') 2>/dev/null; then
-    echo "TEST FAIL: a dead guard helper produced a decision" >&2
+# A subshell drops the PIPE trap that the matrix runs under. Without it the write
+# would kill the subshell, and the report of helper_fail would go untested.
+if gone="$(
+    trap : PIPE
+    decide "$guard" "$r" 'git merge feat' 2>&1
+)"; then
+    gone_rc=0
+else
+    gone_rc=$?
+fi
+if [[ $gone_rc -ne 1 || $gone != *'TEST FAIL: guard helper: is gone'* ]]; then
+    echo "TEST FAIL: a dead guard helper gave status ${gone_rc} and '${gone}', not 1 and the report that it is gone" >&2
     exit 1
 fi
 
