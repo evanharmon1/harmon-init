@@ -2000,10 +2000,12 @@ grep -q "integer expression expected" "$big_err" && fail "shell arithmetic error
 # record and blocks a pass without it (harmon-init#2310). The effort may come
 # from Codex's start banner only: this very file is text a review can quote.
 effort_line='^Codex reasoning effort: requested='
-# The banner Codex 0.172.0 prints, with the given text as its effort line(s).
+# The banner Codex 0.172.0 prints, with the given text as its effort line(s),
+# and the first speaker after it. The banner is lines 1 to 11, the effort line 8.
 start_banner() {
     printf '%s\n' 'OpenAI Codex v0.172.0' '--------' 'workdir: /work' 'model: gpt-6.2-sol' \
-        'sandbox: read-only' "$1" 'reasoning summaries: none' '--------' 'user' 'Review the changes'
+        'provider: openai' 'approval: on-request' 'sandbox: read-only' "$1" 'reasoning summaries: none' \
+        'session id: 01a2a5db-c495-7fa3-bec8-257e7e30ac0b' '--------' 'user' 'Review the changes'
 }
 # assert_effort <what> <stderr text> <requested> <effective> [<codex exit status>]
 # Checks the whole report: the exact line, once, as the last line of stderr; the
@@ -2043,10 +2045,15 @@ assert_effort 'no output at all' '' high unknown
 assert_effort 'banner without an effort line' "$(start_banner 'provider: openai')" high unknown
 assert_effort 'level the record has no value for' "$(start_banner 'reasoning effort: minimal')" high unknown
 assert_effort 'level with trailing text' "$(start_banner 'reasoning effort: high (default)')" high unknown
-assert_effort 'banner cut off before its end' "$(start_banner 'reasoning effort: high' | sed 8d)" high unknown
-assert_effort 'stream that ends inside the banner' "$(start_banner 'reasoning effort: high' | sed '7,$d')" high unknown
-assert_effort 'banner that starts after 40 lines' \
-    "$(awk 'BEGIN { while (n++ < 40) print "narration" }')"$'\n'"$(start_banner 'reasoning effort: high')" high unknown
+assert_effort 'banner cut off before its end' "$(start_banner 'reasoning effort: high' | sed 11d)" high unknown
+assert_effort 'stream that ends inside the banner' "$(start_banner 'reasoning effort: high' | sed '9,$d')" high unknown
+
+echo "==> effort: a banner counts when it ends within the first 200 lines"
+narration="$(awk 'BEGIN { while (n++ < 189) print "narration" }')"
+assert_effort 'banner that ends at line 200' \
+    "${narration}"$'\n'"$(start_banner 'reasoning effort: high')" high high
+assert_effort 'banner that ends at line 201' \
+    "${narration}"$'\nnarration\n'"$(start_banner 'reasoning effort: high')" high unknown
 
 echo "==> effort: two different values are unknown, one value repeated is not"
 assert_effort 'conflict, requested value first' \

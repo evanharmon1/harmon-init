@@ -574,14 +574,14 @@ bound_stderr_lines() {
 #
 # The effort comes only from a complete start banner: the block between two
 # dashed lines under the "OpenAI Codex" title. The first speaker line ends the
-# search, because everything after it can quote a banner, and so does line 40:
-# the banner of 0.172.0 ends at line 12, and the shell reads slowly. `read` takes
-# no more than its line from a pipe, so the filter gets the rest untouched. The
-# report is best effort, in a subshell so that not even a signal changes the
-# status.
+# search, because everything after it can quote a banner, and so does line 200,
+# because the shell reads slowly. The banner of 0.172.0 ends at line 11, but with
+# RUST_LOG=trace it starts at line 113. `read` takes no more than its line from a
+# pipe, so the filter gets the rest untouched. The report is best effort, in a
+# subshell so that not even a signal changes the status.
 relay_stderr() {
     local line previous="" banner="" effort="" from=banner matched=false eol=$'\n' status=0 count=0
-    while [ "$banner" != over ] && [ -n "$eol" ] && [ "$status" -eq 0 ] && [ $((count += 1)) -le 40 ]; do
+    while [ "$banner" != over ] && [ -n "$eol" ] && [ "$status" -eq 0 ] && [ $((count += 1)) -le 200 ]; do
         IFS= read -r line || eol=""
         printf '%s%s' "$line" "$eol" | bound_stderr_lines || status=$?
         line="${line%$'\r'}"
