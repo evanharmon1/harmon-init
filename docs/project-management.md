@@ -308,11 +308,12 @@ What is automated, and by which of the three:
 |---|---|---|
 | Item added to the project | **Inbox** | built-in workflow |
 | PR opened / pushed to / reopened | **Verifying** | Actions (`project-automation.yml`) |
-| Build run completes without failing for the unique, current same-repository open PR | **Ready to Merge** when approved; otherwise **In Review** | Actions (`project-automation.yml`) — any conclusion outside `failure`/`cancelled`/`timed_out`/`action_required` counts, so `skipped`, `neutral` and `startup_failure` advance the card |
-| Build run concludes `failure`, `cancelled`, `timed_out` or `action_required` for the unique, current same-repository open PR | **Verifying** (stays) | Actions (`project-automation.yml`) |
+| The `pull_request` runs of Build on the head commit of the unique, current same-repository open PR complete without failing | **Ready to Merge** when approved; otherwise **In Review** | Actions (`project-automation.yml`) — push and manual runs on that commit do not count; any conclusion outside `failure`/`cancelled`/`timed_out`/`action_required` counts, so `skipped`, `neutral` and `startup_failure` advance the card |
+| One of the `pull_request` runs of Build on that head commit concludes `failure`, `cancelled`, `timed_out` or `action_required` | **Verifying** (stays) | Actions (`project-automation.yml`) |
 | Build completion is obsolete, closed, foreign or ambiguous | *(nothing)* | Actions (`project-automation.yml`) skips it rather than overwriting the current PR's status |
 | Review submitted as approved | **Ready to Merge** | Actions (`project-automation.yml`) — only when the PR's `reviewDecision` is `APPROVED`; head repo and reviewer association are pre-filters |
-| PR merged | **Done** | Actions (`project-automation.yml`) + built-in |
+| PR merged into the default branch | **Done** | Actions (`project-automation.yml`) + built-in |
+| PR merged into any other branch, such as a lane PR into `batch/**` | *(nothing)* on its issue's card | Actions (`project-automation.yml`) skips it: the work has not reached the default branch |
 | Issue closed, for any reason | *(nothing)* | not automated — see below |
 | PR closed unmerged | *(nothing)* | deliberately not automated |
 | 90 days in Done | **auto-archived** off the board | built-in auto-archive (not a `Status`) |
@@ -336,8 +337,11 @@ The Actions half is `.github/workflows/project-automation.yml`, which is
 generated **for organization repos only** — a personal-account board has no
 org project for the CI App to write, so there the built-ins plus the claim
 lifecycle are the whole story. It resolves the issue from the PR's
-`claude/issue-N` branch name or a `Closes` / `Fixes` / `Resolves` reference in
-the PR body.
+`claude/issue-N` branch name or the first reference in the PR body that closes an
+issue of this repository, with any closing keyword (`Closes #N`, `fixed #N`).
+A merged batch PR moves every issue that its commits close. The closing keyword
+has to be in the lane's commit: an issue that only the lane's branch name or PR
+body names is not moved.
 
 **Only this repository's own branches move the board.** The branch name is the
 routing key and its author chooses it, so a fork pushing `claude/issue-N` would
