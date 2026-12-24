@@ -27,3 +27,10 @@
 # Examples — uncomment and edit:
 #   your-org/shared-libs
 #   your-org/api@main
+
+# Defaults: the template this repository was generated from, and the source of
+# its shared skills. Both are public, so they clone without a login. Delete
+# either line if this repository does not need it, but keep the file: the next
+# `copier update` creates a deleted file again.
+evanharmon1/harmon-init
+evanharmon1/harmon-devkit

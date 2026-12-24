@@ -3280,6 +3280,11 @@ else
             err "README rendered the personal Coder badge with no captured URI"
     fi
     [ -d .devcontainer ] || err ".devcontainer/ missing (devcontainer on for profile '$profile')"
+    # A first scaffold lists the template source and the skills source, and
+    # nothing else, as deletable defaults (#2346).
+    related_active="$(grep -Ev '^[[:space:]]*(#|$)' .devcontainer/related-repos.txt | sort || true)"
+    [ "$related_active" = $'evanharmon1/harmon-devkit\nevanharmon1/harmon-init' ] ||
+        err ".devcontainer/related-repos.txt must list exactly harmon-init and harmon-devkit; active entries: ${related_active:-none}"
     [ -x scripts/devcontainer-assert.sh ] || err "scripts/devcontainer-assert.sh missing or not executable"
     [ -x scripts/devcontainer-smoke.sh ] || err "scripts/devcontainer-smoke.sh missing or not executable"
     if [ "$profile" = "full" ]; then

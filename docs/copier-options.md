@@ -379,7 +379,7 @@ block introducing `_skip_if_exists` and beside each entry:
 | `CHANGELOG.md` | release-please owns it; template merges would fight it |
 | `*.code-workspace` | Generated once with a random peacock color, then tracked — regenerating churns it on every update |
 | `.github/CODEOWNERS` | Encodes real access control; the template renders only `* @code_owner`, so an unfrozen copy would silently **drop** additional owners on adopt |
-| `.devcontainer/related-repos.txt` | The repo's curated sibling list; the scripts stay template-owned, the list does not |
+| `.devcontainer/related-repos.txt` | The repo's curated sibling list; the scripts stay template-owned, the list does not. A first scaffold lists `evanharmon1/harmon-init` and `evanharmon1/harmon-devkit` by default; delete either line to remove it, but keep the file, because the next `copier update` creates a deleted file again |
 | `.release-please-manifest.json` | release-please state (current released version), not template content — an unfrozen copy conflicts on every update |
 | `.security-audit-allowances.json` | Reviewed, expiring Node audit exceptions belong to the consumer; seeded empty once |
 
