@@ -8,6 +8,35 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.26.0](https://github.com/evanharmon1/harmon-init/compare/v5.25.0...v5.26.0) (2026-12-24)
+
+
+### Features
+
+* **agent-registry:** register Opus 5.6 and Sonnet 5.6 as the current Claude versions ([#2341](https://github.com/evanharmon1/harmon-init/issues/2341)) ([d85154d](https://github.com/evanharmon1/harmon-init/commit/d85154d14b6b3cd8d1586d80f2e4938bdd2753c2))
+* **ci:** judge each landing commit in the release-title and closing guards ([#2318](https://github.com/evanharmon1/harmon-init/issues/2318)) ([56903d4](https://github.com/evanharmon1/harmon-init/commit/56903d4b6087f6d6b8680475b1777ad6ae368365))
+* **ci:** run build, test and security workflows for pull requests into batch branches ([#2317](https://github.com/evanharmon1/harmon-init/issues/2317)) ([09ac932](https://github.com/evanharmon1/harmon-init/commit/09ac9325c378667c5f482c81b59685b6719a9e78))
+* **devflow-policy:** check .devflow.toml in every generated repository that vendors the skills ([#2328](https://github.com/evanharmon1/harmon-init/issues/2328)) ([5f39126](https://github.com/evanharmon1/harmon-init/commit/5f391261f516f4c584eac6c274d00723584b2a62))
+* **labels:** rename the gauntlet area to review and add the integration area ([#2329](https://github.com/evanharmon1/harmon-init/issues/2329)) ([6f4345a](https://github.com/evanharmon1/harmon-init/commit/6f4345a3563fb60b0e5eea0b55c3ea7ec8f16ef8))
+
+
+### Bug Fixes
+
+* **agent-registry:** recognize a clean Claude review and tighten finder validation ([#2337](https://github.com/evanharmon1/harmon-init/issues/2337)) ([625a103](https://github.com/evanharmon1/harmon-init/commit/625a1031b6509bb3bd7312c7fa0be30fb59fa5f1))
+* **codex-review:** include the scoped diff in the review prompt ([#2323](https://github.com/evanharmon1/harmon-init/issues/2323)) ([8941083](https://github.com/evanharmon1/harmon-init/commit/8941083961d06279146304154c2d023a60abc7d6))
+* **codex:** move the shipped Codex model pins off retired and unlisted ids ([#2342](https://github.com/evanharmon1/harmon-init/issues/2342)) ([96b7f66](https://github.com/evanharmon1/harmon-init/commit/96b7f66384804e175026e25cd5fcee3e0c1968b9))
+* **labels:** define the stage and activity labels the dev-flow skill writes ([#2322](https://github.com/evanharmon1/harmon-init/issues/2322)) ([e280636](https://github.com/evanharmon1/harmon-init/commit/e2806369cf12e9fcc0968f4a7f90e3786e6495b8))
+* **project-automation:** move cards to done only when the work reaches the default branch ([#2344](https://github.com/evanharmon1/harmon-init/issues/2344)) ([9226b29](https://github.com/evanharmon1/harmon-init/commit/9226b29f0a8f90a4d51c79a2501ebdd855a2e8bf))
+* **project-management:** say how an implementer model outside the registry is recorded ([#2325](https://github.com/evanharmon1/harmon-init/issues/2325)) ([3ca092c](https://github.com/evanharmon1/harmon-init/commit/3ca092c4a85065e7ef7b240c9899a8bd8eed8895))
+* **template:** raise the domutils security floor for GHSA-42h4-gpjh-8xhf ([#2327](https://github.com/evanharmon1/harmon-init/issues/2327)) ([6d546c4](https://github.com/evanharmon1/harmon-init/commit/6d546c47ef48def35d77d6004d46973cf53a9d7b)), refs [#2326](https://github.com/evanharmon1/harmon-init/issues/2326)
+* **template:** stop naming script paths that generated repositories do not have ([#2330](https://github.com/evanharmon1/harmon-init/issues/2330)) ([b11e346](https://github.com/evanharmon1/harmon-init/commit/b11e346813859a8a637ad008d1c13debefa25b70))
+* **template:** stop shipping the policy conformance files without their runner ([#2338](https://github.com/evanharmon1/harmon-init/issues/2338)) ([220d91f](https://github.com/evanharmon1/harmon-init/commit/220d91f193de69438e41c68c7cdf3bc617b2f237))
+
+
+### Performance Improvements
+
+* **hooks:** skip the pre-push template test when it already passed on the same tree ([#2345](https://github.com/evanharmon1/harmon-init/issues/2345)) ([750aeda](https://github.com/evanharmon1/harmon-init/commit/750aedadf4e07b5abf211148f4d35da476f407c7))
+
 ## [5.25.0](https://github.com/evanharmon1/harmon-init/compare/v5.24.0...v5.25.0) (2026-12-21)
 
 
