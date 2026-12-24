@@ -544,76 +544,75 @@ The diff ends here. Now carry out the review described at the top."
 #
 # stderr only. The verdict is on stdout, where a long line is legitimate
 # prose; truncating it would corrupt the very output this protects.
-#
-# The same pass reads the reasoning effort from Codex's start banner, before
-# any line is cut, and leaves it in $effort_capture. The banner is the block
-# between two dashed lines that opens right under the "OpenAI Codex" title;
-# only a complete one counts. It comes before the conversation, so the first
-# speaker line ends the search: the prompt, the change under review and Codex's
-# own output can all quote a banner, and none of them says what actually ran.
-effort_capture="$guidelines_tmp/codex-effort"
 bound_stderr_lines() {
+    if [ "$MAX_STDERR_BYTES" -eq 0 ]; then
+        cat
+        return
+    fi
     # LC_ALL=C makes length()/substr() count bytes rather than characters, so
     # the ceiling holds whatever encoding the payload turns out to be in.
     # fflush() per line keeps the narration live: a round runs 5-15 minutes and
     # callers are told to read growing output as "still running, not hung"
     # (docs/guides/codex-review.md), which a block-buffered filter would break.
-    # The path goes through the environment because awk -v expands backslashes.
-    EFFORT_CAPTURE="$effort_capture" LC_ALL=C awk -v max="$MAX_STDERR_BYTES" '
-        BEGIN { state = "before" }
-        state == "before" || state == "banner" {
-            line = $0
-            sub(/\r$/, "", line)
-            if (line ~ /^--------+$/) {
-                if (state == "banner") state = "complete"
-                else if (previous ~ /^OpenAI Codex/) state = "banner"
-            } else if (line ~ /^(user|thinking|codex|exec)$/) {
-                state = "none"
-            } else if (state == "banner" && index(line, "reasoning effort: ") == 1) {
-                value = substr(line, length("reasoning effort: ") + 1)
-                if (!readings++) effort = value
-                else if (value != effort) conflict = 1
-            }
-            previous = line
-        }
+    LC_ALL=C awk -v max="$MAX_STDERR_BYTES" '
         {
-            if (max != 0 && length($0) > max) {
+            if (length($0) > max) {
                 printf "%s... [%d-byte line truncated by codex-review.sh; set CODEX_REVIEW_MAX_STDERR_BYTES=0 for the full text]\n", substr($0, 1, max), length($0)
             } else {
                 print
             }
             fflush()
         }
-        END {
-            if (state != "complete" || conflict) effort = ""
-            capture = ENVIRON["EFFORT_CAPTURE"]
-            print effort > capture
-        }
     '
 }
 
-# One line per Codex invocation saying which effort was requested and which one
-# the banner reported. The review skill's collector copies it into the pass
-# record (.claude/skills/review/SKILL.md, invocation_observations) and blocks a
-# pass without it, so the grammar is a contract shared with harmon-devkit's
-# runner. The levels are the ones --reasoning takes; anything else is unknown.
-# A mismatch is reported, never fatal: the exit status stays Codex's own.
-report_review_effort() {
-    local effective effort_source=banner matched=false
-    effective="$(cat "$effort_capture" 2>/dev/null || true)"
-    case "$effective" in
-    low | medium | high | xhigh | max | ultra) ;;
-    *)
-        effective=unknown
-        effort_source=unknown
-        ;;
+# Relay Codex's stderr through the filter above, then report the run's reasoning
+# effort. The review skill's collector copies the structured line into the pass
+# record and blocks a pass without it (.claude/skills/review/SKILL.md), so its
+# grammar is shared with harmon-devkit's runner. It is the LAST line of stderr:
+# Codex can quote an older one, so the last one counts.
+#
+# The effort comes only from a complete start banner: the block between two
+# dashed lines under the "OpenAI Codex" title. The first speaker line ends the
+# search, because everything after it can quote a banner. `read` takes no more
+# than its line from a pipe, so the filter gets the rest untouched. The report
+# is best effort, in a subshell so that not even a signal changes the status.
+relay_stderr() {
+    local line previous="" banner="" effort="" from=banner matched=false eol=$'\n' status=0
+    while [ "$banner" != over ] && [ -n "$eol" ] && [ "$status" -eq 0 ]; do
+        IFS= read -r line || eol=""
+        printf '%s%s' "$line" "$eol" | bound_stderr_lines || status=$?
+        line="${line%$'\r'}"
+        if [[ $line =~ ^--------+$ ]]; then
+            case "$banner:$previous" in
+            open:*) banner=over ;;
+            ':OpenAI Codex'*) banner=open ;;
+            esac
+        elif [[ $line =~ ^(user|thinking|codex|exec)$ ]]; then
+            banner=over effort=""
+        elif [[ $banner:$line == 'open:reasoning effort: '* ]]; then
+            [ "${effort:-$line}" = "$line" ] || line=conflict
+            effort="$line"
+        fi
+        previous="$line"
+    done
+    [ "$status" -ne 0 ] || bound_stderr_lines || status=$?
+
+    effort="${effort#reasoning effort: }"
+    case "$banner $effort" in
+    'over low' | 'over medium' | 'over high' | 'over xhigh' | 'over max' | 'over ultra') ;;
+    *) effort=unknown from=unknown ;;
     esac
-    [ "$effective" != "$review_reasoning" ] || matched=true
-    printf 'Codex reasoning effort: requested=%s effective=%s source=%s matched=%s\n' \
-        "$review_reasoning" "$effective" "$effort_source" "$matched" >&2
-    [ "$matched" = true ] ||
-        printf 'WARNING: Codex reasoning effort mismatch: requested=%s effective=%s\n' \
-            "$review_reasoning" "$effective" >&2
+    [ "$effort" != "$review_reasoning" ] || matched=true
+    (
+        # Output that was not filtered can end without a line break.
+        [ "$MAX_STDERR_BYTES" -ne 0 ] || echo
+        [ "$matched" = true ] ||
+            printf 'WARNING: Codex reasoning effort mismatch: requested=%s effective=%s\n' "$review_reasoning" "$effort"
+        printf 'Codex reasoning effort: requested=%s effective=%s source=%s matched=%s\n' \
+            "$review_reasoning" "$effort" "$from" "$matched"
+    ) || true
+    return "$status"
 }
 
 # Feed the prompt through stdin (`review -`): a single argv element is
@@ -626,12 +625,8 @@ report_review_effort() {
 # child. A pipeline rather than `2> >(...)` is deliberate — the shell waits for
 # a pipeline, so the tail of the narration cannot be lost to the script exiting
 # first. Under pipefail the filter exits 0, leaving codex's own status as the
-# rightmost non-zero, so a failed review still fails the task. That status is
-# held until the effort line is out, because a failed run owes the line too.
-codex_status=0
+# rightmost non-zero, so a failed review still fails the task.
 { printf '%s\n' "$instructions" | codex exec review \
     --model "$review_model" \
     --config "model_reasoning_effort=$review_reasoning" \
-    - 2>&1 1>&3 3>&- | bound_stderr_lines >&2; } 3>&1 || codex_status=$?
-report_review_effort
-exit "$codex_status"
+    - 2>&1 1>&3 3>&- | relay_stderr >&2; } 3>&1
