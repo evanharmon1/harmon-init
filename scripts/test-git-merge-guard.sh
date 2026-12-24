@@ -285,7 +285,12 @@ def fields(fd):
 def become_guard_process(stdin, stdout, cwd, variables):
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
-    os.setpgid(0, 0)
+    try:
+        os.setpgid(0, 0)
+    except PermissionError:
+        # macOS can refuse this while the parent's setpgid sets the same group.
+        if os.getpgrp() != os.getpid():
+            raise
     os.dup2(stdin.fileno(), 0)
     os.dup2(stdout.fileno(), 1)
     os.close(requests)
@@ -542,6 +547,44 @@ if [[ $gone_rc -ne 1 || $gone != *'TEST FAIL: guard helper: is gone'* ]]; then
     echo "TEST FAIL: a dead guard helper gave status ${gone_rc} and '${gone}', not 1 and the report that it is gone" >&2
     exit 1
 fi
+
+echo "==> a refused setpgid in the helper's child passes only when the child leads its group"
+real_helper=$guard_helper
+guard_helper="${tmp}/refused-setpgid-helper.py"
+# Both outcomes are forced, so that they are checked on any system. First the
+# call does its work and is then refused: the case is still answered.
+sed 's/^        os\.setpgid(0, 0)$/&; raise PermissionError(1, "forced")/' "$real_helper" >"$guard_helper"
+if cmp -s "$real_helper" "$guard_helper"; then
+    echo "TEST FAIL: alteration did not apply (child setpgid line changed?)" >&2
+    exit 1
+fi
+helper_start "$guard"
+decide "$guard" "$r" 'git merge feat'
+if [[ $decision != ask ]]; then
+    echo "TEST FAIL: a refused setpgid with the group set gave '${decision}', not ask" >&2
+    exit 1
+fi
+# Then neither side sets the group: the helper must end without an answer.
+sed -e 's/^        os\.setpgid(0, 0)$/        raise PermissionError(1, "forced")/' \
+    -e 's/^            os\.setpgid(child, child)$/            pass/' "$real_helper" >"$guard_helper"
+if grep -q 'os\.setpgid' "$guard_helper"; then
+    echo "TEST FAIL: alteration did not apply (a setpgid line changed?)" >&2
+    exit 1
+fi
+helper_start "$guard" 2>/dev/null # the child's own traceback is expected
+if refused="$(
+    trap : PIPE
+    decide "$guard" "$r" 'git merge feat' 2>&1
+)"; then
+    refused_rc=0
+else
+    refused_rc=$?
+fi
+if [[ $refused_rc -ne 1 || $refused != *'TEST FAIL: guard helper: no answer'* ]]; then
+    echo "TEST FAIL: a child outside its group gave status ${refused_rc} and '${refused}', not 1 and no answer" >&2
+    exit 1
+fi
+guard_helper=$real_helper
 
 case_() { # guard expected cwd command [reason]
     case_count=$((case_count + 1))
