@@ -805,6 +805,17 @@ Adjudicate it; never disable the gate to get past a BLOCK.
   A recurring dump usually means the CLI is older than the API it is talking
   to — compare `codex --version` against the version your devcontainer image
   ships, and rebuild or pull a newer image if it lags.
+- **`WARNING: Codex reasoning effort mismatch`** — after every Codex run,
+  `codex-review.sh` prints
+  `Codex reasoning effort: requested=… effective=… source=… matched=…` on
+  stderr, right after this warning when there is one. Started through `task`,
+  which groups the output, both come on stdout. `effective` is what Codex's own
+  start banner reported, or `unknown` when the banner gave no single usable
+  value. The review skill copies the line into the record of an orchestrated
+  pass and treats a pass without it as blocked, so keep it when you capture a
+  run. Codex can quote an older such line, so the last line that begins with
+  `Codex reasoning effort:` counts. A mismatch only warns and never changes the
+  exit status; the next entry covers the usual cause.
 - **A requested `-c` override is silently ignored, and the run header shows a
   different value** — if this repo ships the devcontainer, it installs two
   Codex config layers, and only one of them is overridable:
