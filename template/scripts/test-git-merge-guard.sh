@@ -505,9 +505,11 @@ PY
 probe_command=$'printf "%s\\n" \'a\tb\' | cat # \xc3\xa9\xe2\x82\xac\nsecond line \\ end\n'
 helper_start "$probe_guard"
 start_dir=$PWD
-cd "${r}/wt"
+# Inside the checkout, because a version manager may offer `python3` only there.
+# Only the end of the path is compared: JSON escapes some characters before it.
+cd -P "${repo_root}/scripts"
 PROBE_VALUE=$'two\nlines = \xc3\xa9' GH_HOST='' same_answer unexpected: "$probe_guard" "$r" "$probe_command"
-[[ $decision == *'"PROBE_VALUE": "two\nlines = '*'"GH_HOST": ""'*"\"cwd\": \"${r}/wt\""* ]] ||
+[[ $decision == *'"PROBE_VALUE": "two\nlines = '*'"GH_HOST": ""'*'"cwd": "'*'/scripts", "argv"'* ]] ||
     helper_fail "a case did not see its own environment and directory: ${decision}"
 cd "$start_dir"
 same_answer unexpected: "$probe_guard" "$r" "$probe_command"
