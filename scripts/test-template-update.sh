@@ -5,7 +5,7 @@
 #   - template improvements are delivered (incl. a NEW README section merging in),
 #   - a repo's own edits to a template file survive (three-way merge), so repos
 #     can be customized normally without an extension-file dance,
-#   - _skip_if_exists files (CHANGELOG.md, release-please-owned) are NOT merged,
+#   - _skip_if_exists files (CHANGELOG.md, related-repos.txt) are NOT merged,
 #   - first-run _tasks do NOT re-run (no spurious scaffold commit / re-init),
 #   - no merge conflicts or .rej files are left behind.
 #
@@ -147,6 +147,11 @@ awk '
 grep -q 'project-specific task added in the repo' "$gen/Taskfile.yml" ||
     err "fixture failed to insert the repo's own task — no 'tasks:' line matched"
 echo "- repo-owned changelog entry" >>"$gen/CHANGELOG.md"
+# The repo's own sibling list, which an update must leave alone (#2346).
+related_list=".devcontainer/related-repos.txt"
+[ -f "$gen/$related_list" ] || err "fixture scaffold has no $related_list"
+printf '# repo-owned sibling list\nsomeorg/own-sibling\n' >"$gen/$related_list"
+cp "$gen/$related_list" "$work/consumer-related-repos.txt"
 gitq "$gen" add -A
 gitq "$gen" commit -qm customize
 before="$(git -C "$gen" rev-list --count HEAD)"
@@ -172,6 +177,7 @@ rsync -a --delete \
 printf '\n# update-test marker\n' >>"$tmpl/template/scripts/lint-hygiene.sh"
 printf '\n## Template Added Section\n\nnew template content\n' >>"$tmpl/template/README.md.jinja"
 printf '\ntemplate-changed-changelog\n' >>"$tmpl/template/CHANGELOG.md.jinja"
+printf 'someorg/template-changed-sibling\n' >>"$tmpl/template/[% if devcontainer %].devcontainer[% endif %]/related-repos.txt"
 gitq "$tmpl" add -A
 gitq "$tmpl" commit -qm v0.0.2
 git -C "$tmpl" tag v0.0.2
@@ -257,6 +263,8 @@ grep -q 'repo-owned changelog entry' "$gen/CHANGELOG.md" || err "CHANGELOG.md lo
 grep -q '^consumer-owned$' "$gen/.agents/skills/consumer-local/SKILL.md" ||
     err "Copier update replaced or lost an existing .agents/skills directory"
 grep -q 'template-changed-changelog' "$gen/CHANGELOG.md" && err "CHANGELOG.md received a template change despite _skip_if_exists"
+cmp -s "$work/consumer-related-repos.txt" "$gen/$related_list" ||
+    err "Copier update changed the repo's own $related_list despite _skip_if_exists"
 [ ! -f "$gen/.coderabbit.yaml" ] || err ".coderabbit.yaml remained after use_coderabbit=false update"
 ! grep -Fq 'Install the [CodeRabbit app]' "$gen/docs/CHECKLIST.md" ||
     err "CHECKLIST retained CodeRabbit setup after use_coderabbit=false update"

@@ -995,8 +995,9 @@ _skip_if_exists:
   - .github/CODEOWNERS
   # related-repos.txt is the repo's curated list of sibling repos to clone/fetch
   # in the devcontainer (the bootstrap/fetch scripts are template-owned and keep
-  # updating; only the list is per-repo). Ship an empty stub on first scaffold,
-  # then freeze it so `copier update` never overwrites a populated list.
+  # updating; only the list is per-repo). The first scaffold lists
+  # evanharmon1/harmon-init and evanharmon1/harmon-devkit as defaults a repo can
+  # delete; freeze it so `copier update` never overwrites the repo's own list.
   - .devcontainer/related-repos.txt
   # .release-please-manifest.json is release-please state (the repo's current
   # released version), not template content. The template only seeds it (0.0.0)
