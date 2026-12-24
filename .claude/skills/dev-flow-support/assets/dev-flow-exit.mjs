@@ -893,6 +893,7 @@ function assembleLogicalRounds(stage, validPasses, adjudications, resolvedStage,
           stage,
           finder: p.payload.finder,
           reviewedHead: p.envelope.head,
+          receiptSeq: p.receiptSeq,
           adjudicated_priority: entry ? entry.adjudicated_priority : null,
           disposition: entry ? entry.disposition : null,
         });
@@ -993,7 +994,7 @@ function ledgerEntriesForOrigin(originPath, beforeRound, ledger) {
 
 const FULL_SHA_RE = /^[0-9a-f]{40}$/;
 const GIT_OVERRIDE_ENV_RE =
-  /^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX)$/;
+  /^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|(LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS)$/;
 const MAX_ALIGN_LINES = 100_000;
 const MAX_ALIGN_DP_CELLS = 2_000_000;
 const ALIGN_NEG_INF = -1_000_000_000;
@@ -1047,6 +1048,7 @@ function gitPlumbing(repoRoot, argv, { binary = false, input = undefined } = {})
   return {
     ok: !result.error && result.status === 0,
     status: result.status,
+    tooLarge: result.error?.code === "ENOBUFS" && result.stdout?.length >= 32 * 1024 * 1024,
     stdout: result.stdout,
     stderr: result.stderr,
   };
@@ -1137,6 +1139,8 @@ function isCommitAncestorOrEqual(ctx, fromSha, toSha) {
   return ok;
 }
 
+// Returns null when Git did not report the file. An entry Git did report but
+// that has no lines to compare comes back with `noLines`, which says why.
 function readCommitBlob(ctx, commitSha, filePath) {
   if (!isSafeRepoPath(filePath)) return null;
   const key = `${commitSha}\0${filePath}`;
@@ -1158,40 +1162,32 @@ function readCommitBlob(ctx, commitSha, filePath) {
     return null;
   }
   const [, mode, type, oid, entryPath] = m;
-  if (type !== "blob" || (mode !== "100644" && mode !== "100755") || entryPath !== filePath) {
+  if (entryPath !== filePath) {
     ctx.blobs.set(key, null);
     return null;
+  }
+  if (type !== "blob" || (mode !== "100644" && mode !== "100755")) {
+    const value = { oid, noLines: "is not a regular file" };
+    ctx.blobs.set(key, value);
+    return value;
   }
   let blobData = ctx.blobContents.get(oid);
   if (blobData === undefined) {
     const catRes = gitPlumbing(ctx.repoRoot, ["cat-file", "blob", oid], { binary: true });
-    if (
-      !catRes.ok ||
-      (Buffer.isBuffer(catRes.stderr) && catRes.stderr.length > 0) ||
-      !Buffer.isBuffer(catRes.stdout) ||
-      catRes.stdout.includes(0)
-    ) {
-      blobData = { status: "unreadable" };
-      ctx.blobContents.set(oid, blobData);
-      ctx.blobs.set(key, null);
-      return null;
+    if (catRes.tooLarge) {
+      blobData = { oid, noLines: "is too large to compare" };
+    } else if (!catRes.ok || !Buffer.isBuffer(catRes.stdout) || (Buffer.isBuffer(catRes.stderr) && catRes.stderr.length > 0)) {
+      blobData = null;
+    } else if (catRes.stdout.includes(0)) {
+      blobData = { oid, noLines: "is a binary file" };
+    } else {
+      const lines = splitFileLines(catRes.stdout, MAX_ALIGN_LINES);
+      blobData = lines === null ? { oid, noLines: `has more than ${MAX_ALIGN_LINES} lines` } : { oid, lines, byteLength: catRes.stdout.length };
     }
-    const lines = splitFileLines(catRes.stdout, MAX_ALIGN_LINES);
-    blobData = lines === null ? { status: "over-budget" } : { status: "ok", lines, byteLength: catRes.stdout.length };
     ctx.blobContents.set(oid, blobData);
   }
-  if (blobData.status === "unreadable") {
-    ctx.blobs.set(key, null);
-    return null;
-  }
-  if (blobData.status === "over-budget") {
-    const value = { oid, overBudget: true, lines: null, byteLength: null };
-    ctx.blobs.set(key, value);
-    return value;
-  }
-  const value = { oid, overBudget: false, lines: blobData.lines, byteLength: blobData.byteLength };
-  ctx.blobs.set(key, value);
-  return value;
+  ctx.blobs.set(key, blobData);
+  return blobData;
 }
 
 function parseNameStatusZ(stdout) {
@@ -1268,29 +1264,31 @@ function checkRenameCandidatesUnrelated(
   if (candidates.length > MAX_RENAME_CANDIDATES) {
     return {
       ok: false,
+      open: `${subject} has too many ${candidateRole}s to compare`,
       reason: `${subject} has ${candidates.length} ${candidateRole}s (exceeds ${MAX_RENAME_CANDIDATES}); mechanical attribution is undecidable`,
     };
   }
   const fixed = readCommitBlob(ctx, fixedSource ? fromSha : toSha, fixedPath);
-  if (!fixed || fixed.overBudget) {
+  if (!fixed || fixed.noLines) {
     return { ok: false, reason: `cannot compare lines for ${subject}; mechanical attribution is undecidable` };
   }
   let scannedLines = fixed.lines.length;
   let scannedBytes = fixed.byteLength;
   let fixedKeys;
   for (const candidate of candidates) {
+    const uncompared = `${subject} cannot be compared with ${candidateRole} "${candidate}"`;
     if (!isSafeRepoPath(candidate)) {
-      return { ok: false, reason: `${candidateRole} path "${candidate}" is unsafe to inspect; mechanical attribution is undecidable` };
+      return { ok: false, open: uncompared, reason: `${candidateRole} path "${candidate}" is unsafe to inspect; mechanical attribution is undecidable` };
     }
     const other = readCommitBlob(ctx, fixedSource ? toSha : fromSha, candidate);
-    if (!other || other.overBudget) {
-      return { ok: false, reason: `cannot compare ${candidateRole} "${candidate}" for ${subject}; mechanical attribution is undecidable` };
+    if (!other || other.noLines) {
+      return { ok: false, open: other && uncompared, reason: `cannot compare ${candidateRole} "${candidate}" for ${subject}; mechanical attribution is undecidable` };
     }
     // Charge cached pairs too, so the result is independent of finding order.
     scannedLines += other.lines.length;
     scannedBytes += other.byteLength;
     if (scannedLines > MAX_RENAME_SCAN_LINES || scannedBytes > MAX_RENAME_SCAN_BYTES) {
-      return { ok: false, reason: `${subject} exceeds mechanical line-comparison budget; attribution is undecidable` };
+      return { ok: false, open: uncompared, reason: `${subject} exceeds mechanical line-comparison budget; attribution is undecidable` };
     }
     const sourcePath = fixedSource ? fixedPath : candidate;
     const destPath = fixedSource ? candidate : fixedPath;
@@ -1314,6 +1312,7 @@ function checkRenameCandidatesUnrelated(
     }
     return {
       ok: false,
+      open: `${subject} is ambiguous with ${candidateRole} "${candidate}"`,
       reason: `${subject} is ambiguous with ${candidateRole} "${candidate}"; mechanical attribution is undecidable`,
     };
   }
@@ -1357,7 +1356,7 @@ function readStepNameStatus(ctx, fromSha, toSha) {
   }
   const res = gitPlumbing(ctx.repoRoot, [
     "-c", "core.quotePath=false",
-    "diff", "--no-ext-diff", "--no-color", "--no-textconv", "-M", "--name-status", "-z",
+    "diff", "--no-ext-diff", "--no-color", "--no-textconv", "--ignore-submodules=none", "-M", "--name-status", "-z",
     fromSha, toSha,
   ]);
   if (!res.ok) {
@@ -1408,7 +1407,9 @@ function readStepNameStatus(ctx, fromSha, toSha) {
 function parseDiffHunks(diffText) {
   const hunks = [];
   for (const line of diffText.split("\n")) {
-    if (line.startsWith("Binary files ") || line === "GIT binary patch") return null;
+    if (line === "GIT binary patch") return null;
+    // A binary change has no line hunks, and the ledger records none for it.
+    if (line.startsWith("Binary files ")) return [];
     if (!line.startsWith("@@ ")) continue;
     const m = /^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@/.exec(line);
     if (!m) return null;
@@ -1699,6 +1700,7 @@ function verifyUniqueOptimalLineOrigin(prep, curLine) {
   if ((subN + 1) * bandWidth > MAX_ALIGN_DP_CELLS) {
     return {
       kind: "ambiguous",
+      open: `that fix changed too much of the file to trace line ${curLine} further`,
       reason: `line ${curLine} alignment exceeds mechanical complexity budget; attribution is undecidable`,
     };
   }
@@ -1815,8 +1817,58 @@ function verifyUniqueOptimalLineOrigin(prep, curLine) {
   }
   return {
     kind: "ambiguous",
+    open: `line ${curLine} has several equal-cost alignments with different origins`,
     reason: `line ${curLine} admits multiple equal-cost alignments with different origins; mechanical attribution is undecidable`,
   };
+}
+
+// The mark of an origin that intact history leaves open between round `round`'s
+// fix and something earlier. The trace walks from the newest round backward, so
+// this is the latest round whose fix could have introduced the finding
+// (harmon-devkit#2534). With intact and readable history every finding is
+// proven or gets this mark, also when a file is too large or has no lines to
+// compare. Without the mark nothing is decided: history that is missing,
+// grafted or in conflict, and answers Git could not give completely.
+function latestPossible(round, because) {
+  return because ? { latestPossible: { round, because } } : {};
+}
+
+// The origin of a finding that has no line to trace: it names none, or `blob`,
+// the file it cites, has no such line or none to compare. It is about its whole
+// path, or everything below it for a directory. A citation that is wrong (a
+// path not in the reviewed tree, a line that is not there) could be about any
+// change, and so could a symbolic link, which is not followed: there the latest
+// fix that changed anything counts. The ledger has no row for a deleted file;
+// it is compared with Git and never decides on its own.
+function tracePathOriginInGit(finding, blob, ledger, ctx, heads, stopAtRound) {
+  const hasLine = finding.line !== null;
+  const base = hasLine ? finding.path : finding.path.replace(/\/$/, "");
+  let elsewhere = "is not in the reviewed tree";
+  if (isSafeRepoPath(base)) {
+    const found = gitPlumbing(ctx.repoRoot, ["ls-tree", "--full-tree", "-r", "-z", finding.reviewedHead, "--", `:(literal)${base}`]);
+    if (!found.ok || found.stderr !== "") return { ok: false, reason: `could not look up "${finding.path}" in the reviewed tree` };
+    const entries = found.stdout.split("\0").filter(Boolean);
+    const isFile = entries.length === 1 && /^100(644|755) /.test(entries[0]) && entries[0].slice(entries[0].indexOf("\t") + 1) === base;
+    if (hasLine && isFile && !blob) return { ok: false, reason: `could not read "${finding.path}" in the reviewed tree` };
+    if (entries.some((entry) => entry.startsWith("120000 "))) elsewhere = "is or contains a symbolic link";
+    else if (entries.length > 0 && hasLine) elsewhere = !isFile ? "is not a regular file" : blob.noLines ? null : "has no such line";
+    else if (entries.length > 0) elsewhere = null;
+  }
+  const covers = (p) => elsewhere || p === base || p.startsWith(`${base}/`);
+  const rows = (pairs) => pairs.map(([from, to]) => `${from ?? ""}\0${to}`).sort().join("\0\0");
+  for (let r = finding.round - 1; r >= stopAtRound; r--) {
+    const step = readStepNameStatus(ctx, heads[r - 1], heads[r]);
+    if (!step.ok) return { ok: false, reason: `${step.reason} (round ${r} -> round ${r + 1})` };
+    const inGit = rows([...step.byDest.values()].map((rec) => [rec.status.startsWith("R") ? rec.source : null, rec.dest]));
+    if (inGit !== rows(ledger.filter((e) => e && e.round === r).map((e) => [e.renamed_from, e.path]))) {
+      return { ok: false, reason: `change ledger conflicts with Git history for round ${r}` };
+    }
+    if ([...step.byDest.keys(), ...step.removedSources].some(covers)) {
+      const because = elsewhere ? `"${finding.path}" ${elsewhere}` : `that fix touched "${finding.path}"${blob ? `, which ${blob.noLines}` : ""}`;
+      return { ok: false, reason: because, ...latestPossible(r, `the finding ${hasLine ? `cites line ${finding.line}` : "names no line"} and ${because}`) };
+    }
+  }
+  return { ok: false, untouched: true, reason: `no earlier round's fix touched "${finding.path}"` };
 }
 
 function traceLineOriginInGit(finding, ledger, ctx, { stopAtRound = 1 } = {}) {
@@ -1874,18 +1926,9 @@ function traceLineOriginInGit(finding, ledger, ctx, { stopAtRound = 1 } = {}) {
 
   let curPath = finding.path;
   let curLine = finding.line;
-  let curBlob = readCommitBlob(ctx, heads[finding.round - 1], curPath);
-  if (!curBlob) {
-    return { ok: false, reason: `anchor path "${curPath}" is missing, binary, or not a regular file at round ${finding.round}'s head` };
-  }
-  if (curBlob.overBudget) {
-    return {
-      ok: false,
-      reason: `anchor path "${curPath}" exceeds mechanical alignment budget (${MAX_ALIGN_LINES} lines) at round ${finding.round}'s head; attribution is undecidable`,
-    };
-  }
-  if (curLine < 1 || curLine > curBlob.lines.length) {
-    return { ok: false, reason: `anchor line ${curLine} is outside "${curPath}" (${curBlob.lines.length} lines) at round ${finding.round}'s head` };
+  let curBlob = curLine === null ? null : readCommitBlob(ctx, heads[finding.round - 1], curPath);
+  if (!curBlob || curBlob.noLines || curLine > curBlob.lines.length) {
+    return tracePathOriginInGit(finding, curBlob, ledger, ctx, heads, stopAtRound);
   }
   const findingLineContent = curBlob.lines[curLine - 1];
   let blobChanged = false;
@@ -1912,30 +1955,35 @@ function traceLineOriginInGit(finding, ledger, ctx, { stopAtRound = 1 } = {}) {
         return { ok: false, reason: `change ledger conflicts with Git history for round ${r} at "${curPath}"` };
       }
       const fromBlob = readCommitBlob(ctx, fromSha, curPath);
-      if (!fromBlob || fromBlob.overBudget || fromBlob.oid !== curBlob.oid) {
+      if (!fromBlob || fromBlob.oid !== curBlob.oid) {
         return { ok: false, reason: `could not corroborate untouched blob for "${curPath}" at round ${r}'s head` };
       }
       curBlob = fromBlob;
       continue;
     }
 
-    if (diffRec.ambiguous || diffRec.status === "T" || diffRec.status.startsWith("C")) {
+    if (diffRec.ambiguous || diffRec.status.startsWith("C")) {
       return { ok: false, reason: `non-linear or ambiguous file status "${diffRec.status}" for "${curPath}" in round ${r}` };
     }
 
-    if (diffRec.status === "A") {
+    if (diffRec.status === "A" || diffRec.status === "T") {
+      const typeChanged = diffRec.status === "T";
       const expectedAdded = Array.from({ length: curBlob.lines.length }, (_, idx) => idx + 1);
       if (
         !ledgerEntry ||
         (ledgerEntry.renamed_from ?? null) !== null ||
-        !sameLineNumberList(ledgerEntry.deleted_lines, []) ||
+        !sameLineNumberList(ledgerEntry.deleted_lines, typeChanged ? [1] : []) ||
         !sameLineNumberList(ledgerEntry.added_lines, expectedAdded)
       ) {
         return { ok: false, reason: `change ledger conflicts with Git file addition for round ${r} at "${curPath}"` };
       }
+      if (typeChanged) {
+        const because = `"${curPath}" was not a regular file before that fix`;
+        return { ok: false, reason: because, ...latestPossible(r, because) };
+      }
       const addCheck = checkAdditionUnambiguous(ctx, fromSha, toSha, curPath, removedSources);
       if (!addCheck.ok) {
-        return { ok: false, reason: addCheck.reason };
+        return { ok: false, reason: addCheck.reason, ...latestPossible(r, addCheck.open) };
       }
       return { ok: true, introducedAtRound: r, introducedPath: curPath, introducedLine: curLine };
     }
@@ -1949,19 +1997,7 @@ function traceLineOriginInGit(finding, ledger, ctx, { stopAtRound = 1 } = {}) {
       }
       const fromBlob = readCommitBlob(ctx, fromSha, prevPath);
       if (!fromBlob) {
-        return { ok: false, reason: `prior blob "${prevPath}" is missing, binary, or not a regular file at round ${r}'s head` };
-      }
-      if (fromBlob.overBudget) {
-        return {
-          ok: false,
-          reason: `prior blob "${prevPath}" exceeds mechanical alignment budget (${MAX_ALIGN_LINES} lines) at round ${r}'s head; attribution is undecidable`,
-        };
-      }
-      if (renamed) {
-        const renameCheck = checkRenameUnambiguous(ctx, fromSha, toSha, prevPath, curPath, removedSources, addedDests);
-        if (!renameCheck.ok) {
-          return { ok: false, reason: renameCheck.reason };
-        }
+        return { ok: false, reason: `prior blob "${prevPath}" could not be read at round ${r}'s head` };
       }
       const primaryHunks = readBlobDiffHunks(ctx, fromBlob.oid, curBlob.oid, null);
       if (primaryHunks === null) {
@@ -1971,24 +2007,36 @@ function traceLineOriginInGit(finding, ledger, ctx, { stopAtRound = 1 } = {}) {
       if (!sameLineNumberList(ledgerEntry.added_lines, added) || !sameLineNumberList(ledgerEntry.deleted_lines, deleted)) {
         return { ok: false, reason: `change ledger line numbers conflict with Git diff for round ${r} at "${curPath}"` };
       }
+      if (fromBlob.noLines) {
+        const because = `before that fix "${prevPath}" ${fromBlob.noLines}`;
+        return { ok: false, reason: because, ...latestPossible(r, because) };
+      }
+      const primaryMap = mapLineFromHunks(curLine, primaryHunks, fromBlob.lines, curBlob.lines);
+      if (primaryMap.kind === "ambiguous") {
+        return { ok: false, reason: primaryMap.reason };
+      }
+      // After the ledger and the diff agreed, like every other mark.
+      if (renamed) {
+        const renameCheck = checkRenameUnambiguous(ctx, fromSha, toSha, prevPath, curPath, removedSources, addedDests);
+        if (!renameCheck.ok) {
+          return { ok: false, reason: renameCheck.reason, ...latestPossible(r, renameCheck.open) };
+        }
+      }
       if (fromBlob.oid === curBlob.oid) {
         curPath = prevPath;
         curBlob = fromBlob;
         continue;
       }
       blobChanged = true;
-      const primaryMap = mapLineFromHunks(curLine, primaryHunks, fromBlob.lines, curBlob.lines);
-      if (primaryMap.kind === "ambiguous") {
-        return { ok: false, reason: primaryMap.reason };
-      }
       const alignPrep = prepareOptimalAlignment(ctx, fromBlob.oid, curBlob.oid, fromBlob.lines, curBlob.lines, primaryHunks);
       const optimalMap = verifyUniqueOptimalLineOrigin(alignPrep, curLine);
       if (optimalMap.kind === "ambiguous") {
-        return { ok: false, reason: optimalMap.reason };
+        return { ok: false, reason: optimalMap.reason, ...latestPossible(r, optimalMap.open) };
       }
       if (primaryMap.kind !== optimalMap.kind || primaryMap.prevLine !== optimalMap.prevLine) {
         return {
           ok: false,
+          ...latestPossible(r, `Git's diff and the optimal alignment give line ${curLine} different origins`),
           reason: `Git diff disagrees with unique optimal alignment on line ${curLine} at "${curPath}" in round ${r}; mechanical attribution is undecidable`,
         };
       }
@@ -2001,6 +2049,8 @@ function traceLineOriginInGit(finding, ledger, ctx, { stopAtRound = 1 } = {}) {
         if (algMap.kind !== optimalMap.kind || algMap.prevLine !== optimalMap.prevLine) {
           return {
             ok: false,
+            // A malformed diff also maps to "ambiguous"; it decides nothing.
+            ...latestPossible(r, algMap.kind !== "ambiguous" && `Git's diff algorithms give line ${curLine} different origins`),
             reason: `diff algorithms disagree on line ${curLine} at "${curPath}" in round ${r}; mechanical attribution is undecidable`,
           };
         }
@@ -2042,8 +2092,14 @@ function verifyProvenance(finding, ledger, gitContext = null) {
   if (ledger === null) {
     return { status: "unverified", value: finding.provenance, reason: "no change ledger is available to verify against" };
   }
-  if (finding.line === null || finding.line === undefined || !Number.isInteger(finding.line) || finding.line < 1) {
+  const pathOnly = finding.line === null;
+  if (!pathOnly && (!Number.isInteger(finding.line) || finding.line < 1)) {
     return { status: "unverified", value: finding.provenance, reason: "not line-anchored" };
+  }
+  // No fix of this stage precedes its first round.
+  if (pathOnly && finding.round === 1) {
+    if (finding.provenance === "original") return { status: "verified", value: "original" };
+    return { status: "corrected", value: "original", reason: `asserted "${finding.provenance}" but no fix precedes round 1` };
   }
   if (gitContext && gitContext.repoRoot && Number.isInteger(finding.round) && finding.round >= 2) {
     const traced = traceLineOriginInGit(finding, ledger, gitContext);
@@ -2064,9 +2120,26 @@ function verifyProvenance(finding, ledger, gitContext = null) {
         reason: `asserted "${finding.provenance}" but line ${finding.line} at ${finding.path} traces to unchanged original line ${traced.originLine} at ${traced.originPath}`,
       };
     }
+    if (traced.untouched) {
+      if (finding.provenance === "original") return { status: "verified", value: "original" };
+      return { status: "corrected", value: "original", reason: `asserted "${finding.provenance}" but ${traced.reason}` };
+    }
+    if (traced.latestPossible) {
+      const { round, because } = traced.latestPossible;
+      const computed = `round:${round}`;
+      return {
+        status: finding.provenance === computed ? "verified" : "corrected",
+        value: computed,
+        decided: true,
+        reason: `asserted "${finding.provenance}"; round ${round}'s fix is the latest that could have introduced this: ${because}`,
+      };
+    }
     if (!traced.fallbackToLedger) {
       return { status: "unverified", value: finding.provenance, reason: traced.reason };
     }
+  }
+  if (pathOnly) {
+    return { status: "unverified", value: finding.provenance, reason: "a finding without a line needs the round commits in Git from round 2 on" };
   }
   const originPath = resolveOriginPath(finding.path, finding.round, ledger);
   const relevant = ledgerEntriesForOrigin(originPath, finding.round, ledger);
@@ -2156,29 +2229,22 @@ function verifyProvenance(finding, ledger, gitContext = null) {
   };
 }
 
-function findLaterCodeChangingRepeat(rootTarget, currentRound, allByStageId) {
-  const visited = new Set([rootTarget.id]);
-  const queue = [{ id: rootTarget.id, round: rootTarget.round }];
-  let latest = null;
-  while (queue.length > 0) {
-    const cur = queue.shift();
-    const link = `repeat-of:${cur.id}`;
-    for (const cand of allByStageId.values()) {
-      if (!cand || visited.has(cand.id) || cand.round <= cur.round || cand.round >= currentRound) continue;
-      if (cand.fingerprintStatus !== "verified" || cand.verifiedFingerprint !== link) continue;
-      visited.add(cand.id);
-      if (CODE_CHANGING_DISPOSITIONS.includes(cand.disposition)) {
-        if (!latest || cand.round > latest.round || (cand.round === latest.round && cand.id > latest.id)) {
-          latest = cand;
-        }
-      }
-      queue.push({ id: cand.id, round: cand.round });
+// `named` and every finding of an earlier round than `currentRound` that VERIFIED
+// repeat-of links join to it, in either direction: together they are one defect.
+function findingsOfOneDefect(named, currentRound, allByStageId) {
+  const repeats = (a, b) => a.fingerprintStatus === "verified" && a.verifiedFingerprint === `repeat-of:${b.id}`;
+  const members = new Set([named]);
+  for (const member of members) {
+    for (const f of allByStageId.values()) {
+      if (f.round < currentRound && (repeats(f, member) || repeats(member, f))) members.add(f);
     }
   }
-  return latest;
+  return [...members];
 }
 
-function verifyFingerprint(finding, allByStageId, ledger, gitContext = null) {
+// `origin` is what verifyProvenance returned for the same finding; `otherStages`
+// holds the findings of the run's other stages by id, with stage, round and receiptSeq.
+function verifyFingerprint(finding, allByStageId, ledger, gitContext, origin, otherStages = new Map()) {
   const m = /^(repeat-of|supersedes):(.+)$/.exec(finding.fingerprint);
   if (!m) {
     if (finding.fingerprint !== "new") return { status: "unverified", value: finding.fingerprint, reason: "malformed fingerprint" };
@@ -2186,33 +2252,69 @@ function verifyFingerprint(finding, allByStageId, ledger, gitContext = null) {
   }
   const [, , targetId] = m;
   const target = allByStageId.get(targetId);
+  // A stage's rounds and change ledger cannot prove a claim on another stage's
+  // finding, so such a claim is settled as "new" (harmon-devkit#2579). Only a pass
+  // receipted before the finding's own counts: retained-round recovery sees no
+  // later one, and its answer has to be the live run's.
+  const other = target ? undefined : otherStages.get(targetId);
+  if (other && other.receiptSeq < finding.receiptSeq) {
+    return {
+      status: "corrected",
+      value: "new",
+      reason: `cannot prove "${finding.fingerprint}": it names a finding of ${other.stage} round ${other.round}, and a claim is judged only against the ${finding.stage} stage's own rounds; corrected to "new"`,
+    };
+  }
   if (!target) return { status: "unverified", value: finding.fingerprint, reason: `referenced id "${targetId}" is not a known earlier finding` };
   if (target.round >= finding.round) {
     return { status: "unverified", value: finding.fingerprint, reason: `referenced id "${targetId}" is not from an earlier round` };
   }
   const isDeferredRepeat = m[1] === "repeat-of" && ["defer", "decline", "file"].includes(target.disposition);
-  const laterFix = isDeferredRepeat ? findLaterCodeChangingRepeat(target, finding.round, allByStageId) : null;
-  const effectiveTarget = laterFix || target;
-  const isUnresolvedRepeat = isDeferredRepeat && !laterFix;
-  const originA = resolveOriginPath(finding.path, finding.round, ledger);
-  const originB = resolveOriginPath(effectiveTarget.path, effectiveTarget.round, ledger);
-  if (originA !== originB && finding.path !== effectiveTarget.path) {
-    const reason = `no rename evidence connects "${finding.path}" back to "${effectiveTarget.path}"`;
-    if (isUnresolvedRepeat) {
-      return { status: "corrected", value: "new", reason: `cannot prove "${finding.fingerprint}": ${reason}; corrected to "new"` };
-    }
-    return { status: "unverified", value: finding.fingerprint, reason };
-  }
+  // Nothing tells a finder which id of a defect to name, so the fix of any of its
+  // findings counts. For one that was left open, a fix made before it does not.
+  const fixes = findingsOfOneDefect(target, finding.round, allByStageId).filter(
+    (f) => CODE_CHANGING_DISPOSITIONS.includes(f.disposition) && (!isDeferredRepeat || f.round >= target.round),
+  );
   // Path (or rename-tracked path) evidence alone connects two DIFFERENT
   // lines in the same file, which two genuinely unrelated findings in that
   // file would also satisfy — review round 1, confirmed: two unrelated
   // findings could be marked a verified repeat merely by sharing a path,
   // letting a fabricated repeat-of claim falsely trigger repeat_after_fix.
-  // Require the current finding's own line to be one round effectiveTarget.round's
-  // OWN fix actually added at the resolved origin path — the same ledger
-  // entries verifyProvenance's round:N attribution already uses, so a
-  // genuine repeat (the same defect resurfacing on the line the fix
-  // touched) still verifies while a same-file coincidence does not.
+  // Require the current finding's own line to be one that a fix of the same
+  // defect wrote, by the origin verifyProvenance proved for it
+  // (harmon-devkit#2520), so a genuine repeat (the same defect resurfacing on
+  // the line the fix touched) still verifies after its line number moved,
+  // while a same-file coincidence does not.
+  // The origin of the finding already is its line mapped back through every
+  // later round. Only a PROVEN origin in one of the fixes proves the claim: a
+  // decided one says that this fix could have written the line, not that it did.
+  const proven = origin.status !== "unverified" && !origin.decided;
+  const writtenIn = proven && origin.value !== "original" ? Number(origin.value.slice("round:".length)) : null;
+  const fix = fixes.find((f) => f.round === writtenIn);
+  if (fix) {
+    // A path can be freed and reused, so the line also has to come from the file
+    // that this fix left where its finding was.
+    const file = ledger.find((e) => e.round === fix.round && e.renamed_from === fix.path)?.path ?? fix.path;
+    if (file === resolveOriginPath(finding.path, finding.round, ledger.filter((e) => e.round > fix.round))) {
+      return { status: "verified", value: finding.fingerprint, targetDisposition: fix.disposition };
+    }
+  }
+  const place = finding.line === null ? `the finding names no line, and "${finding.path}"` : `line ${finding.line} at "${finding.path}"`;
+  const found = fix
+    ? `${place} comes from another file than "${fix.path}" of round ${fix.round}`
+    : origin.decided
+      ? `its origin is decided, not proven (${origin.reason})`
+      : proven
+        ? `${place} was written by ${writtenIn === null ? "no round" : `round ${writtenIn}`}'s fix`
+        : origin.reason;
+  const named = [...new Set(fixes.map((f) => f.round))].sort((a, b) => a - b).map((r) => `round ${r}'s`).join(" or ");
+  const unproven = `cannot prove "${finding.fingerprint}"${fixes.length > 0 ? ` against ${named} own fix: ${found}` : ""}`;
+  // No fix proves it. A finding that was left open can also recur unchanged.
+  const alsoUnproven = fixes.length > 0 ? `${unproven}; nor as an unresolved repeat` : unproven;
+  const originA = resolveOriginPath(finding.path, finding.round, ledger);
+  const originB = resolveOriginPath(target.path, target.round, ledger);
+  if (isDeferredRepeat && originA !== originB && finding.path !== target.path) {
+    return { status: "corrected", value: "new", reason: `${alsoUnproven}: no rename evidence connects "${finding.path}" back to "${target.path}"; corrected to "new"` };
+  }
   if (!ledger) {
     return { status: "unverified", value: finding.fingerprint, reason: "no change ledger is available to verify against" };
   }
@@ -2223,28 +2325,28 @@ function verifyFingerprint(finding, allByStageId, ledger, gitContext = null) {
   // or archived commits are absent. Any unprovable repeat-of against a
   // deferred, declined, or filed finding is corrected to "new" with the
   // reason recorded so it never blocks publication or triggers repeat_after_fix.
-  if (isUnresolvedRepeat) {
+  if (isDeferredRepeat) {
     const anchored =
       Number.isInteger(finding.line) &&
       finding.line > 0 &&
-      Number.isInteger(effectiveTarget.line) &&
-      effectiveTarget.line > 0;
+      Number.isInteger(target.line) &&
+      target.line > 0;
     if (!anchored) {
       return {
         status: "corrected",
         value: "new",
-        reason: `cannot prove "${finding.fingerprint}" against ${effectiveTarget.path}:${effectiveTarget.line} (round ${effectiveTarget.round}): finding or target is not line-anchored; corrected to "new"`,
+        reason: `${alsoUnproven} against ${target.path}:${target.line} (round ${target.round}): finding or target is not line-anchored; corrected to "new"`,
       };
     }
     if (gitContext && gitContext.repoRoot) {
-      if (typeof effectiveTarget.reviewedHead === "string" && gitContext.roundHeads.get(effectiveTarget.round) !== effectiveTarget.reviewedHead) {
+      if (typeof target.reviewedHead === "string" && gitContext.roundHeads.get(target.round) !== target.reviewedHead) {
         return {
           status: "corrected",
           value: "new",
-          reason: `cannot prove "${finding.fingerprint}" against ${effectiveTarget.path}:${effectiveTarget.line} (round ${effectiveTarget.round}): target reviewed head does not match trusted round ${effectiveTarget.round} head; corrected to "new"`,
+          reason: `${alsoUnproven} against ${target.path}:${target.line} (round ${target.round}): target reviewed head does not match trusted round ${target.round} head; corrected to "new"`,
         };
       }
-      const traced = traceLineOriginInGit(finding, ledger, gitContext, { stopAtRound: effectiveTarget.round });
+      const traced = traceLineOriginInGit(finding, ledger, gitContext, { stopAtRound: target.round });
       if (traced.ok) {
         const contentUnchanged =
           Buffer.isBuffer(traced.originLineContent) &&
@@ -2253,60 +2355,51 @@ function verifyFingerprint(finding, allByStageId, ledger, gitContext = null) {
         const neighborOk = !traced.blobChanged || traced.hasUnchangedNeighbor;
         if (
           traced.introducedAtRound === null &&
-          traced.originPath === effectiveTarget.path &&
-          traced.originLine === effectiveTarget.line &&
+          traced.originPath === target.path &&
+          traced.originLine === target.line &&
           contentUnchanged &&
           neighborOk
         ) {
-          return { status: "verified", value: finding.fingerprint, targetDisposition: effectiveTarget.disposition };
+          return { status: "verified", value: finding.fingerprint, targetDisposition: target.disposition };
         }
         const detail =
           traced.introducedAtRound !== null
-            ? `line ${finding.line} at "${finding.path}" was introduced in round ${traced.introducedAtRound} after round ${effectiveTarget.round}`
+            ? `line ${finding.line} at "${finding.path}" was introduced in round ${traced.introducedAtRound} after round ${target.round}`
             : !contentUnchanged
-              ? `line ${finding.line} at "${finding.path}" changed content since round ${effectiveTarget.round}`
-              : traced.originPath !== effectiveTarget.path || traced.originLine !== effectiveTarget.line
-                ? `line ${finding.line} at "${finding.path}" maps to ${traced.originPath}:${traced.originLine} in round ${effectiveTarget.round}, not ${effectiveTarget.path}:${effectiveTarget.line}`
-                : `line ${finding.line} at "${finding.path}" has no unchanged neighboring line mapping back to round ${effectiveTarget.round}`;
+              ? `line ${finding.line} at "${finding.path}" changed content since round ${target.round}`
+              : traced.originPath !== target.path || traced.originLine !== target.line
+                ? `line ${finding.line} at "${finding.path}" maps to ${traced.originPath}:${traced.originLine} in round ${target.round}, not ${target.path}:${target.line}`
+                : `line ${finding.line} at "${finding.path}" has no unchanged neighboring line mapping back to round ${target.round}`;
         return {
           status: "corrected",
           value: "new",
-          reason: `cannot prove "${finding.fingerprint}": ${detail}; corrected to "new"`,
+          reason: `${alsoUnproven}: ${detail}; corrected to "new"`,
         };
       }
       if (!traced.fallbackToLedger) {
         return {
           status: "corrected",
           value: "new",
-          reason: `cannot prove "${finding.fingerprint}" against ${effectiveTarget.path}:${effectiveTarget.line} (round ${effectiveTarget.round}): ${traced.reason}; corrected to "new"`,
+          reason: `${alsoUnproven} against ${target.path}:${target.line} (round ${target.round}): ${traced.reason}; corrected to "new"`,
         };
       }
     }
-    const sameAnchor = finding.line === effectiveTarget.line;
+    const sameAnchor = finding.line === target.line;
     const changed = ledgerEntriesForOrigin(originA, finding.round, ledger)
-      .some((e) => e.round >= effectiveTarget.round);
+      .some((e) => e.round >= target.round);
     if (sameAnchor && !changed) {
-      return { status: "verified", value: finding.fingerprint, targetDisposition: effectiveTarget.disposition };
+      return { status: "verified", value: finding.fingerprint, targetDisposition: target.disposition };
     }
     return {
       status: "corrected",
       value: "new",
-      reason: `cannot prove "${finding.fingerprint}" against ${effectiveTarget.path}:${effectiveTarget.line} (round ${effectiveTarget.round}): anchor differs or source changed without trusted Git line proof; corrected to "new"`,
+      reason: `${alsoUnproven} against ${target.path}:${target.line} (round ${target.round}): anchor differs or source changed without trusted Git line proof; corrected to "new"`,
     };
   }
-  const targetsFixEntries = ledgerEntriesForOrigin(originA, finding.round, ledger).filter((e) => e.round === effectiveTarget.round);
-  const lineTracesToTargetsFix = targetsFixEntries.some((e) => (e.added_lines || []).includes(finding.line));
-  if (!lineTracesToTargetsFix) {
-    return {
-      status: "unverified",
-      value: finding.fingerprint,
-      reason: `no ledger evidence connects line ${finding.line} at "${finding.path}" to round ${effectiveTarget.round}'s own fix`,
-    };
-  }
-  return { status: "verified", value: finding.fingerprint, targetDisposition: effectiveTarget.disposition };
+  return { status: "corrected", value: "new", reason: `${unproven}${fixes.length > 0 ? "" : ": the named finding has no fix"}; corrected to "new"` };
 }
 
-function applyVerification(rounds, ledger, { repoRoot = null } = {}) {
+function applyVerification(rounds, ledger, { repoRoot = null, otherStages = new Map() } = {}) {
   const corrections = [];
   const allByStageId = new Map();
   for (const r of rounds) for (const f of r.findings) allByStageId.set(f.id, f);
@@ -2317,11 +2410,12 @@ function applyVerification(rounds, ledger, { repoRoot = null } = {}) {
       const pv = verifyProvenance(f, ledger, gitContext);
       f.verifiedProvenance = pv.value;
       f.provenanceStatus = pv.status;
+      f.provenanceReason = pv.decided ? pv.reason : null;
       if (pv.status === "corrected") {
         corrections.push({ finding_id: f.id, field: "provenance", asserted: f.provenance, corrected: pv.value, evidence: pv.reason });
       }
 
-      const fv = verifyFingerprint(f, allByStageId, ledger, gitContext);
+      const fv = verifyFingerprint(f, allByStageId, ledger, gitContext, pv, otherStages);
       f.verifiedFingerprint = fv.value;
       f.fingerprintStatus = fv.status;
       f.fingerprintTargetDisposition = fv.targetDisposition || null;
@@ -2640,9 +2734,47 @@ function ancestryRetainedRounds(rounds, currentHead, ancestryOpts) {
   return { withAncestry, retained };
 }
 
+const EMPTY_HISTORY = Object.freeze({ reopened: false, maxRound: 0, completeRounds: 0 });
+
+// currentEpochView — the ONE current-epoch view every confidence-stage
+// decision reads (harmon-devkit#1008). A directive that redirected the run back
+// into a stage it had already entered opened a new epoch; the latest recorded
+// epoch of the stage fixes its boundary (`start`, the run-wide round count
+// before it). Rounds at or below the boundary are history: they keep the
+// trajectory, the cap, the round numbering and the min_rounds floor
+// cumulative, but they are never the round an exit decides on, adjudicates,
+// confirms with, or stops on as an incomplete round. Epoch 1 — and every
+// record written before epochs existed — has no boundary, so the view is
+// every round and the history is empty.
+function currentEpochView(epochBoundary, runRecord, stage, rounds, retainedRounds) {
+  // The same boundary run-record.mjs admits rounds against (lib/directives.mjs).
+  const start = epochBoundary(runRecord, stage);
+  const latest = [...(runRecord.stage_transitions ?? [])].reverse().find((t) => t?.stage === stage && t.epoch)?.epoch ?? null;
+  const inEpoch = (round) => round.round > start;
+  return {
+    epoch: start > 0 ? { number: latest.number, first_round: start + 1 } : null,
+    rounds: rounds.filter(inEpoch),
+    retained: retainedRounds.filter(inEpoch),
+    history: start > 0
+      ? {
+          reopened: true,
+          maxRound: rounds.reduce((max, round) => Math.max(max, round.round), 0),
+          completeRounds: retainedRounds.filter((round) => !inEpoch(round) && round.status === "complete").length,
+        }
+      : EMPTY_HISTORY,
+  };
+}
+
 // `cap` is the stage's effective ceiling: the resolved cap, or the higher
 // ceiling lib/cap-authorizations.mjs derives from authorized over-cap rounds.
-function computeVerdict({ stage, rounds, convergence, cap, minRounds, currentHead, ancestryOpts, ledger = null }) {
+//
+// `rounds` is the stage's CURRENT-EPOCH view (currentEpochView, below) —
+// every decision here is made on it alone. `history` carries the cumulative
+// facts an earlier epoch still contributes: its highest round (cap,
+// numbering) and its retained complete rounds (the min_rounds floor,
+// rounds_counted). Without a reopened epoch the view is every round and the
+// history is empty, so the verdict is exactly what it always was.
+function computeVerdict({ stage, rounds, convergence, cap, minRounds, currentHead, ancestryOpts, ledger = null, history = EMPTY_HISTORY }) {
   const { withAncestry, retained } = ancestryRetainedRounds(rounds, currentHead, ancestryOpts);
 
   // An incomplete round (capped/finder_unavailable or
@@ -2662,7 +2794,7 @@ function computeVerdict({ stage, rounds, convergence, cap, minRounds, currentHea
   // (retained/withAncestry now come from the shared ancestryRetainedRounds
   // helper above, which already applies exactly this rule.)
 
-  const maxRoundNumber = withAncestry.reduce((m, r) => Math.max(m, r.round), 0);
+  const maxRoundNumber = withAncestry.reduce((m, r) => Math.max(m, r.round), history.maxRound);
   const capReached = maxRoundNumber >= cap;
   const latest = retained.length > 0 ? retained[retained.length - 1] : null;
   const isCurrentHeadRound = !!latest && latest.reviewedHead === currentHead;
@@ -2718,7 +2850,7 @@ function computeVerdict({ stage, rounds, convergence, cap, minRounds, currentHea
 
   const base = {
     stage,
-    rounds_counted: retained.filter((r) => r.status === "complete").length,
+    rounds_counted: history.completeRounds + retained.filter((r) => r.status === "complete").length,
     next_round: null,
     substitutions: retained.flatMap((r) => r.substitutions || []),
     ...(splitCandidate ? { split_candidate: splitCandidate } : {}),
@@ -2753,6 +2885,10 @@ function computeVerdict({ stage, rounds, convergence, cap, minRounds, currentHea
   }
 
   if (capReached) {
+    // A reopened epoch with no fresh round at the cap: the earlier epoch's
+    // clean rounds cannot advance it, and no further round is admitted
+    // without an authorization (a directive's extend-cap) lifting the ceiling.
+    if (!latest && history.reopened) return { ...base, outcome: "capped", reason: "epoch_unreviewed", action: "escalate" };
     // The spec requires the FINAL PERMITTED ROUND ITSELF to review the
     // current head — not merely "some retained round does." If the round
     // actually at/beyond the cap (maxRoundNumber) got excluded from
@@ -2846,6 +2982,7 @@ function computeVerdict({ stage, rounds, convergence, cap, minRounds, currentHea
     }
   }
 
+  if (!latest && history.reopened) return { ...base, outcome: "continue", reason: "no_rounds_in_epoch", action: "dispatch", next_round: maxRoundNumber + 1 };
   if (!latest) return { ...base, outcome: "continue", reason: "no_rounds_yet", action: "dispatch", next_round: maxRoundNumber + 1 };
   if (!isCurrentHeadRound) return { ...base, outcome: "continue", reason: "invalidated", action: "dispatch", next_round: maxRoundNumber + 1 };
   return { ...base, outcome: "continue", reason: "below_threshold", action: "dispatch", next_round: maxRoundNumber + 1 };
@@ -3758,6 +3895,9 @@ async function main() {
   // the same reason as the two modules above.
   const { authorizedCeiling, contiguousRounds } = await import("./lib/cap-authorizations.mjs");
   const { codexRequired } = await import("./lib/integration-finder-requirements.mjs");
+  // Human workflow directives (harmon-devkit#1008), deferred like the modules
+  // above. A stage a directive ended never yields a dispatch verdict.
+  const { directiveState, directiveLabel, epochBoundary, offRouteDirective, offRouteReason } = await import("./lib/directives.mjs");
 
   // --add-finder / --select-finder are repeatable and must be lifted out
   // before parseArgs, which is last-wins. See devflow-policy.mjs's own
@@ -3836,6 +3976,35 @@ async function main() {
     console.error(`dev-flow-exit: could not read --run: ${err.message}`);
     return 1;
   }
+  // The directive view every verdict below answers to. An inconsistent
+  // directives[] array is indeterminate: no verdict may be computed over a
+  // record whose human instructions cannot be read.
+  let directives;
+  try {
+    directives = directiveState(runDir.runRecord);
+  } catch (err) {
+    return indeterminate(args, err.message, "directives-inconsistent");
+  }
+  const closedBy = directives.cancelled ?? directives.ended.get(args.stage) ?? null;
+  // `continue` (and the verification projection's `dispatch`) would authorize
+  // more work in a stage the operator ended; retrospective verdicts and an
+  // adjudication of an already-receipted round stay readable.
+  // A pending destination the run may not reach through this stage refuses
+  // new work in it too (stage-off-route), after the ended/cancelled check —
+  // only an actual dispatch: adjudicating, fixing or settling evidence already
+  // received (an integration `continue` included) stays readable, so it can
+  // be resolved before the run returns to implement.
+  const offRoute = closedBy ? null : offRouteDirective(runDir.runRecord, args.stage);
+  const refuseClosedDispatch = (verdict) => {
+    if (closedBy && (verdict.outcome === "continue" || verdict.action === "dispatch")) {
+      return indeterminate(
+        args,
+        `${args.stage} was ended by ${directiveLabel(closedBy)} — no further ${args.stage} work is dispatched without a newer directive that reopens it`,
+        "stage-ended-by-directive",
+      );
+    }
+    return offRoute && verdict.action === "dispatch" ? indeterminate(args, offRouteReason(offRoute, args.stage), "stage-off-route") : null;
+  };
 
   // The integration stage has its own self-contained computation (see
   // computeIntegrationExit). It branches off here, before any of the
@@ -3860,6 +4029,8 @@ async function main() {
       if (err instanceof ExitIndeterminate) return indeterminate(args, err.message, err.code ?? null);
       throw err;
     }
+    const refusedIntegration = refuseClosedDispatch(verdict);
+    if (refusedIntegration !== null) return refusedIntegration;
     if (args.json) console.log(JSON.stringify(verdict, null, 2));
     else console.log(`integration: ${verdict.outcome} (${verdict.reason}) rounds_counted=${verdict.rounds_counted} next_round=${verdict.next_round ?? "-"}`);
     return exitCodeForVerdict(verdict);
@@ -4086,6 +4257,9 @@ async function main() {
       // security -> implement -> verify -> security back into security.
       if (resolved.rounds[skipped] === 0) continue;
       if (transitionStages.slice(0, i).some((t) => t.stage === skipped)) continue;
+      // A stage an attributable directive ended (skip-stage, harmon-devkit#1008)
+      // was skipped on a human instruction, not by the default flow.
+      if (directives.everEnded.has(skipped)) continue;
       return indeterminate(
         args,
         `the trusted receipt sequence records a "verify" -> "${transitionStages[i].stage}" transition with no earlier transition into "${skipped}", but the resolved ${skipped} cap is ${resolved.rounds[skipped]} (not disabled) — stage-skipping is legal only under a cap-0 policy for every stage the edge bypasses`,
@@ -4347,8 +4521,20 @@ async function main() {
   // not part of the trajectory being certified, so a claim referencing one
   // has no legitimate target to verify against, retained or not.
   const { retained: ancestryRetainedForVerification } = ancestryRetainedRounds(rounds, currentHead, ancestryOpts);
+  // The one current-epoch view every decision below reads; the trajectory,
+  // verified findings, corrections and counts stay cumulative.
+  const epochView = currentEpochView(epochBoundary, runDir.runRecord, args.stage, rounds, ancestryRetainedForVerification);
+  // Every receipted pass that validates counts, whether its slot counted in its
+  // own stage or not: the writers admit configured finders only, and the answer
+  // changes no priority and no exit.
+  const otherStages = new Map(
+    validPasses
+      .filter((p) => p.payload.stage !== args.stage)
+      .flatMap((p) => p.payload.findings.map((f) => [f.id, { stage: p.payload.stage, round: p.payload.round, receiptSeq: p.receiptSeq }])),
+  );
   const corrections = applyVerification(ancestryRetainedForVerification, ledger, {
     repoRoot: args["repo-root"] || null,
+    otherStages,
   });
 
   // The full (pre-ancestry-filter) trajectory, for a caller that reports
@@ -4393,6 +4579,8 @@ async function main() {
       id: f.id,
       provenance_status: f.provenanceStatus,
       verified_provenance: f.verifiedProvenance,
+      // Only an origin that was decided, not proven, carries its reason.
+      ...(f.provenanceReason ? { provenance_reason: f.provenanceReason } : {}),
       fingerprint_status: f.fingerprintStatus,
       verified_fingerprint: f.verifiedFingerprint,
     })),
@@ -4403,7 +4591,7 @@ async function main() {
   // an exit; ordinary computation above still rejects a complete round that
   // lacks an adjudication document.
   if (args["verification-only"]) {
-    const incompleteRound = ancestryRetainedForVerification.find((r) => r.status !== "complete");
+    const incompleteRound = epochView.retained.find((r) => r.status !== "complete");
     // Adjudication authority belongs to the newest logical round itself,
     // never to any older retained round that happens to match current HEAD.
     // An older round can still equal HEAD while a newer, unadjudicated pass
@@ -4411,7 +4599,7 @@ async function main() {
     // authority to adjudicate the newer stale evidence. The newest round must
     // be complete, still unadjudicated, ancestry-retained, and an exact-head
     // review before this projection may return `action: adjudicate`.
-    const latestRound = rounds.length > 0 ? rounds[rounds.length - 1] : null;
+    const latestRound = epochView.rounds.length > 0 ? epochView.rounds[epochView.rounds.length - 1] : null;
     const adjudicationTarget =
       latestRound && latestRound.status === "complete" && !latestRound.hasAdjudication ? latestRound : null;
     const currentHeadRound = adjudicationTarget
@@ -4437,13 +4625,14 @@ async function main() {
         ? {
             ...computeVerdict({
               stage: args.stage,
-              rounds,
+              rounds: epochView.rounds,
               convergence: resolved.convergence,
               cap: ceiling,
               minRounds,
               currentHead,
               ancestryOpts,
               ledger,
+              history: epochView.history,
             }),
             corrections,
             diagnostics,
@@ -4501,6 +4690,10 @@ async function main() {
       verification.action = "report-only";
       verification.retrospective = true;
     }
+    const refusedVerification = refuseClosedDispatch(verification);
+    if (refusedVerification !== null) return refusedVerification;
+    if (closedBy) verification.ended_by_directive = closedBy.seq;
+    if (epochView.epoch) verification.epoch = epochView.epoch;
     if (args.json) console.log(JSON.stringify(verification, null, 2));
     else console.log(`${args.stage}: ${verification.outcome} (${verification.reason})`);
     return incompleteRound ? EXIT_CODES.capped : 0;
@@ -4512,7 +4705,7 @@ async function main() {
   } else {
     verdict = computeVerdict({
       stage: args.stage,
-      rounds,
+      rounds: epochView.rounds,
       convergence: resolved.convergence,
       // The capped-final-round exit applies at the highest authorized round.
       cap: ceiling,
@@ -4520,6 +4713,7 @@ async function main() {
       currentHead,
       ancestryOpts,
       ledger,
+      history: epochView.history,
     });
   }
 
@@ -4534,6 +4728,10 @@ async function main() {
   // superseded stage is a legitimate retrospective read, not an
   // authorization to dispatch — see stale-pass-after-stage-moved-on.
   // Shepherd-stage cloud finding, confirmed.
+  // A directive-ended stage is reported as such first: it names the
+  // instruction a resumed session must not override (harmon-devkit#1008).
+  const refusedVerdict = refuseClosedDispatch(verdict);
+  if (refusedVerdict !== null) return refusedVerdict;
   if (activeStage !== null && args.stage !== activeStage && activeStage !== "challenge" && verdict.outcome === "continue") {
     return indeterminate(
       args,
@@ -4541,6 +4739,10 @@ async function main() {
     );
   }
 
+  // Additive: the directive that ended this stage, for a retrospective read.
+  if (closedBy) verdict.ended_by_directive = closedBy.seq;
+  // Additive: the epoch whose evidence decided this verdict (harmon-devkit#1008).
+  if (epochView.epoch) verdict.epoch = epochView.epoch;
   verdict.corrections = corrections;
   verdict.diagnostics = diagnostics;
   // applyVerification() already computed these per finding; corrections[]
@@ -4568,7 +4770,7 @@ async function main() {
   // harvester only ever invokes this script with --verification-only.
   // Integration cycle 2, confirmed.
   if (verdict.outcome === "capped" && (verdict.reason === "finder_unavailable" || verdict.reason === "breadth_exhausted")) {
-    const incompleteRound = ancestryRetainedForVerification.find((round) => round.status !== "complete");
+    const incompleteRound = epochView.retained.find((round) => round.status !== "complete");
     verdict.partial_findings = incompleteRound ? incompleteRound.findings.map((finding) => finding.id) : [];
   }
   if (retentionChanged) verdict.retained_rounds = retainedRoundNumbers;
