@@ -31,14 +31,18 @@ note() {
 
 # Commit the working files, without ignored ones, in a scratch clone and check
 # them out there. The user's index, objects and files stay as they are.
+# When `git status` shows nothing, take HEAD alone, as Copier does: the clone
+# does not know the settings that hide a difference in the user's repository,
+# such as a sparse checkout or .git/info/exclude.
 snapshot() {
-    local commit
+    local changes commit
     records="$(git rev-parse --git-common-dir)/template-test-stamps" &&
         scratch="$(mktemp -d "${TMPDIR:-/tmp}/template-test-stamp.XXXXXX")" &&
         files="$scratch/files" &&
         git clone --quiet --shared --no-checkout -- "$root" "$files" &&
         git -C "$files" read-tree HEAD &&
-        git --git-dir="$files/.git" --work-tree="$root" add -A &&
+        changes="$(git --no-optional-locks status --porcelain)" &&
+        { [ -z "$changes" ] || git --git-dir="$files/.git" --work-tree="$root" add -A; } &&
         tree="$(git -C "$files" write-tree)" &&
         commit="$(git -C "$files" -c user.name=snapshot -c user.email=snapshot@localhost \
             commit-tree "$tree" -p HEAD -m snapshot)" &&

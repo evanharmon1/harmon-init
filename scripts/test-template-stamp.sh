@@ -104,6 +104,40 @@ git -C "$FIX" commit -qm "what the test saw"
 stamp pre-push
 ran 1 "test first, then commit and push"
 
+echo "==> when git status shows nothing, HEAD is tested, as Copier renders it"
+head_tested() { # head_tested WHAT
+    [ -z "$(git -C "$FIX" status --porcelain)" ] || fail "$1: git status is not clean, so this case proves nothing"
+    stamp
+    [ "$(cat "$STAND_IN/tested")" = "$(tree HEAD)" ] || fail "$1: other files than HEAD's were tested"
+}
+reset
+git -C "$FIX" sparse-checkout set --no-cone '/*' '!/other'
+[ ! -e "$FIX/other" ] || fail "the sparse checkout left nothing out"
+head_tested "a sparse checkout"
+git -C "$FIX" sparse-checkout disable
+reset
+echo hidden >"$FIX/.git/info/exclude"
+echo draft >"$FIX/hidden"
+head_tested "a file hidden by .git/info/exclude"
+: >"$FIX/.git/info/exclude"
+reset
+ln -s file "$FIX/link"
+git -C "$FIX" add link
+git -C "$FIX" commit -qm link
+git -C "$FIX" config core.symlinks false
+rm "$FIX/link"
+git -C "$FIX" checkout -q -- link
+[ ! -L "$FIX/link" ] || fail "core.symlinks=false still gave a symbolic link"
+head_tested "a symbolic link as a plain file"
+git -C "$FIX" config --unset core.symlinks
+reset
+git -C "$FIX" config status.showUntrackedFiles no
+echo forgotten >"$FIX/needed"
+echo '[ -e needed ] || echo 7 >"$STAND_IN/status"' >"$STAND_IN/during"
+head_tested "a needed file that is hidden and not committed"
+[ "$rc" -eq 7 ] || fail "HEAD lacks the needed file, so its test must fail (rc=$rc)"
+git -C "$FIX" config --unset status.showUntrackedFiles
+
 echo "==> an edit during the test is not part of it"
 reset
 echo 'echo edited >"$FIX/file"' >"$STAND_IN/during"
@@ -182,6 +216,7 @@ printf '#!/bin/sh\nexec ./scripts/template-test-stamp.sh pre-push\n' >"$FIX/.git
 chmod +x "$FIX/.git/hooks/pre-push"
 git -C "$tmp/lane" push -q "$tmp/remote" lane >"$tmp/out" 2>&1 || fail "the push failed"
 ran 1 "a push of the files the main checkout tested"
+grep -q "skipping.*$(tree HEAD)" "$tmp/out" || fail "the hook did not run in the push"
 rm "$FIX/.git/hooks/pre-push"
 
 echo "==> variables of a hook and CDPATH do not redirect anything"
