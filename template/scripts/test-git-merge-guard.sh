@@ -17,6 +17,8 @@
 # section keep starting real processes, and one section requires both routes to
 # give the same answers.
 # Run via `task test:hooks`.
+# No tracing: a request to the helper carries every exported variable.
+{ set +x; } 2>/dev/null
 set -euo pipefail
 SECONDS=0
 
@@ -29,7 +31,7 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_CONFIG_COUNT GIT_CONFIG_PARAMETER
 unset FOREMAN_DEVCONTAINER
 # The read-allow proof reads the host from the environment: the ordinary matrix
 # runs with none set, and each host case sets its own explicitly.
-unset GH_HOST GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+unset GH_HOST GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN PROBE_VALUE
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 # macOS ignores TMPDIR for a bare `mktemp -d` and returns a /var/folders path;
