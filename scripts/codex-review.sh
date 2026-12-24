@@ -544,25 +544,61 @@ The diff ends here. Now carry out the review described at the top."
 #
 # stderr only. The verdict is on stdout, where a long line is legitimate
 # prose; truncating it would corrupt the very output this protects.
+#
+# $1 — "live" for a stream that stays open while Codex works. mawk, the default
+# awk on Debian and Ubuntu, waits until 4096 bytes have come before it reads a
+# line, so a quiet review would show nothing until its end. Its own cure, `-W
+# interactive`, drops everything after a line of more than 4096 bytes. So with
+# mawk the program takes such a stream through dd, which makes one read and
+# returns what is there. Any other awk, and mawk without a working dd, reads its
+# input itself.
 bound_stderr_lines() {
+    local by_chunk=0
     if [ "$MAX_STDERR_BYTES" -eq 0 ]; then
         cat
         return
+    fi
+    if [ "${1:-}" = live ]; then
+        # Not every awk knows this option, so nothing it prints gets out.
+        case "$(awk -W version </dev/null 2>/dev/null)" in
+        'mawk '*) by_chunk=1 ;;
+        esac
     fi
     # LC_ALL=C makes length()/substr() count bytes rather than characters, so
     # the ceiling holds whatever encoding the payload turns out to be in.
     # fflush() per line keeps the narration live: a round runs 5-15 minutes and
     # callers are told to read growing output as "still running, not hung"
     # (docs/guides/codex-review.md), which a block-buffered filter would break.
-    LC_ALL=C awk -v max="$MAX_STDERR_BYTES" '
-        {
-            if (length($0) > max) {
-                printf "%s... [%d-byte line truncated by codex-review.sh; set CODEX_REVIEW_MAX_STDERR_BYTES=0 for the full text]\n", substr($0, 1, max), length($0)
+    LC_ALL=C awk -v max="$MAX_STDERR_BYTES" -v by_chunk="$by_chunk" '
+        function relay(line) {
+            if (length(line) > max) {
+                printf "%s... [%d-byte line truncated by codex-review.sh; set CODEX_REVIEW_MAX_STDERR_BYTES=0 for the full text]\n", substr(line, 1, max), length(line)
             } else {
-                print
+                print line
             }
             fflush()
         }
+        BEGIN {
+            # The dot marks the end of a chunk: what stands before it on the
+            # last line is a line that is not complete yet. A dot alone means
+            # that dd read nothing.
+            chunk = "dd bs=65536 count=1 2>/dev/null; echo ."
+            while (by_chunk) {
+                lines = 0
+                while ((chunk | getline line) > 0) {
+                    if (lines++) {
+                        relay(begun last)
+                        begun = ""
+                    }
+                    last = line
+                }
+                close(chunk)
+                if (lines == 0 || (lines == 1 && last == ".")) break
+                begun = begun substr(last, 1, length(last) - 1)
+            }
+            if (begun != "") relay(begun)
+        }
+        { relay($0) }
     '
 }
 
@@ -598,7 +634,7 @@ relay_stderr() {
         fi
         previous="$line"
     done
-    [ "$status" -ne 0 ] || bound_stderr_lines || status=$?
+    [ "$status" -ne 0 ] || bound_stderr_lines live || status=$?
 
     effort="${effort#reasoning effort: }"
     case "$banner $effort" in
