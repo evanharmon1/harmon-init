@@ -38,7 +38,7 @@ Usage:
     [--trusted-actor-id ID --repo-root DIR \
      --evidence-role ROLE --evidence-finder FINDER \
      --marker TEXT --payload-digest SHA256 \
-     --comment-lock-fd N]
+     --comment-lock-fd N [--replaces-digest SHA256]]
   dev-flow-monitor.sh reconcile --state FILE --event ID --observed FILE \
     --active-state FILE --run-id ID --branch BRANCH --generation N \
     [--repo-root DIR]
@@ -56,6 +56,9 @@ discarded_lanes; a landed observation must reproduce both lists exactly.
 Comment reservations authenticate the actor against the governing registry
 revision (the newest revision on the default branch, resolved per write). Comment observations provide a complete comments[] candidate set;
 the monitor filters and hashes it, then adopts the lowest matching comment ID.
+The publication lock holder may move a reserved comment to a new payload digest
+by naming the digest it replaces (`--replaces-digest`); an adopted comment is
+never replaced. `review/assets/post-evidence.sh --replace-comment` is the caller.
 Agent-run reservations durably enforce the run-wide max_agent_runs ceiling;
 an exact event re-arm adopts an unreconciled slot without consuming another
 and refuses once reconciled `no-required-artifact`.
@@ -111,23 +114,48 @@ release_lock() {
     fi
 }
 
+boot_identity_pattern='t[0-9]+\.[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+
+# Print a process's t<start ticks>.<boot id>, or nothing where Linux's /proc
+# cannot say. The command name in stat may itself hold spaces and parentheses.
+boot_identity() {
+    local stat boot identity
+    local -a fields
+    stat="$(cat "/proc/$1/stat" 2>/dev/null)" || return 0
+    boot="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" || return 0
+    read -ra fields <<<"${stat##*)}"
+    identity="t${fields[19]:-}.$boot"
+    if [[ "$identity" =~ ^$boot_identity_pattern$ ]]; then printf '%s\n' "$identity"; fi
+}
+
 lock_owner_stamp() {
+    local owner_identity
     owner_start="$(LC_ALL=C TZ=UTC ps -o lstart= -p $$ 2>/dev/null |
         sed 's/^ *//;s/ *$//')"
     [ -n "$owner_start" ] || die "could not identify the monitor lock owner"
+    owner_identity="$(boot_identity "$$")"
     printf '%s|%s|%s|%s|%s\n' "$$" "$lock_host" "$lock_uid" \
-        "n$$.$RANDOM$RANDOM$RANDOM" "$owner_start"
+        "n$$.$RANDOM$RANDOM$RANDOM${owner_identity:+.$owner_identity}" "$owner_start"
 }
 
 lock_owner_alive() {
+    local recorded_identity current_identity
     owner_record="$1"
-    IFS='|' read -r owner_pid owner_host owner_uid _owner_nonce owner_start <<EOF
+    IFS='|' read -r owner_pid owner_host owner_uid owner_nonce owner_start <<EOF
 $owner_record
 EOF
     [ "$owner_host" = "$lock_host" ] || return 0
     [ "$owner_uid" = "$lock_uid" ] || return 0
     case "$owner_pid" in "" | *[!0-9]*) return 0 ;; esac
     [ -n "$owner_start" ] || return 0
+    if [[ "$owner_nonce" =~ \.($boot_identity_pattern)$ ]]; then
+        recorded_identity="${BASH_REMATCH[1]}"
+        current_identity="$(boot_identity "$owner_pid")"
+        if [ -n "$current_identity" ]; then
+            [ "$current_identity" = "$recorded_identity" ]
+            return
+        fi
+    fi
     if current_start="$(LC_ALL=C TZ=UTC ps -o lstart= -p "$owner_pid" 2>/dev/null |
         sed 's/^ *//;s/ *$//')" && [ -n "$current_start" ]; then
         [ "$current_start" = "$owner_start" ]
@@ -163,9 +191,21 @@ try_break_stale_lock() {
 }
 
 # run-record.mjs acquirePointerLock mirrors this protocol (the claim-file link,
-# the pid|host|uid|nonce|lstart stamp, liveness and the .break guard) to hold
-# an active pointer's lock across a stage advance (harmon-devkit#2437). Change
-# both together; test-run-record.sh pins each against the other.
+# the stamp, liveness and the .break guard) to hold an active pointer's lock
+# across a stage advance (harmon-devkit#2437). Change both together;
+# test-run-record.sh pins each against the other.
+#
+# The stamp is pid|host|uid|nonce|lstart. Where the system has a start time
+# that does not follow the wall clock, the nonce ends in .t<start ticks>.<boot
+# id>; readers from before harmon-devkit#2563 ignore the nonce. The owner is:
+#   - alive when the host or uid is foreign, or the stamp is malformed;
+#   - dead when no process has that pid;
+#   - decided by ticks and boot id alone when both the stamp and the running
+#     process have them, because a clock step moves lstart for good. Ticks
+#     compare only within one time namespace, which is assumed;
+#   - otherwise decided by an exact lstart comparison. An older stamp on a
+#     stepped clock can therefore still read as dead. Calling it alive instead
+#     would hold a lock for ever once its pid is reused.
 acquire_lock() {
     local lock_wait_limit="${2:-600}"
     candidate_lock_file="${1}.lock"
@@ -290,6 +330,7 @@ now_at=""
 now_set=false
 nonce=""
 comment_lock_fd=""
+replaces_digest=""
 dry_run=false
 
 while [ "$#" -gt 0 ]; do
@@ -377,6 +418,11 @@ while [ "$#" -gt 0 ]; do
         ;;
     --comment-lock-fd)
         comment_lock_fd="${2:-}"
+        shift 2
+        ;;
+    --replaces-digest)
+        [[ "${2:-}" =~ ^[0-9a-f]{64}$ ]] || usage
+        replaces_digest="$2"
         shift 2
         ;;
     --dry-run)
@@ -719,7 +765,7 @@ validate_observation_binding() {
 validate_comment_observation() {
     local reservation_json="$1" observation_file="$2" observation_status="$3"
     local expected_actor expected_run expected_role expected_finder expected_marker expected_digest expected_head_value
-    local candidates candidate actual_digest
+    local candidates candidate candidate_id actual_digest mismatch
     expected_actor="$(jq -r '.comment_auth.trusted_actor_id' <<<"$reservation_json")"
     expected_run="$(jq -r '.comment_auth.run_id' <<<"$reservation_json")"
     expected_role="$(jq -r '.comment_auth.role' <<<"$reservation_json")"
@@ -749,17 +795,25 @@ validate_comment_observation() {
     ' "$observation_file")"
     while IFS= read -r candidate; do
         [ -n "$candidate" ] || continue
+        candidate_id="$(jq -r '.comment_id' <<<"$candidate")"
         jq -e --arg run "$expected_run" --arg head "$expected_head_value" \
             --arg role "$expected_role" --arg finder "$expected_finder" \
-            --arg marker "$expected_marker" --arg digest "$expected_digest" '
+            --arg marker "$expected_marker" '
                 .run_id == $run and .head == $head and .role == $role and
                 .finder == $finder and .marker == $marker and
-                .payload_digest == $digest and (.body | contains($marker))
+                (.body | contains($marker))
             ' <<<"$candidate" >/dev/null ||
-            die "comment candidate conflicts with reservation bindings"
+            die "comment candidate conflicts with reservation bindings: comment $candidate_id names another run, head, role, finder, or marker"
         actual_digest="$(jq -j '.body' <<<"$candidate" | sha256_stream)"
-        [ "$actual_digest" = "$expected_digest" ] ||
-            die "comment candidate body digest conflicts with reservation"
+        if [ "$actual_digest" != "$expected_digest" ] ||
+            [ "$(jq -r '.payload_digest' <<<"$candidate")" != "$expected_digest" ]; then
+            mismatch="comment candidate conflicts with reservation bindings: the stored body of comment $candidate_id differs from the reserved body"
+            # Only a comment nobody adopted yet may be replaced; a later edit
+            # of an adopted one is tampering, not an alteration to repair.
+            [ "$(jq -r '.state' <<<"$reservation_json")" = reserved ] ||
+                die "$mismatch; the comment was already adopted, so it cannot be replaced"
+            die "$mismatch; on a live run its owner recovers it with review/assets/post-evidence.sh --replace-comment $candidate_id when the round is one comment; split evidence goes to the orchestrator"
+        fi
         if [ -z "$comment_id" ]; then
             comment_id="$(jq -r '.comment_id' <<<"$candidate")"
         fi
@@ -1367,6 +1421,8 @@ reserve)
     elif [ -n "$assembly_plan" ]; then
         die "assembly plan is permitted only for an assembly reservation"
     fi
+    [ -z "$replaces_digest" ] || [ "$action" = "comment" ] ||
+        die "a replacement digest is permitted only for a comment reservation"
     if [ "$action" = "comment" ]; then
         [[ "$trusted_actor_id" =~ ^[1-9][0-9]*$ ]] || die "comment reservation requires a trusted actor id"
         [ -n "$marker" ] || die "comment reservation requires a deterministic marker"
@@ -1427,18 +1483,38 @@ try:
 except BlockingIOError:
     sys.exit(2)  # Another open file description owns the lock.
 PY
+            # A replacement is a compare-and-swap on the digest alone: every
+            # other binding must still match, and the comment must not be
+            # adopted. Repeating a landed one is the ordinary exact re-arm.
+            comment_digest_now="$payload_digest"
+            if [ -n "$replaces_digest" ] &&
+                [ "$(jq -r '.comment_auth.payload_digest // empty' <<<"$existing")" != "$payload_digest" ]; then
+                [ "$(jq -r '.state' <<<"$existing")" = reserved ] ||
+                    die "comment replacement refused: event $event is not awaiting adoption"
+                comment_digest_now="$replaces_digest"
+            fi
             jq -e --arg head "$expected_head" --arg actor "$trusted_actor_id" \
                 --arg run "$run_id" --arg role "$evidence_role" --arg finder "$evidence_finder" \
-                --arg marker "$marker" --arg digest "$payload_digest" '
+                --arg marker "$marker" --arg digest "$comment_digest_now" '
                 .action == "comment" and .expected_head == $head and
                 (.state == "reserved" or .state == "adopted") and
                 .comment_auth.trusted_actor_id == $actor and .comment_auth.run_id == $run and
                 .comment_auth.role == $role and .comment_auth.finder == $finder and
                 .comment_auth.marker == $marker and .comment_auth.payload_digest == $digest
             ' <<<"$existing" >/dev/null || die "comment re-arm conflicts with reservation bindings"
+            if [ "$comment_digest_now" != "$payload_digest" ]; then
+                tmp="${state}.tmp.$$"
+                jq --arg event "$event" --arg digest "$payload_digest" '
+                    .actions |= map(if .event == $event then
+                        .comment_auth.payload_digest = $digest
+                    else . end)
+                ' "$state" >"$tmp"
+                mv "$tmp" "$state"
+            fi
             printf 'reserved %s\n' "$event"
             exit 0
         fi
+        [ -z "$replaces_digest" ] || die "no reservation $event to replace"
         jq -e --arg marker "$marker" '
             [.actions[] | select(
                 .action == "comment" and .comment_auth.marker == $marker
