@@ -1348,7 +1348,8 @@ When a sibling does not appear after a start or a scope refresh, read the logs:
 and from `task setup:gh-scopes`) and `$HOME/.related-repos-fetch.log` the fetch job.
 A newly generated repository lists `evanharmon1/harmon-init` (its template
 source) and `evanharmon1/harmon-devkit` (the source of its shared skills) by
-default; delete either line if you do not need it.
+default; delete either line if you do not need it, but keep the file, because
+the next `copier update` creates a deleted file again.
 The list is preserved across `copier update` (an empty list is a no-op).
 
 To let Claude read and search the cloned siblings, add them to
