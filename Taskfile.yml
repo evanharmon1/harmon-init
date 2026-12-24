@@ -206,6 +206,7 @@ tasks:
       - task: test:remote-codex-policy
       - task: test:sprites-policy
       - task: test:template-helpers
+      - task: test:template-stamp
       - task: test:verify-ci-parity
 
   # ── Quality Checks ────────────────────────────────────────────
@@ -406,9 +407,14 @@ tasks:
       - test:template:update
 
   test:template:minimal:
-    desc: Render template with default answers and validate the result
+    desc: Render template with default answers and validate the result (tests a snapshot of the working files and records its tree)
     cmds:
-      - ./scripts/test-template.sh minimal
+      - ./scripts/template-test-stamp.sh
+
+  test:template:pre-push:
+    desc: Run test:template:minimal unless it already passed on exactly these files (the pre-push hook)
+    cmds:
+      - ./scripts/template-test-stamp.sh pre-push
 
   test:template:web:
     desc: Render template as project_type=web-astro and validate
@@ -952,6 +958,12 @@ tasks:
     desc: Unit-test test-template.sh's quiet-command capture helpers (offline; guards the rendered-repo gates against becoming silent no-ops)
     cmds:
       - ./scripts/test-template-helpers.sh
+
+  # Root-only: generated repos render no template, so their push has no such test.
+  test:template-stamp:
+    desc: "Offline test: a push skips the template test only on files it already passed on"
+    cmds:
+      - ./scripts/test-template-stamp.sh
 
   # Root-only: a generated repo has no template/ to scan. Makes the Hard Rule in
   # AGENTS.md enforceable — the maintainer's personal dotfiles repo is not

@@ -24,6 +24,11 @@ it points here.
   validates commit messages.
 - Run **`task verify`** before pushing; the pre-push hook runs secret scanning
   (and type/IaC checks where applicable).
+  Here the hook also repeats `task test:template:minimal`, except when that test
+  (alone or within `task verify`) already passed on exactly the files now in the
+  working folder; it does not look at the pushed commits. A changed tool or
+  dependency does not count as a change; CI runs every profile on a pull request
+  from this repository.
 
 ## Worktrees
 
