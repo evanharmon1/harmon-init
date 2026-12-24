@@ -406,11 +406,12 @@ rejects_batch() {
 }
 batch_fixture >"$fixture"
 (guard_batch "$fixture") || fail "planted case: a correct batch workflow was rejected"
-# A verify job longer than a pipe holds: a reader that exits early always kills
-# the writer here, where a short job fails only now and then.
+# A verify job longer than a pipe holds (up to 1 MiB on Linux with 64 KiB
+# pages): a reader that exits early always kills the writer here, where a short
+# job fails only now and then.
 {
     cat "$fixture"
-    awk 'BEGIN { for (i = 0; i < 8000; i++) print "      # padding so that the job does not fit in one pipe buffer" }'
+    awk 'BEGIN { for (i = 0; i < 24000; i++) print "      # padding so that the job does not fit in one pipe buffer" }'
 } >"${scratch}/batch-long.yml"
 for reader in job_condition job_needs; do
     "$reader" "${scratch}/batch-long.yml" verify >/dev/null ||
