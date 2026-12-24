@@ -806,14 +806,15 @@ Adjudicate it; never disable the gate to get past a BLOCK.
   to — compare `codex --version` against the version your devcontainer image
   ships, and rebuild or pull a newer image if it lags.
 - **`WARNING: Codex reasoning effort mismatch`** — after every Codex run,
-  `Codex reasoning effort: requested=… effective=… source=… matched=…` is the
-  last line of `codex-review.sh`'s stderr, right after this warning when there
-  is one. `effective` is what Codex's own start banner reported, or `unknown`
-  when the banner gave no single usable value. The review skill copies the line
-  into the record of an orchestrated pass and treats a pass without it as
-  blocked, so keep stderr when you capture a run. Codex can quote an older such
-  line, so the last one counts. A mismatch only warns and never changes the exit
-  status; the next entry covers the usual cause.
+  `codex-review.sh` prints
+  `Codex reasoning effort: requested=… effective=… source=… matched=…` on
+  stderr, right after this warning when there is one. `effective` is what
+  Codex's own start banner reported, or `unknown` when the banner gave no single
+  usable value. The review skill copies the line into the record of an
+  orchestrated pass and treats a pass without it as blocked, so keep stderr when
+  you capture a run. Codex can quote an older such line, so the last line that
+  begins with `Codex reasoning effort:` counts. A mismatch only warns and never
+  changes the exit status; the next entry covers the usual cause.
 - **A requested `-c` override is silently ignored, and the run header shows a
   different value** — if this repo ships the devcontainer, it installs two
   Codex config layers, and only one of them is overridable:

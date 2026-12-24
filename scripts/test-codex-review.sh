@@ -2043,7 +2043,10 @@ assert_effort 'no output at all' '' high unknown
 assert_effort 'banner without an effort line' "$(start_banner 'provider: openai')" high unknown
 assert_effort 'level the record has no value for' "$(start_banner 'reasoning effort: minimal')" high unknown
 assert_effort 'level with trailing text' "$(start_banner 'reasoning effort: high (default)')" high unknown
-assert_effort 'banner cut off before its end' "$(start_banner 'reasoning effort: high' | sed '7,$d')" high unknown
+assert_effort 'banner cut off before its end' "$(start_banner 'reasoning effort: high' | sed 8d)" high unknown
+assert_effort 'stream that ends inside the banner' "$(start_banner 'reasoning effort: high' | sed '7,$d')" high unknown
+assert_effort 'banner that starts after 40 lines' \
+    "$(awk 'BEGIN { while (n++ < 40) print "narration" }')"$'\n'"$(start_banner 'reasoning effort: high')" high unknown
 
 echo "==> effort: two different values are unknown, one value repeated is not"
 assert_effort 'conflict, requested value first' \
@@ -2160,10 +2163,12 @@ CODEX_REVIEW_MAX_STDERR_BYTES=0 STUB_DO='printf "no line break" >&2' \
     assert_effort 'no line break and no banner' '' high unknown
 grep -Fxq 'no line break' "$big_err" || fail "the only line of Codex was lost: $(cat "$big_err")"
 
-echo "==> effort: a very long line or a NUL byte before the banner breaks nothing"
+echo "==> effort: a very long line around the banner is cut, and a NUL byte before it breaks nothing"
 long_line="$(awk 'BEGIN { while (n++ < 40000) printf "x" }')"
-assert_effort 'long line' "${long_line}"$'\n'"$(start_banner 'reasoning effort: high')" high high
+assert_effort 'long line before the banner' "${long_line}"$'\n'"$(start_banner 'reasoning effort: high')" high high
 [ "$(longest "$big_err")" -lt 2000 ] || fail "the long line before the banner was not cut"
+assert_effort 'long line after the banner' "$(start_banner 'reasoning effort: high')"$'\n'"${long_line}" high high
+[ "$(longest "$big_err")" -lt 2000 ] || fail "the long line after the banner was not cut"
 STUB_DO='printf "a\000b\n" >&2' assert_effort 'NUL byte' '' high unknown
 
 echo "==> effort: the review on stdout is not changed by a byte"
