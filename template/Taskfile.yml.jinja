@@ -181,6 +181,7 @@ tasks:
 [% if claim_release_available %]
       - task: test:claim-release-merged
 [% endif %]
+      - task: test:report-failed-runs
       - task: test:setup-github
 [% if project_management == 'github' %]
       - task: test:setup-github-project
@@ -1044,6 +1045,11 @@ tasks:
     cmds:
       - ./scripts/test-claim-release-merged.sh
 [% endif %]
+
+  test:report-failed-runs:
+    desc: Test the failed-run report, and that it watches every scheduled workflow and the build (offline, stubbed gh)
+    cmds:
+      - ./scripts/test-report-failed-runs.sh
 
   test:setup-github:
     desc: Unit-test repository-setting outcomes and failure propagation (stubbed gh, no network)
