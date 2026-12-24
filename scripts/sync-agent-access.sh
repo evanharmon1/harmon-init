@@ -126,6 +126,13 @@ build_json() {
 # stdout, 10 nothing to add, 3 refused. The program is awk, not shell.
 # shellcheck disable=SC2016
 toml_program='
+BEGIN {
+    # A table header at column 0 made of bare keys, so that a line inside an
+    # array does not count as one.
+    key = "[A-Za-z][A-Za-z0-9_-]*"
+    keys = key "(\\." key ")*"
+    table_header = "^(\\[" keys "\\]|\\[\\[" keys "\\]\\])[ \t]*(#.*)?$"
+}
 function record(s) {
     while (match(s, /"[^"]*"/)) {
         have[substr(s, RSTART + 1, RLENGTH - 2)] = 1
@@ -149,6 +156,7 @@ END {
             continue
         }
         if (s ~ /^[ \t]*#/) continue
+        if (!first_table && s ~ table_header) first_table = i
         if (s ~ /^\[sandbox_workspace_write\][ \t]*$/) {
             if (header) exit 3
             header = i
@@ -198,11 +206,18 @@ END {
     }
 
     block = "writable_roots = [\n" entries "\n]"
+    # A new table goes above the first one and its comments, because a template
+    # update adds tables at the end of the file.
+    if (!header && first_table) {
+        at = first_table
+        while (at > 1 && line[at - 1] ~ /^[ \t]*#/) at--
+    }
     for (i = 1; i <= NR; i++) {
+        if (i == at) print "[sandbox_workspace_write]\n" block "\n"
         print line[i]
         if (i == header) print block
     }
-    if (!header) {
+    if (!header && !at) {
         if (NR && line[NR] !~ /^[ \t\r]*$/) print ""
         print "[sandbox_workspace_write]\n" block
     }
@@ -236,6 +251,19 @@ build_json .gemini/settings.json context includeDirectories "${work}/gemini"
 build_toml .codex/config.toml "${work}/codex"
 
 # ── Write ───────────────────────────────────────────────────────────
+# check_target STAGED REL — a link could lead outside the repository, and a file
+# where a folder belongs would stop the writes half way.
+check_target() {
+    local staged="$1" rel="$2" dir="${2%/*}"
+    [ -s "$staged" ] || return 0
+    [ ! -L "${root}/${dir}" ] || die "${dir} is a symbolic link. No file was changed."
+    [ ! -L "${root}/${rel}" ] || die "${rel} is a symbolic link. No file was changed."
+    [ ! -e "${root}/${dir}" ] || [ -d "${root}/${dir}" ] || die "${dir} is not a directory. No file was changed."
+}
+check_target "${work}/claude" .claude/settings.json
+check_target "${work}/gemini" .gemini/settings.json
+check_target "${work}/codex" .codex/config.toml
+
 new_mode="$(printf '%o' $((0666 & ~$(umask))))"
 changed=0
 

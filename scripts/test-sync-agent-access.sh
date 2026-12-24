@@ -147,16 +147,16 @@ assert_file "$codex" \
     '# top comment' \
     'project_doc_max_bytes = 131072' \
     '' \
-    '[agents.reviewer]' \
-    '# writable_roots and sandbox_workspace_write in a comment are ignored' \
-    'description = "reviews"' \
-    '' \
     '[sandbox_workspace_write]' \
     'writable_roots = [' \
     '  "../../alpha",' \
     '  "../../../../alpha",' \
     '  "../../../../../../alpha",' \
-    ']'
+    ']' \
+    '' \
+    '[agents.reviewer]' \
+    '# writable_roots and sandbox_workspace_write in a comment are ignored' \
+    'description = "reviews"'
 mode="$(stat -c %a "${repo}/${claude}" 2>/dev/null || stat -f %Lp "${repo}/${claude}")"
 [ "$mode" = 600 ] || fail "keep: ${claude} mode became ${mode}"
 
@@ -166,6 +166,42 @@ file "$claude" '{"permissions":{"allow":[]}}'
 must_run nosandbox
 assert_json "$claude" 'keys_unsorted' '["permissions"]'
 assert_json "$claude" '.permissions | keys_unsorted' '["additionalDirectories","allow"]'
+
+# ── Where a new TOML table goes ─────────────────────────────────────
+echo "==> a new table goes above the first one, or at the end of a file without any"
+block=('[sandbox_workspace_write]' 'writable_roots = [' '  "../../alpha",'
+    '  "../../../../alpha",' '  "../../../../../../alpha",' ']')
+
+fixture place-tables 'someorg/alpha'
+file "$codex" 'model = "x"' '' '[features]' 'a = true' '' '[agents.reviewer]' 'b = 1'
+must_run place-tables
+assert_file "$codex" 'model = "x"' '' "${block[@]}" '' '[features]' 'a = true' '' '[agents.reviewer]' 'b = 1'
+
+fixture place-comment 'someorg/alpha'
+file "$codex" 'model = "x"' '' '# about the targets,' '# over two lines' '[[notify.targets]] # first' 'b = 1'
+must_run place-comment
+assert_file "$codex" 'model = "x"' '' "${block[@]}" '' '# about the targets,' '# over two lines' \
+    '[[notify.targets]] # first' 'b = 1'
+
+fixture place-none 'someorg/alpha'
+file "$codex" 'model = "x"'
+must_run place-none
+assert_file "$codex" 'model = "x"' '' "${block[@]}"
+
+fixture place-array 'someorg/alpha'
+file "$codex" 'matrix = [' '[1, 2],' '["a", "b"],' '[3]' ']' '' '[features]' 'a = true'
+must_run place-array
+assert_file "$codex" 'matrix = [' '[1, 2],' '["a", "b"],' '[3]' ']' '' "${block[@]}" '' '[features]' 'a = true'
+
+# A template update adds tables at the end of the file; the two must merge.
+base=('model = "x"' '' '[agents.reviewer]' 'b = 1')
+fixture place-merge 'someorg/alpha'
+file "$codex" "${base[@]}"
+must_run place-merge
+printf '%s\n' "${base[@]}" >"${TMP}/merge-base.toml"
+printf '%s\n' "${base[@]}" '' '[agents.implementer]' 'c = 2' >"${TMP}/merge-update.toml"
+git merge-file -p "${repo}/${codex}" "${TMP}/merge-base.toml" "${TMP}/merge-update.toml" >/dev/null ||
+    fail "place-merge: the synced file conflicts with a table added at the end"
 
 # ── TOML layouts that are edited ────────────────────────────────────
 # (A file without the table is covered above.)
@@ -246,6 +282,77 @@ refuses toml-open "$codex" '[sandbox_workspace_write]' 'writable_roots = ["/x",'
 refuses toml-multiline-string "$codex" 'a = """' '[sandbox_workspace_write]' '"""'
 grep -Fq "writable_roots = [${all_alpha}]" "${TMP}/out.log" ||
     fail "an unsupported TOML layout does not print the line to add"
+
+# ── Links, and a file where a folder belongs ────────────────────────
+echo "==> nothing is written through a symbolic link or over a file"
+# guarded NAME — a repository whose three settings files all need entries.
+guarded() {
+    fixture "$1" 'someorg/alpha'
+    file "$claude" '{}'
+    file "$gemini" '{}'
+    file "$codex" 'a = 1'
+}
+# must_refuse NAME MESSAGE — exit 1, saying MESSAGE and that nothing changed.
+must_refuse() {
+    local rc=0
+    run || rc=$?
+    [ "$rc" -eq 1 ] || fail "$1: exit ${rc}, expected 1"
+    grep -Fq "$2. No file was changed." "${TMP}/out.log" || fail "$1: no message '$2'"
+}
+# still_linked NAME LINK TARGET
+still_linked() {
+    [ -L "$2" ] && [ "$(readlink "$2")" = "$3" ] || fail "$1: the link changed"
+}
+
+guarded link-folder
+outside="${TMP}/link-folder-outside"
+mv "${repo}/.codex" "$outside"
+ln -s "$outside" "${repo}/.codex"
+must_refuse link-folder '.codex is a symbolic link'
+still_linked link-folder "${repo}/.codex" "$outside"
+assert_file "$codex" 'a = 1'
+assert_file "$claude" '{}'
+assert_file "$gemini" '{}'
+
+guarded link-file
+outside="${TMP}/link-file-outside.json"
+mv "${repo}/${claude}" "$outside"
+chmod 600 "$outside"
+ln -s "$outside" "${repo}/${claude}"
+must_refuse link-file "${claude} is a symbolic link"
+still_linked link-file "${repo}/${claude}" "$outside"
+assert_file "$claude" '{}'
+mode="$(stat -c %a "$outside" 2>/dev/null || stat -f %Lp "$outside")"
+[ "$mode" = 600 ] || fail "link-file: the target's mode became ${mode}"
+assert_file "$gemini" '{}'
+assert_file "$codex" 'a = 1'
+
+guarded link-dangling
+outside="${TMP}/link-dangling-outside.json"
+rm "${repo}/${gemini}"
+ln -s "$outside" "${repo}/${gemini}"
+must_refuse link-dangling "${gemini} is a symbolic link"
+still_linked link-dangling "${repo}/${gemini}" "$outside"
+[ ! -e "$outside" ] || fail "link-dangling: the target was created"
+assert_file "$claude" '{}'
+assert_file "$codex" 'a = 1'
+
+guarded folder-is-file
+rm -r "${repo}/.gemini"
+printf 'kept\n' >"${repo}/.gemini"
+must_refuse folder-is-file '.gemini is not a directory'
+assert_file .gemini 'kept'
+assert_file "$claude" '{}'
+assert_file "$codex" 'a = 1'
+
+# A file with nothing to add is left alone, link or not.
+guarded link-done
+must_run link-done
+outside="${TMP}/link-done-outside.json"
+mv "${repo}/${claude}" "$outside"
+ln -s "$outside" "${repo}/${claude}"
+must_run "link-done second run"
+still_linked link-done "${repo}/${claude}" "$outside"
 
 # ── Names ───────────────────────────────────────────────────────────
 echo "==> two entries with one name give one set"

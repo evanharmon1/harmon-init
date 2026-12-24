@@ -1369,6 +1369,9 @@ a worktree of a project nested two folders below the folder that holds the clone
 its `config.toml`, so each of them has one more `../`. Claude Code needs no
 `sandbox` entry: an additional directory is also writable from its Bash sandbox.
 
+Access goes by folder name. A folder at any of those three places that has a
+listed repository's name gets it, whatever repository it holds.
+
 This gives agents **write** access to those clones, so review the diff like any
 other permission change. The task only adds entries: when you drop a repository
 from the list, remove its entries by hand. Claude Code agents are not allowed to
