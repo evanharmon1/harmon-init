@@ -177,12 +177,20 @@ event_branches() {
 batch_event="github.event_name == 'pull_request' && startsWith(github.base_ref, 'batch/') || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/batch/')"
 batch_clause="needs.changes.outputs.batch != 'true' &&"
 
-# job_condition WORKFLOW JOB — the job's own `if:`, down to its next key.
+# job_condition WORKFLOW JOB — the job's own `if:`, down to its next key. This
+# awk and job_needs' read to the end: one that exits early can kill block with
+# SIGPIPE, and pipefail then fails the check on a correct workflow.
 job_condition() {
     block "$1" "$2" | awk '
-        /^    if:/ { on = 1; print; next }
-        on && /^    [^ ]/ { exit }
+        seen && /^    [^ ]/ { on = 0 }
+        !seen && /^    if:/ { seen = on = 1 }
         on'
+}
+
+# job_needs WORKFLOW JOB — the job's inline `needs:` list, space-separated.
+job_needs() {
+    block "$1" "$2" | awk '
+        !seen && /^    needs:/ { seen = 1; sub(/^    needs:/, ""); gsub(/[],[]/, " "); print }'
 }
 
 skips_on_batch() {
@@ -202,7 +210,7 @@ guard_batch() {
         fail "the aggregate no longer has \`if: always()\` — it would be skipped with the browser jobs, and a skipped required check counts as passed"
     block "$1" verify | grep -Fx "    name: \${{ (${batch_event}) && 'verify-batch' || 'verify' }}" >/dev/null ||
         fail "the aggregate no longer reports a batch run as verify-batch — a batch result without browser jobs would satisfy the default branch's required verify on the same commit"
-    needs="$(block "$1" verify | awk '/^    needs:/ { sub(/^    needs:/, ""); gsub(/[],[]/, " "); print; exit }')"
+    needs="$(job_needs "$1" verify)"
     while IFS= read -r job; do
         case "$job" in
         e2e | lighthouse | render-parity | a11y)
@@ -398,6 +406,17 @@ rejects_batch() {
 }
 batch_fixture >"$fixture"
 (guard_batch "$fixture") || fail "planted case: a correct batch workflow was rejected"
+# A verify job longer than a pipe holds: a reader that exits early always kills
+# the writer here, where a short job fails only now and then.
+{
+    cat "$fixture"
+    awk 'BEGIN { for (i = 0; i < 8000; i++) print "      # padding so that the job does not fit in one pipe buffer" }'
+} >"${scratch}/batch-long.yml"
+for reader in job_condition job_needs; do
+    "$reader" "${scratch}/batch-long.yml" verify >/dev/null ||
+        fail "planted case: ${reader} stopped reading a long job early"
+done
+(guard_batch "${scratch}/batch-long.yml") || fail "planted case: a correct batch workflow with a long verify job was rejected"
 for event in push pull_request; do
     awk -v event="$event" '
         /^  [^ #]/ { on = ($0 ~ "^  " event ":") }
