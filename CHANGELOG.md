@@ -8,6 +8,20 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.27.0](https://github.com/evanharmon1/harmon-init/compare/v5.26.0...v5.27.0) (2026-12-24)
+
+
+### Features
+
+* **ci:** report failed default-branch and scheduled runs in one issue ([#2348](https://github.com/evanharmon1/harmon-init/issues/2348)) ([7094ca0](https://github.com/evanharmon1/harmon-init/commit/7094ca07a7f53d218e5e32331e030e9b89702572))
+
+
+### Bug Fixes
+
+* **codex-review:** print the reasoning effort Codex reports for each run ([#2347](https://github.com/evanharmon1/harmon-init/issues/2347)) ([acde83d](https://github.com/evanharmon1/harmon-init/commit/acde83de9cc6f1ea78d364383417e45cb53c62fd))
+* **template:** stop the CI parity test from failing at random on a correct workflow ([#2351](https://github.com/evanharmon1/harmon-init/issues/2351)) ([30a5aea](https://github.com/evanharmon1/harmon-init/commit/30a5aea2e8a98247a728d52da90015080932a2a4))
+* **template:** sync harmon-devkit skills to v0.86.0 ([#2316](https://github.com/evanharmon1/harmon-init/issues/2316)) ([7578b34](https://github.com/evanharmon1/harmon-init/commit/7578b34fffcebcc052aeca699419c29ced873e71))
+
 ## [5.26.0](https://github.com/evanharmon1/harmon-init/compare/v5.25.0...v5.26.0) (2026-12-24)
 
 
