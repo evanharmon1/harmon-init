@@ -255,28 +255,35 @@ scheduling only.
 ## Failed-run report
 
 `report-failed-runs.yml` starts after every finished run of a watched workflow
-and keeps **one** rolling issue for the repository. The issue mentions the code
-owner and names each failing workflow with its run, commit and failed jobs. A
-new issue or a comment appears only when a workflow starts to fail; a repeat
-updates the body. When nothing fails any more, a comment says so and the issue
-closes. The logic is `scripts/report-failed-runs.sh`, tested offline by
+and keeps **one** rolling issue for the repository. The issue mentions a person
+and names each failing workflow with its run, commit and failed jobs. A new
+issue or a comment appears only when something starts to fail; a repeat updates
+the body. When nothing fails any more, the issue closes with a comment. The
+logic is `scripts/report-failed-runs.sh`, tested offline by
 `task test:report-failed-runs`.
 
 - **Watched:** `build.yml`, `devcontainer-build.yml` and every scheduled
   workflow. The `workflows:` list in the workflow file is the only list; the
-  test fails when one is missing. `macos-bash-compat.yml` is left out: it is
-  advisory and fails whenever it gets no machine.
-- **Counted:** runs on the default branch started by a push, a schedule or a
-  dispatch. Pull request, merge group and fork runs never count. A cancelled or
-  skipped run says nothing, so the result before it stands.
-- **Derived, not accumulated:** each event reads the newest result of every
-  watched workflow again, so a lost or repeated event does no harm. A failed API
-  read changes nothing and turns the reporting run itself red.
+  test fails when one of these is missing. Other workflows that run on a push,
+  such as `release.yml`, are not watched. Nor is `macos-bash-compat.yml`: it is
+  advisory and fails whenever it gets no machine. The default branch must be
+  called `main`.
+- **Counted:** a push run and a scheduled run (`schedule` or
+  `repository_dispatch`) can run different jobs, so each kind fails and recovers
+  for itself. Manual, pull request, merge group and fork runs never count. A
+  cancelled or skipped run says nothing, so the result before it stands.
+- **Failing until proven otherwise:** only a successful run that is as new as the
+  recorded failure, or newer, is a recovery. After a lost event the status is
+  right again with the next one, but the message about a recovery in between can
+  be missing.
 - **By hand:** closing the issue does not silence it; the next event opens a new
   one while something still fails. A watched workflow that you disable keeps its
-  last result until you remove it from the list.
-- **Not reported:** a run that GitHub ends as `cancelled`, which a job that hits
-  its `timeout-minutes` may be, and some runs of an invalid workflow file, which
+  last result until you remove it from the list. The mention comes from the
+  `code_owner` answer, not from `CODEOWNERS`; change `MENTION` in the workflow to
+  reach somebody else.
+- **Not reported:** a failure of the report itself, which only the Actions tab
+  shows; a run that GitHub ends as `cancelled`, which a job that hits its
+  `timeout-minutes` may be; and some runs of an invalid workflow file, which
   GitHub files under no workflow name.
 - **Labels:** the report sets none, so the classification reconciler adds
   `needs-triage` to the issue as to any other. Leave it there.

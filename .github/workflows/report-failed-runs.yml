@@ -1,10 +1,13 @@
 name: Report Failed Runs
 run-name: checking the unattended runs on the default branch
 
-# Tells the maintainer when a run nobody watches fails: a push to the default
-# branch, a schedule, or a dispatch. One rolling issue per repository names what
-# fails, and closes itself when everything passes again. The logic is
-# scripts/report-failed-runs.sh; see docs/architecture/ci-cd.md.
+# Tells the maintainer when an unattended run fails on the default branch, which
+# must be called main. Watched are the build, the devcontainer build and every
+# scheduled workflow; other workflows that run on a push are not. One rolling
+# issue per repository names what fails, and closes itself when nothing fails any
+# more. The logic is scripts/report-failed-runs.sh; see
+# docs/architecture/ci-cd.md. A failure of this workflow itself is visible only
+# in the Actions tab.
 #
 # To watch another workflow, add its `name:` to the list below. The list is the
 # only place: the script reads it from here, and task test:report-failed-runs
@@ -12,7 +15,7 @@ run-name: checking the unattended runs on the default branch
 #
 # There is deliberately no job-level `if` on the triggering run. One waiting run
 # per concurrency group survives, so a run that skipped its job could replace one
-# that had something to report. Every run derives the whole state instead.
+# that had something to report. Every run reads all watched workflows instead.
 
 on:
   workflow_run:
@@ -57,7 +60,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           RUN_ID: ${{ github.event.workflow_run.id }}
-          # The code owner, as in .github/CODEOWNERS: the mention is what makes
-          # the message reach a person.
+          # From the code_owner answer; change it here to reach somebody else. The
+          # mention is what makes the message reach a person.
           MENTION: "evanharmon1"
         run: ./scripts/report-failed-runs.sh
