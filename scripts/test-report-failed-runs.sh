@@ -29,8 +29,8 @@ must_watch() {
     case "${1##*/}" in
     build.yml | build.yml.jinja | *devcontainer-build.yml*) return 0 ;;
     esac
-    # Block or flow form, not in a comment.
-    grep -Eq '^[^#]*[^#[:alnum:]_]cron["'\'']?[[:space:]]*:' "$1"
+    # The key itself, in block or flow form, not in a comment.
+    grep -Eq '^[^#]*[[:space:]{,"'\'']cron["'\'']?[[:space:]]*:' "$1"
 }
 
 # workflow_name FILE — a workflow without a `name:` is known by its path. This is
@@ -42,29 +42,28 @@ workflow_name() {
     echo "${name:-.github/workflows/${1##*/}}"
 }
 unclear_name() {
-    case "$1" in *[\'\"\\#]*) return 0 ;; esac
+    case "$1" in [\>\|\&\*!]* | *[\'\"\\#]*) return 0 ;; esac
     return 1
 }
-how_to_write="write its name without a quote, a backslash or a # in it, and without a comment behind it"
+how_to_write="write its name in one line, without a comment behind it, without a quote, a backslash or a # in it, and not beginning with >, |, &, * or !"
 
 # complaints TREE — one line for each workflow of TREE that must be watched and
-# is not, or whose name does not tell for certain which workflow it is.
+# is not, or whose name does not tell for certain which workflow it is. The report
+# knows a workflow by its name, so no other file at all may have the same one.
 complaints() {
-    local file name watched seen=""
+    local file name watched all
     watched="$("$1/scripts/report-failed-runs.sh" --watched)"
-    for file in "$1"/.github/workflows/*.yml "$1"/.github/workflows/*.yaml; do
-        [ -f "$file" ] || continue
+    all="$(for file in "$1"/.github/workflows/*.y*ml; do workflow_name "$file"; done)"
+    for file in "$1"/.github/workflows/*.y*ml; do
         must_watch "$file" || continue
         name="$(workflow_name "$file")"
         if unclear_name "$name"; then
             echo "${file##*/}: $how_to_write"
-        elif grep -Fxq -- "$name" <<<"$seen"; then
-            echo "${file##*/}: another watched workflow is called $name too; rename one"
+        elif [ "$(grep -Fxc -- "$name" <<<"$all")" -gt 1 ]; then
+            echo "${file##*/}: another workflow is called $name too; rename one"
         elif ! grep -Fxq -- "$name" <<<"$watched"; then
             echo "${file##*/}: add $name to the workflows: list of report-failed-runs.yml"
         fi
-        seen="$seen$name
-"
     done
 }
 
@@ -117,6 +116,8 @@ grep -Eq '^  group: report-failed-runs$' "$workflow" || fail "two reports can wr
 [ "$(grep -E '^ +(- )?run:' "$workflow" | sed 's/^ *//')" = "run: ./scripts/report-failed-runs.sh" ] || fail "a run step holds more than the script"
 ! grep -Eq '^ +if:' "$workflow" || fail "a skipped run could replace a waiting one"
 grep -Eq '^ +MENTION: "[^"]+"$' "$workflow" || fail "nobody is mentioned"
+grep -Eq '^ +RUN_ID: \$\{\{ github\.event\.workflow_run\.id \}\}$' "$workflow" || fail "the script does not get the triggering run"
+grep -Eq '^ +DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}$' "$workflow" || fail "the script does not get the default branch"
 pass
 
 # ── The fake GitHub ──────────────────────────────────────────────────
@@ -150,7 +151,7 @@ pass
 case_name="a missing scheduled workflow or build is found"
 printf 'name: "Nightly"\non:\n  schedule:\n    - cron: "1 1 * * *"\n' >"$tree/.github/workflows/nightly.yml"
 printf 'name: Build & Validate\non: push\n' >"$tree/.github/workflows/build.yml"
-printf 'name: Unscheduled\non: push\n# - cron: "1 1 * * *"\n' >"$tree/.github/workflows/unscheduled.yml"
+printf 'name: Unscheduled\non: push\n# - cron: "1 1 * * *"\njobs:\n  deploy-cron:\n' >"$tree/.github/workflows/unscheduled.yml"
 [ -z "$(complaints "$tree")" ] || fail "false alarm: $(complaints "$tree")"
 printf 'name: Forgotten\non:\n  schedule:\n    - cron: "1 1 * * *"\n' >"$tree/.github/workflows/forgotten.yml"
 printf 'name: Flow\non:\n  schedule: [{cron: "1 1 * * *"}]\n' >"$tree/.github/workflows/flow.yml"
@@ -166,18 +167,20 @@ names="$work/names"
 mkdir -p "$names/scripts" "$names/.github/workflows"
 cp "$repo/scripts/report-failed-runs.sh" "$names/scripts/"
 printf 'on:\n  workflow_run:\n    workflows:\n      - "Nightly"\n' >"$names/.github/workflows/report-failed-runs.yml"
-for name in "'Nightly ''slow'''" '"Nightly \"slow\""' '"Night\u006cy"' 'Nightly # runs at 1' '"Nightly" # runs at 1'; do
+for name in "'Nightly ''slow'''" '"Nightly \"slow\""' '"Night\u006cy"' 'Nightly # runs at 1' '"Nightly" # runs at 1' '>-'; do
     case_name="a name that this test cannot read for certain is refused: $name"
     printf 'name: %s\non:\n  schedule:\n    - cron: "1 1 * * *"\n' "$name" >"$names/.github/workflows/one.yml"
     [ "$(complaints "$names")" = "one.yml: $how_to_write" ] || fail "found: $(complaints "$names")"
     pass
 done
 
-case_name="two watched workflows with one name are refused"
-printf 'name: Nightly\non:\n  schedule:\n    - cron: "1 1 * * *"\n' >"$names/.github/workflows/one.yml"
+case_name="a watched workflow whose name another one has is refused"
+rm "$names/.github/workflows/one.yml"
+printf 'on:\n  workflow_run:\n    workflows:\n      - "Build & Validate"\n' >"$names/.github/workflows/report-failed-runs.yml"
+printf 'name: Build & Validate\non: push\n' >"$names/.github/workflows/build.yml"
 [ -z "$(complaints "$names")" ] || fail "false alarm: $(complaints "$names")"
-printf 'name: "Nightly"\non:\n  schedule:\n    - cron: "2 2 * * *"\n' >"$names/.github/workflows/two.yml"
-[ "$(complaints "$names")" = "two.yml: another watched workflow is called Nightly too; rename one" ] ||
+printf 'name: "Build & Validate"\non: push\n' >"$names/.github/workflows/own.yml"
+[ "$(complaints "$names")" = "build.yml: another workflow is called Build & Validate too; rename one" ] ||
     fail "found: $(complaints "$names")"
 pass
 

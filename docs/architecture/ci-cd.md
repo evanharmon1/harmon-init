@@ -279,10 +279,10 @@ logic is `scripts/report-failed-runs.sh`, tested offline by
 - **By hand:** closing the issue does not silence it; the next event opens a new
   one while something still fails. A result stays when its workflow no longer
   runs, because it was disabled or lost that trigger. Then delete its failed runs
-  that are newer than its last success, and close the issue. After a rename,
-  replace the old name in the list. The mention comes from the `code_owner`
-  answer, not from `CODEOWNERS`; change `MENTION` in the workflow to reach
-  somebody else.
+  of that kind that are newer than the last success of the same kind, and close
+  the issue. After a rename, replace the old name in the list. The mention comes
+  from the `code_owner` answer, not from `CODEOWNERS`; change `MENTION` in the
+  workflow to reach somebody else.
 - **Not reported:** a failure of the report itself, which only the Actions tab
   shows; a run that GitHub ends as `cancelled`, which a job that hits its
   `timeout-minutes` may be; and some runs of an invalid workflow file, which
