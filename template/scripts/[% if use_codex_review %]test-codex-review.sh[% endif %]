@@ -33,13 +33,21 @@ test_tmp="$(mktemp -d)"
 trap 'rm -rf "$test_tmp"' EXIT
 
 # Stub codex: print the invocation so assertions can grep it. STUB_BIG_STDERR
-# and STUB_EXIT arm the payload-dump reproduction and a failing CLI; both are
+# and STUB_EXIT arm the payload-dump reproduction and a failing CLI. STUB_STDERR
+# is text for stderr (the start banner and what follows it), and
+# STUB_STDOUT_FILE replaces everything on stdout with that file's bytes. All are
 # off unless set, so every other test sees the plain stub.
 mkdir -p "${test_tmp}/bin"
 cat >"${test_tmp}/bin/codex" <<'CODEXSTUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$STUB_ARGV"
 [ -z "${STUB_CWD_FILE:-}" ] || pwd -P >"$STUB_CWD_FILE"
+[ -z "${STUB_STDERR:-}" ] || printf '%s\n' "$STUB_STDERR" >&2
+if [ -n "${STUB_STDOUT_FILE:-}" ]; then
+    cat >/dev/null
+    cat "$STUB_STDOUT_FILE"
+    exit "${STUB_EXIT:-0}"
+fi
 printf 'STUB-ARGS:'
 printf ' %s' "$@"
 printf '\n'
@@ -669,9 +677,10 @@ grep -q "hypothesis the" <<<"$out" ||
     fail "review prompt still claims a P3 is never deferred — deferral is decided by adjudication, not by the badge: $out"
 
 # ── Review guidelines (harmon-init#1530) ─────────────────────────────────────
-# Everything after STUB-PROMPT: is the prompt codex received, byte for byte.
+# Everything after STUB-PROMPT: is the prompt codex received, byte for byte, up
+# to the effort report the runner itself prints once codex has ended.
 full_prompt_of() {
-    sed -n '/^STUB-PROMPT:/,$p' <<<"$1" | sed '1s/^STUB-PROMPT://'
+    sed -n '/^STUB-PROMPT:/,$p' <<<"$1" | sed '1s/^STUB-PROMPT://' | sed '/^Codex reasoning effort: /,$d'
 }
 # The instructions alone: a branch that rewrites the guidelines shows its
 # rewrite in the embedded diff, which is not where instructions come from.
@@ -1983,6 +1992,99 @@ CODEX_REVIEW_MAX_STDERR_BYTES=999999999999999999 STUB_BIG_STDERR=40000 \
     ./scripts/codex-review.sh review --uncommitted >/dev/null 2>"$big_err" ||
     fail "the widest safe bound was rejected: $(cat "$big_err")"
 grep -q "integer expression expected" "$big_err" && fail "shell arithmetic error at the 18-digit boundary: $(cat "$big_err")"
+
+# The review skill's collector copies the runner's effort line into the pass
+# record and blocks a pass without it (harmon-init#2310). The effort may come
+# from Codex's start banner only: this very file is text a review can quote.
+effort_tmp="${test_tmp}/effort-tmp"
+mkdir "$effort_tmp"
+# The banner Codex 0.172.0 prints, with the given text as its effort line(s).
+start_banner() {
+    printf '%s\n' 'OpenAI Codex v0.172.0' '--------' 'workdir: /work' 'model: gpt-6.2-sol' \
+        'sandbox: read-only' "$1" 'reasoning summaries: none' '--------' 'user' 'Review the changes'
+}
+# assert_effort <what> <stderr text> <requested> <effective> [<codex exit status>]
+# Checks the whole report: the exact line, once, after everything Codex wrote;
+# the warning exactly when it does not match; Codex's own exit status; and
+# nothing left behind in TMPDIR. Leaves the run's stderr in $big_err.
+assert_effort() {
+    local what="$1" text="$2" requested="$3" effective="$4" want_status="${5:-0}"
+    local status=0 source=banner matched=false want
+    [ "$effective" != unknown ] || source=unknown
+    [ "$effective" != "$requested" ] || matched=true
+    want="Codex reasoning effort: requested=${requested} effective=${effective} source=${source} matched=${matched}"
+    [ "$matched" = true ] ||
+        want="${want}"$'\n'"WARNING: Codex reasoning effort mismatch: requested=${requested} effective=${effective}"
+    TMPDIR="$effort_tmp" STUB_STDERR="$text" STUB_EXIT="$want_status" \
+        ./scripts/codex-review.sh review --uncommitted --reasoning "$requested" >"$big_out" 2>"$big_err" || status=$?
+    [ "$status" -eq "$want_status" ] || fail "${what}: exit status ${status}, want codex's own ${want_status}"
+    [ "$(sed -n '/^Codex reasoning effort: requested=/,$p' "$big_err")" = "$want" ] ||
+        fail "${what}: stderr does not end with exactly this report:"$'\n'"${want}"$'\n'"--- got ---"$'\n'"$(tail -n 5 "$big_err")"
+    ! grep -Eq '^(Codex reasoning effort|WARNING: Codex reasoning effort)' "$big_out" ||
+        fail "${what}: the effort report reached stdout"
+    [ -z "$(ls -A "$effort_tmp")" ] || fail "${what}: temporary files remain: $(ls -A "$effort_tmp")"
+}
+
+echo "==> effort: a match, a mismatch and every level are reported from the banner"
+for level in low medium high xhigh max ultra; do
+    assert_effort "match at $level" "$(start_banner "reasoning effort: $level")" "$level" "$level"
+done
+assert_effort 'mismatch' "$(start_banner 'reasoning effort: medium')" high medium
+
+echo "==> effort: without a readable banner value the effort is unknown"
+assert_effort 'no output at all' '' high unknown
+assert_effort 'banner without an effort line' "$(start_banner 'provider: openai')" high unknown
+assert_effort 'level the record has no value for' "$(start_banner 'reasoning effort: minimal')" high unknown
+assert_effort 'level with trailing text' "$(start_banner 'reasoning effort: high (default)')" high unknown
+assert_effort 'banner cut off before its end' "$(start_banner 'reasoning effort: high' | sed '7,$d')" high unknown
+
+echo "==> effort: two different values are unknown, one value repeated is not"
+assert_effort 'conflict, requested value first' \
+    "$(start_banner $'reasoning effort: high\nreasoning effort: medium')" high unknown
+assert_effort 'conflict, requested value last' \
+    "$(start_banner $'reasoning effort: medium\nreasoning effort: high')" high unknown
+assert_effort 'conflict with a value that is no level' \
+    "$(start_banner $'reasoning effort: high\nreasoning effort: none')" high unknown
+assert_effort 'same value twice' "$(start_banner $'reasoning effort: high\nreasoning effort: high')" high high
+
+echo "==> effort: text quoted around the banner never counts"
+assert_effort 'a bare line quoted later' \
+    "$(start_banner 'reasoning effort: medium')"$'\nreasoning effort: high' high medium
+assert_effort 'a bare line quoted later, no value in the banner' \
+    "$(start_banner 'provider: openai')"$'\nreasoning effort: high' high unknown
+assert_effort 'a whole banner quoted later' \
+    "$(start_banner 'reasoning effort: medium')"$'\n'"$(start_banner 'reasoning effort: high')" high medium
+for speaker in user thinking codex exec; do
+    assert_effort "a whole banner quoted after '$speaker', no start banner" \
+        "$speaker"$'\n'"$(start_banner 'reasoning effort: high')" high unknown
+done
+assert_effort 'a dashed block that is no banner' \
+    "$(start_banner 'reasoning effort: high' | sed 1d)" high unknown
+assert_effort 'a line before the banner' \
+    $'reasoning effort: high\n'"$(start_banner 'reasoning effort: medium')" high medium
+
+echo "==> effort: a carriage return at the end of the lines is not part of the value"
+assert_effort 'carriage returns' "$(start_banner 'reasoning effort: high' | sed $'s/$/\r/')" high high
+
+echo "==> effort: a failed Codex run is reported too and keeps its own status"
+assert_effort 'failure, match' "$(start_banner 'reasoning effort: high')" high high 7
+assert_effort 'failure, mismatch' "$(start_banner 'reasoning effort: medium')" high medium 7
+assert_effort 'failure, no banner' '' high unknown 7
+
+echo "==> effort: it is read before a line is cut, and with the bound off"
+CODEX_REVIEW_MAX_STDERR_BYTES=3 \
+    assert_effort 'bound of 3 bytes' "$(start_banner 'reasoning effort: high')" high high
+grep -q '^rea\.\.\. \[22-byte line truncated by codex-review.sh' "$big_err" ||
+    fail "the effort line was not cut, so the case proves nothing: $(cat "$big_err")"
+CODEX_REVIEW_MAX_STDERR_BYTES=0 \
+    assert_effort 'bound off' "$(start_banner 'reasoning effort: high')" high high
+grep -Fxq 'reasoning effort: high' "$big_err" || fail "the banner was not relayed with the bound off"
+
+echo "==> effort: the review on stdout is not changed by a byte"
+printf 'P0 finding\r\nreasoning effort: low\n\n  no newline at the end' >"${test_tmp}/verdict"
+STUB_STDOUT_FILE="${test_tmp}/verdict" \
+    assert_effort 'stdout' "$(start_banner 'reasoning effort: medium')" high medium
+cmp "${test_tmp}/verdict" "$big_out" || fail "the review text on stdout changed"
 rm -f bound.txt
 
 echo "==> gate: another repo's project-scoped plugin install is not accepted"
