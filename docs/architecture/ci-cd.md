@@ -176,6 +176,8 @@ scheduling only.
 - `classification-reconcile.yml` / `classification-event.yml` — keep each open
   issue's derived Tier and `needs-triage` current: a schedule plus a per-issue
   job for human edits (see [Issue classification reconciler](#issue-classification-reconciler)).
+- `report-failed-runs.yml` — tells the maintainer when a run nobody watches
+  fails (see [Failed-run report](#failed-run-report)).
 - `release.yml` — release-please maintains the rolling release PR.
 - `release-content-guard.yml` — fails a PR into `main` or `batch/**` that would
   land release-worthy content under a commit subject that cuts no release. A
@@ -249,6 +251,35 @@ scheduling only.
   stability on `main`. Public `harmon-init` runs GitHub-hosted `macos-26`
   minutes at zero cost so private consumer repositories do not pay macOS runner
   rates to validate template-originated shell scripts.
+
+## Failed-run report
+
+`report-failed-runs.yml` starts after every finished run of a watched workflow
+and keeps **one** rolling issue for the repository. The issue mentions the code
+owner and names each failing workflow with its run, commit and failed jobs. A
+new issue or a comment appears only when a workflow starts to fail; a repeat
+updates the body. When nothing fails any more, a comment says so and the issue
+closes. The logic is `scripts/report-failed-runs.sh`, tested offline by
+`task test:report-failed-runs`.
+
+- **Watched:** `build.yml`, `devcontainer-build.yml` and every scheduled
+  workflow. The `workflows:` list in the workflow file is the only list; the
+  test fails when one is missing. `macos-bash-compat.yml` is left out: it is
+  advisory and fails whenever it gets no machine.
+- **Counted:** runs on the default branch started by a push, a schedule or a
+  dispatch. Pull request, merge group and fork runs never count. A cancelled or
+  skipped run says nothing, so the result before it stands.
+- **Derived, not accumulated:** each event reads the newest result of every
+  watched workflow again, so a lost or repeated event does no harm. A failed API
+  read changes nothing and turns the reporting run itself red.
+- **By hand:** closing the issue does not silence it; the next event opens a new
+  one while something still fails. A watched workflow that you disable keeps its
+  last result until you remove it from the list.
+- **Not reported:** a run that GitHub ends as `cancelled`, which a job that hits
+  its `timeout-minutes` may be, and some runs of an invalid workflow file, which
+  GitHub files under no workflow name.
+- **Labels:** the report sets none, so the classification reconciler adds
+  `needs-triage` to the issue as to any other. Leave it there.
 
 ## Issue classification reconciler
 
@@ -756,7 +787,9 @@ The classification reconciler is the exception: it runs on the
 repository-scoped `GITHUB_TOKEN` with `issues: write` (see
 [Issue classification reconciler](#issue-classification-reconciler)), and an
 organization-wide walk mints an App installation token in its own job and
-pins its script's source by a `ref:` that Renovate does not bump.
+pins its script's source by a `ref:` that Renovate does not bump. The
+[failed-run report](#failed-run-report) also uses only `GITHUB_TOKEN`, with
+`issues: write`.
 Third-party actions are pinned by commit SHA and bumped by Renovate.
 
 ## Bootstrap Ubuntu digest updates

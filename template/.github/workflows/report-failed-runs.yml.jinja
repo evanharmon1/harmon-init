@@ -1,0 +1,74 @@
+name: Report Failed Runs
+run-name: checking the unattended runs on the default branch
+
+# Tells the maintainer when a run nobody watches fails: a push to the default
+# branch, a schedule, or a dispatch. One rolling issue per repository names what
+# fails, and closes itself when everything passes again. The logic is
+# scripts/report-failed-runs.sh; see docs/architecture/ci-cd.md.
+#
+# To watch another workflow, add its `name:` to the list below. The list is the
+# only place: the script reads it from here, and task test:report-failed-runs
+# fails when a scheduled workflow is missing from it.
+#
+# There is deliberately no job-level `if` on the triggering run. One waiting run
+# per concurrency group survives, so a run that skipped its job could replace one
+# that had something to report. Every run derives the whole state instead.
+
+on:
+  workflow_run:
+    types: [completed]
+    # The triggering run's branch. Keeps ordinary pull request runs out, but not
+    # a fork's branch of the same name: the script checks the repository too.
+    branches: [main]
+    workflows:
+      - "Build & Validate"
+[% if devcontainer %]
+      - "Devcontainer Build"
+[% endif %]
+[% if project_management == 'github' %]
+      - "Classification Reconcile"
+[% endif %]
+[% if snyk_scan_schedule != 'off' %]
+      - "Snyk Scheduled"
+[% endif %]
+[% if use_codeql %]
+      - "CodeQL"
+[% endif %]
+[% if use_node %]
+      - "Security audit fix"
+[% endif %]
+[% if use_skills_sync %]
+      - "Sync harmon-devkit skills"
+[% endif %]
+
+concurrency:
+  group: report-failed-runs
+  cancel-in-progress: false
+
+permissions:
+  actions: read # runs and their jobs
+  contents: read # checkout
+  issues: write # the rolling issue
+
+jobs:
+  report:
+    # Isolated placement never inherits CI_RUNS_ON or a self-hosted default.
+    # Override only with a disposable-host pool, encoded as JSON.
+    runs-on: ${{ fromJSON(vars.ISOLATED_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    steps:
+      # The default branch, never the head of the triggering run: this job holds
+      # a write token.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Update the rolling issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          # The code owner, as in .github/CODEOWNERS: the mention is what makes
+          # the message reach a person.
+          MENTION: "[[ code_owner ]]"
+        run: ./scripts/report-failed-runs.sh
