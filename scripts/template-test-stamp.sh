@@ -10,7 +10,7 @@
 # A record is a file named after the tree, in template-test-stamps/ under the
 # common git directory, so linked worktrees share it. It says nothing about
 # tools or dependencies that changed since; CI runs every profile on a pull
-# request.
+# request from this repository.
 #
 # No `set -e`: a record that cannot be written must not fail a passing test.
 set -u
@@ -39,9 +39,9 @@ snapshot() {
     records="$(git rev-parse --git-common-dir)/template-test-stamps" &&
         scratch="$(mktemp -d "${TMPDIR:-/tmp}/template-test-stamp.XXXXXX")" &&
         files="$scratch/files" &&
+        changes="$(git --no-optional-locks status --porcelain)" &&
         git clone --quiet --shared --no-checkout -- "$root" "$files" &&
         git -C "$files" read-tree HEAD &&
-        changes="$(git --no-optional-locks status --porcelain)" &&
         { [ -z "$changes" ] || git --git-dir="$files/.git" --work-tree="$root" add -A; } &&
         tree="$(git -C "$files" write-tree)" &&
         commit="$(git -C "$files" -c user.name=snapshot -c user.email=snapshot@localhost \

@@ -38,6 +38,7 @@ cp "$repo/scripts/template-test-stamp.sh" "$FIX/scripts/"
 cat >"$FIX/scripts/test-template.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$STAND_IN/runs"
+cd "$(dirname "$0")/.." || exit 1 # the real test finds its files like this
 [ ! -f "$STAND_IN/during" ] || . "$STAND_IN/during"
 git status --porcelain >"$STAND_IN/dirty"
 rm -f "$STAND_IN/index"
