@@ -566,6 +566,57 @@ bound_stderr_lines() {
     '
 }
 
+# Relay Codex's stderr through the filter above, then report the run's reasoning
+# effort. The review skill's collector copies the structured line into the pass
+# record and blocks a pass without it (.claude/skills/review/SKILL.md), so its
+# grammar is shared with harmon-devkit's runner. Codex can quote an older one,
+# so the last line that begins with "Codex reasoning effort:" counts.
+#
+# The effort comes only from a complete start banner: the block between two
+# dashed lines under the "OpenAI Codex" title. The first speaker line ends the
+# search, because everything after it can quote a banner, and so does line 200,
+# because the shell reads slowly. The banner of 0.172.0 ends at line 11, but with
+# RUST_LOG=trace it starts at line 113. `read` takes no more than its line from a
+# pipe, so the filter gets the rest untouched. The report is best effort, in a
+# subshell so that not even a signal changes the status.
+relay_stderr() {
+    local line previous="" banner="" effort="" from=banner matched=false eol=$'\n' status=0 count=0
+    while [ "$banner" != over ] && [ -n "$eol" ] && [ "$status" -eq 0 ] && [ $((count += 1)) -le 200 ]; do
+        IFS= read -r line || eol=""
+        printf '%s%s' "$line" "$eol" | bound_stderr_lines || status=$?
+        line="${line%$'\r'}"
+        if [[ $line =~ ^--------+$ ]]; then
+            case "$banner:$previous" in
+            open:*) banner=over ;;
+            ':OpenAI Codex'*) banner=open ;;
+            esac
+        elif [[ $line =~ ^(user|thinking|codex|exec)$ ]]; then
+            banner=over effort=""
+        elif [[ $banner:$line == 'open:reasoning effort: '* ]]; then
+            [ "${effort:-$line}" = "$line" ] || line=conflict
+            effort="$line"
+        fi
+        previous="$line"
+    done
+    [ "$status" -ne 0 ] || bound_stderr_lines || status=$?
+
+    effort="${effort#reasoning effort: }"
+    case "$banner $effort" in
+    'over low' | 'over medium' | 'over high' | 'over xhigh' | 'over max' | 'over ultra') ;;
+    *) effort=unknown from=unknown ;;
+    esac
+    [ "$effort" != "$review_reasoning" ] || matched=true
+    (
+        # Output that was not filtered can end without a line break.
+        [ "$MAX_STDERR_BYTES" -ne 0 ] || echo
+        [ "$matched" = true ] ||
+            printf 'WARNING: Codex reasoning effort mismatch: requested=%s effective=%s\n' "$review_reasoning" "$effort"
+        printf 'Codex reasoning effort: requested=%s effective=%s source=%s matched=%s\n' \
+            "$review_reasoning" "$effort" "$from" "$matched"
+    ) || true
+    return "$status"
+}
+
 # Feed the prompt through stdin (`review -`): a single argv element is
 # capped (~128 KiB per arg on Linux), and cap_manifest bounds entry count,
 # not bytes — 200 deep paths plus instructions can exceed the argv limit.
@@ -580,4 +631,4 @@ bound_stderr_lines() {
 { printf '%s\n' "$instructions" | codex exec review \
     --model "$review_model" \
     --config "model_reasoning_effort=$review_reasoning" \
-    - 2>&1 1>&3 3>&- | bound_stderr_lines >&2; } 3>&1
+    - 2>&1 1>&3 3>&- | relay_stderr >&2; } 3>&1
