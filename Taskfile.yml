@@ -407,12 +407,12 @@ tasks:
       - test:template:update
 
   test:template:minimal:
-    desc: Render template with default answers and validate the result (records the tree it passed on)
+    desc: Render template with default answers and validate the result (tests a snapshot of the working files and records its tree)
     cmds:
       - ./scripts/template-test-stamp.sh
 
   test:template:pre-push:
-    desc: Run test:template:minimal unless it already passed on every pushed tree (the pre-push hook's git lines on stdin)
+    desc: Run test:template:minimal unless it already passed on exactly these files (the pre-push hook)
     cmds:
       - ./scripts/template-test-stamp.sh pre-push
 
@@ -961,7 +961,7 @@ tasks:
 
   # Root-only: generated repos render no template, so their push has no such test.
   test:template-stamp:
-    desc: "Offline test: a push skips the template test only for a tree it already passed on"
+    desc: "Offline test: a push skips the template test only on files it already passed on"
     cmds:
       - ./scripts/test-template-stamp.sh
 

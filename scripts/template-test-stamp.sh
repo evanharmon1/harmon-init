@@ -1,42 +1,26 @@
 #!/usr/bin/env bash
-# template-test-stamp.sh — run the minimal template test and remember the tree
-# it passed on, so that a push of the same tree does not repeat it (#1653).
+# template-test-stamp.sh — run the minimal template test on a snapshot of the
+# working files and remember the snapshot's tree, so that a push does not
+# repeat the test on exactly the same files (#1653).
 #
-# Usage: ./scripts/template-test-stamp.sh            run the test, record a pass
+# Usage: ./scripts/template-test-stamp.sh            run the test
 #        ./scripts/template-test-stamp.sh pre-push   the same, but skip the test
-#            when the tree of every pushed commit is recorded; reads the lines
-#            git gives a pre-push hook on stdin
+#            when it already passed on the files it would test now
 #
 # A record is a file named after the tree, in template-test-stamps/ under the
 # common git directory, so linked worktrees share it. It says nothing about
-# tools or dependencies that changed since; CI runs every profile on the pushed
-# head.
+# tools or dependencies that changed since; CI runs every profile on a pull
+# request.
 #
-# Recording is a convenience: when it fails, one line says so and the exit
-# status stays that of the test. Hence no `set -e`.
+# No `set -e`: a record that cannot be written must not fail a passing test.
 set -u
 
-# A git hook exports these, and they would redirect every git command below.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
-    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX
+# A git hook points git at the calling repository; CDPATH would redirect `cd`.
+unset CDPATH $(git rev-parse --local-env-vars)
 
+cd "$(dirname "$0")/.." || exit 1
+root="$PWD"
 keep=20
-
-mode="${1:-run}"
-case "$mode" in
-run | pre-push) ;;
-*)
-    echo "usage: $0 [pre-push]" >&2
-    exit 2
-    ;;
-esac
-
-# With stdin closed, the pipe of a command substitution would become stdin, and
-# reading git's lines would wait for ever.
-{ true 9<&0; } 2>/dev/null || exec </dev/null
-
-root="$(cd "$(dirname "$0")/.." && pwd)" || exit 1
-cd "$root" || exit 1
 
 scratch=""
 trap '[ -z "$scratch" ] || rm -rf "$scratch"' EXIT
@@ -45,87 +29,48 @@ note() {
     echo "template-test-stamp: $*"
 }
 
-# In a linked worktree .git is a file, so ask git for the shared directory.
-stamp_dir() {
-    local common
-    common="$(git rev-parse --git-common-dir 2>/dev/null)" || return 1
-    common="$(cd "$common" 2>/dev/null && pwd)" || return 1
-    echo "$common/template-test-stamps"
+# Commit the working files, without ignored ones, in a scratch clone and check
+# them out there. The user's index, objects and files stay as they are.
+snapshot() {
+    local commit
+    records="$(git rev-parse --git-common-dir)/template-test-stamps" &&
+        scratch="$(mktemp -d "${TMPDIR:-/tmp}/template-test-stamp.XXXXXX")" &&
+        files="$scratch/files" &&
+        git clone --quiet --shared --no-checkout -- "$root" "$files" &&
+        git -C "$files" read-tree HEAD &&
+        git --git-dir="$files/.git" --work-tree="$root" add -A &&
+        tree="$(git -C "$files" write-tree)" &&
+        commit="$(git -C "$files" -c user.name=snapshot -c user.email=snapshot@localhost \
+            commit-tree "$tree" -p HEAD -m snapshot)" &&
+        git -C "$files" reset --quiet --hard "$commit"
 }
 
-# Print the trees of the pushed commits when every one of them is recorded.
-# Anything unclear fails, and the caller then runs the test.
-recorded_push() {
-    local dir local_ref local_oid remote_ref remote_oid extra tree trees=""
-    local oid='^([0-9a-f]{40}|[0-9a-f]{64})$'
-    [ ! -t 0 ] || return 1
-    dir="$(stamp_dir)" || return 1
-    while read -r local_ref local_oid remote_ref remote_oid extra || [ -n "$local_ref" ]; do
-        [[ "$local_oid" =~ $oid && "$remote_oid" =~ $oid && -z "$extra" ]] || return 1
-        # All zeros is a deletion, which pushes no commit.
-        case "$local_oid" in *[!0]*) ;; *) continue ;; esac
-        tree="$(git rev-parse --verify --quiet "$local_oid^{tree}" 2>/dev/null)" || return 1
-        [ -f "$dir/$tree" ] || return 1
-        trees="$trees $tree"
-    done
-    [ -n "$trees" ] || return 1
-    echo "${trees# }"
-}
-
-# Print the tree of the working files as Copier sees them: like Copier, clone
-# the repository and add the real files there. The index and the new objects
-# are the clone's, so the user's stay as they are.
-files_tree() {
-    local clone="$scratch/clone" tree
-    rm -rf "$clone"
-    git clone --quiet --shared --no-checkout -- "$root" "$clone" || return 1
-    git --git-dir="$clone/.git" --work-tree="$root" read-tree HEAD || return 1
-    git --git-dir="$clone/.git" --work-tree="$root" add -A || return 1
-    tree="$(git --git-dir="$clone/.git" --work-tree="$root" write-tree)" || return 1
-    # Copier adds the files only when `git status` reports a change. Settings
-    # such as status.showUntrackedFiles=no hide one, and Copier then renders
-    # HEAD instead of the files.
-    if [ -z "$(git --no-optional-locks status --porcelain)" ]; then
-        [ "$tree" = "$(git rev-parse --verify 'HEAD^{tree}')" ] || return 1
-    fi
-    echo "$tree"
-}
-
-# Two tests may finish at the same time: each writes its own file, and removing
-# one that is already gone is no error.
-save() {
-    local dir old
-    dir="$(stamp_dir)" || return 1
-    mkdir -p "$dir" || return 1
-    : >"$dir/$1" || return 1
+record() {
+    mkdir -p "$records" && : >"$records/$tree" || return 1
     # The names are tree hashes, so parsing ls is safe here.
-    ls -t "$dir" | tail -n "+$((keep + 1))" | while IFS= read -r old; do
-        rm -f "${dir:?}/$old"
+    ls -t "$records" | tail -n "+$((keep + 1))" | while IFS= read -r old; do
+        rm -f "$records/$old"
     done
-    return 0
 }
 
-if [ "$mode" = pre-push ] && trees="$(recorded_push)"; then
-    note "skipping the template test, it already passed on tree $trees"
+if ! snapshot 2>/dev/null; then
+    note "no snapshot possible; testing the working files, a pass is not recorded"
+    ./scripts/test-template.sh minimal
+    exit
+fi
+
+if [ "${1:-}" = pre-push ] && [ -f "$records/$tree" ]; then
+    note "skipping the template test, it already passed on tree $tree"
     exit 0
 fi
 
-before=""
-if scratch="$(mktemp -d "${TMPDIR:-/tmp}/template-test-stamp.XXXXXX" 2>/dev/null)"; then
-    before="$(files_tree 2>/dev/null)" || before=""
-fi
-
-"$root/scripts/test-template.sh" minimal
+(cd "$files" && ./scripts/test-template.sh minimal)
 status=$?
-[ "$status" -eq 0 ] || exit "$status"
-
-if [ -z "$before" ]; then
-    note "pass not recorded, the tree of the working files could not be determined"
-elif [ "$(files_tree 2>/dev/null)" != "$before" ]; then
-    note "pass not recorded, files changed during the test"
-elif save "$before" 2>/dev/null; then
-    note "recorded a pass on tree $before"
+if [ "$status" -ne 0 ]; then
+    rm -f "$records/$tree"
+elif record 2>/dev/null; then
+    note "recorded a pass on tree $tree"
 else
     note "pass not recorded, the git directory could not be written"
 fi
-exit 0
+exit "$status"
