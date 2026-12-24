@@ -33,31 +33,46 @@ must_watch() {
     grep -Eq '^[^#]*[^#[:alnum:]_]cron["'\'']?[[:space:]]*:' "$1"
 }
 
-# workflow_name FILE — a workflow without a `name:` is known by its path.
+# workflow_name FILE — a workflow without a `name:` is known by its path. This is
+# no YAML parser: it takes off one pair of outer quotes. unclear_name NAME tells
+# when that may not be the name that GitHub knows.
 workflow_name() {
     local name
     name="$(sed -n 's/^name:[[:space:]]*//p' "$1" | sed -n '1{s/[[:space:]]*$//;s/^"\(.*\)"$/\1/;s/^'\''\(.*\)'\''$/\1/;p;}')"
     echo "${name:-.github/workflows/${1##*/}}"
 }
+unclear_name() {
+    case "$1" in *[\'\"\\#]*) return 0 ;; esac
+    return 1
+}
+how_to_write="write its name without a quote, a backslash or a # in it, and without a comment behind it"
 
-# unwatched TREE — prints each workflow of TREE that must be watched and is not.
-unwatched() {
-    local file name watched
+# complaints TREE — one line for each workflow of TREE that must be watched and
+# is not, or whose name does not tell for certain which workflow it is.
+complaints() {
+    local file name watched seen=""
     watched="$("$1/scripts/report-failed-runs.sh" --watched)"
     for file in "$1"/.github/workflows/*.yml "$1"/.github/workflows/*.yaml; do
         [ -f "$file" ] || continue
         must_watch "$file" || continue
         name="$(workflow_name "$file")"
-        grep -Fxq -- "$name" <<<"$watched" || echo "$name"
+        if unclear_name "$name"; then
+            echo "${file##*/}: $how_to_write"
+        elif grep -Fxq -- "$name" <<<"$seen"; then
+            echo "${file##*/}: another watched workflow is called $name too; rename one"
+        elif ! grep -Fxq -- "$name" <<<"$watched"; then
+            echo "${file##*/}: add $name to the workflows: list of report-failed-runs.yml"
+        fi
+        seen="$seen$name
+"
     done
 }
 
 workflow="$repo/.github/workflows/report-failed-runs.yml"
 
 case_name="every unattended workflow is watched"
-missing="$(unwatched "$repo")"
-[ -z "$missing" ] ||
-    fail "add these to the workflows: list of .github/workflows/report-failed-runs.yml: $(tr '\n' ',' <<<"$missing")"
+found="$(complaints "$repo")"
+[ -z "$found" ] || fail "$found"
 pass
 
 # Only the template repository has template/. There, a name in the list must be
@@ -66,10 +81,11 @@ template="$repo/template/.github/workflows"
 if [ -d "$template" ]; then
     case_name="the template's list follows the conditions of its workflow files"
     checked=0
-    for file in "$template"/*.jinja; do
+    for file in "$template"/*; do
         must_watch "$file" || continue
-        entry="      - \"$(workflow_name "$file")\""
         base="${file##*/}"
+        ! unclear_name "$(workflow_name "$file")" || fail "$base: $how_to_write"
+        entry="      - \"$(workflow_name "$file")\""
         case "$base" in
         '[% if '*) expected="${base%%\%\]*}%]
 $entry
@@ -135,15 +151,34 @@ case_name="a missing scheduled workflow or build is found"
 printf 'name: "Nightly"\non:\n  schedule:\n    - cron: "1 1 * * *"\n' >"$tree/.github/workflows/nightly.yml"
 printf 'name: Build & Validate\non: push\n' >"$tree/.github/workflows/build.yml"
 printf 'name: Unscheduled\non: push\n# - cron: "1 1 * * *"\n' >"$tree/.github/workflows/unscheduled.yml"
-[ -z "$(unwatched "$tree")" ] || fail "false alarm: $(unwatched "$tree")"
+[ -z "$(complaints "$tree")" ] || fail "false alarm: $(complaints "$tree")"
 printf 'name: Forgotten\non:\n  schedule:\n    - cron: "1 1 * * *"\n' >"$tree/.github/workflows/forgotten.yml"
 printf 'name: Flow\non:\n  schedule: [{cron: "1 1 * * *"}]\n' >"$tree/.github/workflows/flow.yml"
 printf 'on:\n  schedule:\n    - cron: "1 1 * * *"\n' >"$tree/.github/workflows/nameless.yaml"
 printf 'name: Renamed build\non: push\n' >"$tree/.github/workflows/build.yml"
-[ "$(unwatched "$tree")" = "Renamed build
-Flow
-Forgotten
-.github/workflows/nameless.yaml" ] || fail "found: $(unwatched "$tree")"
+[ "$(complaints "$tree" | sed 's/ to the workflows.*//')" = "build.yml: add Renamed build
+flow.yml: add Flow
+forgotten.yml: add Forgotten
+nameless.yaml: add .github/workflows/nameless.yaml" ] || fail "found: $(complaints "$tree")"
+pass
+
+names="$work/names"
+mkdir -p "$names/scripts" "$names/.github/workflows"
+cp "$repo/scripts/report-failed-runs.sh" "$names/scripts/"
+printf 'on:\n  workflow_run:\n    workflows:\n      - "Nightly"\n' >"$names/.github/workflows/report-failed-runs.yml"
+for name in "'Nightly ''slow'''" '"Nightly \"slow\""' '"Night\u006cy"' 'Nightly # runs at 1' '"Nightly" # runs at 1'; do
+    case_name="a name that this test cannot read for certain is refused: $name"
+    printf 'name: %s\non:\n  schedule:\n    - cron: "1 1 * * *"\n' "$name" >"$names/.github/workflows/one.yml"
+    [ "$(complaints "$names")" = "one.yml: $how_to_write" ] || fail "found: $(complaints "$names")"
+    pass
+done
+
+case_name="two watched workflows with one name are refused"
+printf 'name: Nightly\non:\n  schedule:\n    - cron: "1 1 * * *"\n' >"$names/.github/workflows/one.yml"
+[ -z "$(complaints "$names")" ] || fail "false alarm: $(complaints "$names")"
+printf 'name: "Nightly"\non:\n  schedule:\n    - cron: "2 2 * * *"\n' >"$names/.github/workflows/two.yml"
+[ "$(complaints "$names")" = "two.yml: another watched workflow is called Nightly too; rename one" ] ||
+    fail "found: $(complaints "$names")"
 pass
 
 # FAKE_FAIL, FAKE_GARBLE and FAKE_FLAKY are patterns over "METHOD path": the
@@ -213,6 +248,8 @@ change() {
 case "$call" in
 "GET actions/workflows") ask "$pages"' (.workflows | length) as $n | .workflows | pages | {total_count: $n, workflows: .}' ;;
 "GET actions/workflows/"*/runs)
+    # All pages would be up to 1,000 runs, and the default is only 30.
+    [ -z "$paginate" ] && [ "$per_page" = 100 ] || { echo "fake gh: read one page of 100 runs" >&2; exit 64; }
     id="${path#actions/workflows/}"
     ask --argjson id "${id%/runs}" --arg branch "$branch" --argjson size "$per_page" '
         .lagging as $lagging | .hidden as $hidden
@@ -654,6 +691,17 @@ for rerun in "$unfinished" '.conclusion = "cancelled"'; do
     pass
 done
 
+begin "an earlier attempt of the same run is no recovery"
+add_run 1 11 push failure '.run_attempt = 2'
+edit '.attempts["1/attempts/1"] = (.runs[0] | .run_attempt = 1 | .conclusion = "success")'
+report 1
+writes "POST issues"
+add_run 2 12 schedule success
+edit '.lagging = [1]' # the list still shows the second attempt as running
+report 2
+writes
+pass
+
 # ── Failed and unreadable answers ────────────────────────────────────
 
 # The issue is open and a re-run is under way, so that every read is made.
@@ -731,6 +779,8 @@ for loose in false true; do
         ($own | .user = {login: "github-actions[bot]", type: "User"}),
         ($own | .user = {login: "other[bot]", type: "Bot"}),
         ($own | .body = "no marker"),
+        ($own | .body = "quoted: " + .body),
+        ($own | .body |= sub("runs -->\n"; "runs -->\n\n")),
         ($own | .pull_request = {url: "x"}),
         ($own | .state = "closed")] | .issues |= [to_entries[] | .value + {number: (.key + 1)}]'
     report 1
@@ -739,6 +789,18 @@ for loose in false true; do
     writes
     pass
 done
+
+begin "another issue of the bot that quotes the marker is not touched"
+edit '.issues = [{number: 1, state: "open", title: "Weekly digest", user: {login: "github-actions[bot]", type: "Bot"},
+    body: "- #7: why does <!-- harmon:failed-runs --> show up?\n- #8: <!-- harmon:failed-runs:state e30= -->\n"}]'
+add_run 1 11 push success
+report 1
+writes
+add_run 2 11 push failure
+report 2
+writes "POST issues"
+has "$(body)" "why does"
+pass
 
 begin "of two rolling issues the older one is used"
 add_run 1 11 push failure
@@ -771,10 +833,11 @@ writes
 pass
 
 for state in '"not an object"' '[1]' '{"Build & Validate (push)": 7}' \
-    '{"Build & Validate (push)": {"state": "failing", "run": "1", "sha": "a", "jobs": "b"}}' \
-    '{"Build & Validate (push)": {"state": "failing", "run": 1, "sha": 5, "jobs": "b"}}' \
-    '{"Build & Validate (push)": {"state": "failing", "run": 1, "sha": "a", "jobs": []}}' \
-    '{"Build & Validate (push)": {"state": "odd", "run": 1}}' broken ''; do
+    '{"Build & Validate (push)": {"state": "failing", "run": "1", "attempt": 1, "sha": "a", "jobs": "b"}}' \
+    '{"Build & Validate (push)": {"state": "failing", "run": 1, "sha": "a", "jobs": "b"}}' \
+    '{"Build & Validate (push)": {"state": "failing", "run": 1, "attempt": 1, "sha": 5, "jobs": "b"}}' \
+    '{"Build & Validate (push)": {"state": "failing", "run": 1, "attempt": 1, "sha": "a", "jobs": []}}' \
+    '{"Build & Validate (push)": {"state": "odd", "run": 1, "attempt": 1}}' broken ''; do
     begin "a damaged state line costs one comment: $state"
     add_run 1 11 push failure
     report 1

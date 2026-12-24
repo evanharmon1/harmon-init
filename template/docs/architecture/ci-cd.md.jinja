@@ -275,17 +275,19 @@ logic is `scripts/report-failed-runs.sh`, tested offline by
   branch must be called `main`.
 - **Counted:** a push run and a scheduled run (`schedule` or
   `repository_dispatch`) can run different jobs, so each kind fails and recovers
-  for itself. Manual, pull request, merge group and fork runs never count. A
-  cancelled or skipped run says nothing, so the result before it stands.
+  for itself. `workflow_dispatch`, pull request, merge group and fork runs never
+  count. A cancelled or skipped run says nothing, so the result before it stands.
 - **Failing until proven otherwise:** only a successful run that is as new as the
   recorded failure, or newer, is a recovery. After a lost event the status is
   right again with the next one, but the message about a recovery in between can
   be missing.
 - **By hand:** closing the issue does not silence it; the next event opens a new
-  one while something still fails. A watched workflow that you disable keeps its
-  last result until you remove it from the list. The mention comes from the
-  `code_owner` answer, not from `CODEOWNERS`; change `MENTION` in the workflow to
-  reach somebody else.
+  one while something still fails. A result stays when its workflow no longer
+  runs, because it was disabled or lost that trigger. Then delete its failed runs
+  that are newer than its last success, and close the issue. After a rename,
+  replace the old name in the list. The mention comes from the `code_owner`
+  answer, not from `CODEOWNERS`; change `MENTION` in the workflow to reach
+  somebody else.
 - **Not reported:** a failure of the report itself, which only the Actions tab
   shows; a run that GitHub ends as `cancelled`, which a job that hits its
   `timeout-minutes` may be; and some runs of an invalid workflow file, which

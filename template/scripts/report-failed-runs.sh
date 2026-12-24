@@ -15,9 +15,10 @@
 # succeeded is the result of its series; a cancelled or skipped run says nothing.
 #
 # The issue's hidden state line records the result of each series that failed. A
-# record changes only through a result with the same or a higher run id: an older
-# success, an empty list or a missing workflow is no recovery. A record leaves
-# without a success only when its workflow is no longer in the watched list.
+# record changes only through a result with the same or a higher run id, and for
+# the same run not through an earlier attempt: an older success, an empty list or
+# a missing workflow is no recovery. A record leaves without a success only when
+# its workflow is no longer in the watched list.
 #
 # Everything is read and checked before anything is written. Only a new issue or
 # a comment notifies people, so a comment is written when a series starts to
@@ -147,10 +148,10 @@ while IFS=$'\t' read -r key run attempt conclusion; do
             --paginate "repos/$repo/actions/runs/$run/attempts/$attempt/jobs?per_page=100"
     # GitHub fails a run whose job it cancelled itself (no runner, for example),
     # so a run without a failed job names its cancelled ones.
-    jq -s -c --argjson run "$run" --arg conclusion "$conclusion" '
+    jq -s -c --argjson run "$run" --argjson attempt "$attempt" --arg conclusion "$conclusion" '
         [.[].jobs[] | {name: (.name // "" | tostring), conclusion}]
         | map(select(.conclusion == "failure" or .conclusion == "timed_out")) as $failed
-        | {run: $run, state: (if $conclusion == "success" then "passing" else "failing" end),
+        | {run: $run, attempt: $attempt, state: (if $conclusion == "success" then "passing" else "failing" end),
             jobs: (if $failed != [] then $failed else map(select(.conclusion == "cancelled")) end)}
     ' "$work/jobs" >>"$work/results"
 done <"$work/order"
@@ -160,8 +161,10 @@ read_json "$work/issues" 'all(.[]; type == "array")' \
 
 # ── Decide ───────────────────────────────────────────────────────────
 
-# The issue is ours by marker and author, never by its title. The state line is
-# base64, so no name can end the comment; a damaged one reads as no records.
+# The issue is ours by its author and by the marker at the start of a line with
+# the state line directly below it, so an issue that only quotes the marker is
+# not. The state line is base64, so no name can end the comment; a damaged one
+# reads as no records.
 jq -n --slurpfile pages "$work/issues" --slurpfile results "$work/results" \
     --slurpfile counted "$work/counted" --rawfile names "$work/names" \
     --arg mention "$MENTION" --arg branch "$DEFAULT_BRANCH" \
@@ -173,7 +176,7 @@ jq -n --slurpfile pages "$work/issues" --slurpfile results "$work/results" \
         else (.[0:10] | map((.name | code) + (if .conclusion == "failure" then "" else " (\(.conclusion))" end)) | join(", "))
             + (if length > 10 then " and \(length - 10) more" else "" end)
         end;
-    def valid: type == "object" and (.run | type) == "number" and (.state == "passing"
+    def valid: type == "object" and (.run | type) == "number" and (.attempt | type) == "number" and (.state == "passing"
         or (.state == "failing" and (.sha | type) == "string" and (.jobs | type) == "string"));
     def line: "- \(.name | code) (\(.series)): "
         + (if .state == "failing" then "" else "passed in " end)
@@ -184,7 +187,7 @@ jq -n --slurpfile pages "$work/issues" --slurpfile results "$work/results" \
 
     ([$pages[][]
         | select(.user.login == "github-actions[bot]" and .user.type == "Bot" and .pull_request == null)
-        | select((.body // "") | contains($marker))]
+        | select((.body // "") | test("(^|\n)" + $marker + "\r?\n<!-- harmon:failed-runs:state "))]
         | sort_by(.number) | .[0]) as $issue
     | (($issue.body // "") | gsub("\r"; "")) as $old
     | ([$old | match("<!-- harmon:failed-runs:state ([A-Za-z0-9+/=]+) -->").captures[0].string][0] // ""
@@ -193,14 +196,14 @@ jq -n --slurpfile pages "$work/issues" --slurpfile results "$work/results" \
         | {key, value: ($result + {sha, jobs: ($result.jobs | job_list)})}] | from_entries) as $now
     | [$names | split("\n")[] | select(. != "") as $name | ("push", "scheduled") as $series
         | "\($name) (\($series))" as $key | $records[$key] as $was
-        | (if $now[$key] == null or ($was != null and ($now[$key].run < $was.run
+        | (if $now[$key] == null or ($was != null and (($now[$key] | [.run, .attempt]) < [$was.run, $was.attempt]
                 or ($was.state == "passing" and $now[$key].state == "passing")))
             then $was else $now[$key] end)
         | select(.state == "failing" or $was != null)
         | . + {key: $key, name: $name, series: $series, new: ($was.state != "failing")}] as $series
     | ($series | map(select(.state == "failing"))) as $failing
     | ($series | map(select(.state == "passing"))) as $recovered
-    | ($series | map({key, value: (if .state == "failing" then {state, run, sha, jobs} else {state, run} end)})
+    | ($series | map({key, value: (if .state == "failing" then {state, run, attempt, sha, jobs} else {state, run, attempt} end)})
         | from_entries | tojson | @base64) as $state
     | ($marker + "\n<!-- harmon:failed-runs:state \($state) -->\n"
         + "@\($mention): this issue tracks workflows that run unattended on \($branch | code).\n"
