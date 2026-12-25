@@ -126,7 +126,7 @@ while [ "$#" -gt 0 ]; do
         ;;
     --finder)
         if [ -n "$finder_slug" ] || [ $# -lt 2 ] || [ -z "$2" ]; then
-            echo "--finder requires exactly one non-empty slug" >&2
+            printf '%s\n' "--finder requires exactly one non-empty slug" >&2
             exit 2
         fi
         finder_slug="$2"
@@ -134,7 +134,7 @@ while [ "$#" -gt 0 ]; do
         ;;
     --policy)
         if [ -n "$policy_file" ] || [ $# -lt 2 ] || [ -z "$2" ]; then
-            echo "--policy requires exactly one non-empty path" >&2
+            printf '%s\n' "--policy requires exactly one non-empty path" >&2
             exit 2
         fi
         policy_file="$2"
@@ -197,7 +197,7 @@ if [ -n "$finder_slug$policy_file" ]; then
     own_finder=codex-verification
     [ "$MODE" = review ] || own_finder=codex-adversarial
     if [ -n "$finder_slug" ] && [ "$finder_slug" != "$own_finder" ]; then
-        echo "--finder: this repository has no runner for finder '$finder_slug'; $MODE runs only $own_finder" >&2
+        printf '%s\n' "--finder: this repository has no runner for finder '$finder_slug'; $MODE runs only $own_finder" >&2
         exit 2
     fi
     fp_policy_file="$policy_file"

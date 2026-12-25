@@ -214,18 +214,19 @@ edit_policy() {
     jq -c "$2" "${policies}/named.json" >"${policies}/$1"
 }
 edit_policy rejected.json '.cross_validation = {errors: ["first broken thing", "second broken thing"], indeterminate: []}'
-edit_policy rejected-lines.json '.cross_validation = {errors: ["broken\nfake line \u001b[31m\u007f"]}'
+edit_policy rejected-lines.json '.cross_validation = {errors: ["broken\nfake line \u001b[31m\u007f caf\u00e9 back\\nslash"]}'
 edit_policy rejected-empty.json '.cross_validation = {errors: [""]}'
 edit_policy indeterminate.json '.cross_validation = {errors: [], indeterminate: ["indeterminate: not checked"]}'
 edit_policy cv-null.json '.cross_validation = null'
 edit_policy errors-text.json '.cross_validation = {errors: "broken"}'
-# A control character in one text value of the finder's entry: NUL, escape and
-# DEL, and line breaks.
+edit_policy object-list.json '.finder_models.challenge = {first: .finder_models.challenge[0]}'
+# One text value of the finder's entry that is not printable ASCII: NUL, escape
+# and DEL, a line break, and a non-ASCII line separator.
 entry='.finder_models.challenge[0]'
 edit_policy ctl-cli-model.json "${entry}.cli_model = \"gpt-a\\u0000b\""
 edit_policy ctl-model.json "${entry}.model = \"gpt-a\\u001b[31m\\u007f\""
 edit_policy ctl-effort.json "${entry}.effort = \"high\\n\""
-edit_policy ctl-source.json "${entry}.model_source = \"override\\n==> fake line\""
+edit_policy ctl-source.json "${entry}.model_source = \"override\\u2028==> fake line\""
 
 finder_cases=0
 # assert_selection <model> <effort> <mode and flags...>
@@ -291,12 +292,23 @@ for mode in challenge review; do
 done
 [ ! -e "${test_tmp}/nojq/ran" ] || fail "jq ran without a --policy file to read"
 
+echo "==> one jq call reads the policy file, so what is checked is what is used"
+mkdir -p "${test_tmp}/countjq"
+cat >"${test_tmp}/countjq/jq" <<COUNTJQ
+#!/usr/bin/env bash
+case " \$* " in *" ${policies}/named.json "*) echo read >>"${test_tmp}/countjq/reads" ;; esac
+exec "$(command -v jq)" "\$@"
+COUNTJQ
+chmod +x "${test_tmp}/countjq/jq"
+PATH="${test_tmp}/countjq:${PATH}" assert_selection gpt-test-adv xhigh challenge --policy "${policies}/named.json"
+[ "$(wc -l <"${test_tmp}/countjq/reads")" -eq 1 ] || fail "the policy file was not read exactly once"
+
 # assert_refused <text the message must hold> <mode and flags...>
 assert_refused() {
     local want="$1" status=0
     shift
     : >"$stub_argv"
-    out="$(run "$@")" || status=$?
+    out="$("${finder_run:-run}" "$@")" || status=$?
     [ "$status" -eq 2 ] || fail "expected exit 2 for $*, got ${status}: $out"
     [ ! -s "$stub_argv" ] || fail "codex started despite $*: $out"
     assert_said "$want"
@@ -308,6 +320,9 @@ assert_refused "does not list the finder 'codex-adversarial' for the challenge s
     challenge --policy "${policies}/other-only.json"
 assert_refused "does not list the finder 'codex-verification' for the review stage" \
     review --policy "${policies}/other-only.json"
+# The stage's finder list must be an array.
+assert_refused "does not list the finder 'codex-adversarial' for the challenge stage" \
+    challenge --policy "${policies}/object-list.json"
 
 echo "==> any finder but the stage's own has no runner here"
 for mode in challenge review; do
@@ -353,18 +368,24 @@ assert_refused "resolves an invalid model name" \
     challenge --policy "${policies}/bad-model.json" --model gpt-mine --reasoning low
 [ ! -e injected ] || fail "a model name from the policy file was run"
 
-echo "==> no control character from a policy file is used or printed"
-# assert_no_controls — the output of a refusal is one line of plain text.
-assert_no_controls() {
+echo "==> only printable ASCII from a policy file is used or printed"
+# assert_plain — the output of a refusal is one line of printable ASCII.
+assert_plain() {
     [ "$(wc -l <<<"$out")" -eq 1 ] || fail "refusal is not one line: $out"
-    ! LC_ALL=C grep -q '[[:cntrl:]]' <<<"$out" || fail "control character in refusal: $out"
+    ! LC_ALL=C grep -q '[^ -~]' <<<"$out" || fail "refusal is not plain text: $out"
 }
-assert_refused "was rejected by the policy reader: broken fake line" \
+# A shell option that makes echo expand backslashes. BASHOPTS is read-only here,
+# so it is set through env.
+run_xpg() {
+    env BASHOPTS=xpg_echo ./scripts/codex-review.sh "$@" 2>&1
+}
+finder_run=run_xpg assert_refused "was rejected by the policy reader: broken fake line" \
     challenge --policy "${policies}/rejected-lines.json"
-assert_no_controls
+assert_said 'back\nslash'
+assert_plain
 for name in cli-model model effort source; do
     assert_refused "has a malformed finder_models entry" challenge --policy "${policies}/ctl-${name}.json"
-    assert_no_controls
+    assert_plain
 done
 
 echo "==> --finder and --policy take exactly one value, once"

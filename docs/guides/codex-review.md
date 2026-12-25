@@ -153,6 +153,11 @@ node .claude/skills/dev-flow-support/assets/devflow-policy.mjs resolve \
   >"$(git rev-parse --absolute-git-dir)/policy.json"
 ```
 
+A branch must not choose the model that reviews it, so do not use this command
+on a branch that changes `.devflow.toml`, `agent-registry.json` or the policy
+reader. For such a branch, resolve the policy from the merge base with the
+default branch, as `AGENTS.md` ("Rigor and Strategy") says.
+
 Pass it as `--policy "$(git rev-parse --absolute-git-dir)/policy.json"`. A
 repository without the vendored skills has no reader, and can use a file
 resolved elsewhere.

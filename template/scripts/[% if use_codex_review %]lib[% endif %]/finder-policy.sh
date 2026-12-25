@@ -25,55 +25,52 @@
 # A refusal prints why and exits 2, before any model call.
 
 fp_fail() {
-    echo "--policy: $*" >&2
+    printf '%s\n' "--policy: $*" >&2
     exit 2
 }
 
-# Read this finder's entry from the policy file. Every value that can reach a
-# command line or stderr is checked here.
+# Read this finder's entry from the policy file. One jq call reads the file, so
+# what is checked is what is used. It prints one refusal line, or the seven
+# values, one per line, and then "ok".
 finder_policy_lookup() {
-    local file="$1" stage="$2" slug="$3" entry rejected
+    local file="$1" stage="$2" slug="$3" out
     [ -f "$file" ] && [ -r "$file" ] || fp_fail "$file is not a readable file"
     command -v jq >/dev/null 2>&1 || fp_fail "jq is required to read $file"
-    # -s so that an empty file, or two documents in one file, do not pass.
-    jq -es 'length == 1 and (.[0] | type) == "object"' "$file" >/dev/null 2>&1 ||
-        fp_fail "$file is not a JSON policy projection"
-    # The reader prints its JSON even when it rejects the policy. This prints
-    # nothing, or a refusal holding its first error without control characters.
-    rejected="$(jq -r '
-      if has("cross_validation") | not then empty else .cross_validation
-      | if type != "object" then error("type")
-        elif has("errors") | not then empty else .errors
-        | if type != "array" then error("type") elif length == 0 then empty
-          else "was rejected by the policy reader: " + (.[0] | tostring | explode
-            | map(if . < 32 or (. >= 127 and . < 160) then 32 else . end) | implode)
-          end end end' "$file" 2>/dev/null)" ||
-        fp_fail "$file is not a resolved policy: its cross_validation is malformed"
-    [ -z "$rejected" ] || fp_fail "$file $rejected"
-    if jq -e '.policy_schema_version == 3' "$file" >/dev/null; then
-        fp_fail "$file is a schema v3 policy, which this script cannot read yet — drop --policy and pass --model/--reasoning"
-    fi
-    jq -e '.finder_models | type == "object"' "$file" >/dev/null ||
-        fp_fail "$file is not a resolved policy: it has no finder_models — resolve it with --registry"
-    entry="$(jq -c --arg stage "$stage" --arg slug "$slug" \
-        '[(.finder_models[$stage] // [])[] | select(.finder == $slug)] | if length == 1 then .[0] else empty end' "$file")" ||
-        fp_fail "could not read finder_models from $file"
-    [ -n "$entry" ] || fp_fail "$file does not list the finder '$slug' for the $stage stage"
-    # Checked in jq: a shell variable drops NUL and trailing line breaks.
-    jq -e '
-      def text: type == "string" and (explode | all(. >= 32 and (. < 127 or . >= 160)));
+    # Only printable ASCII may reach a command line or stderr. -s so that an
+    # empty file, or two documents in one file, do not pass.
+    out="$(jq -ers --arg stage "$stage" --arg slug "$slug" --arg quoted "'$slug'" '
+      def plain: . >= 32 and . <= 126;
+      def text: type == "string" and all(explode[]; plain);
       def text_or_null: . == null or (text and length > 0);
-      (.cli_model | text_or_null) and (.model | text_or_null) and (.tier | text_or_null) and
-      (.effort | text_or_null) and (.requested_effort | text_or_null) and
-      (.model_source | text) and (.effort_source | text)' <<<"$entry" >/dev/null ||
-        fp_fail "$file has a malformed finder_models entry for '$slug'"
-    fp_policy_cli_model="$(jq -r '.cli_model // ""' <<<"$entry")"
-    fp_policy_model="$(jq -r '.model // ""' <<<"$entry")"
-    fp_policy_tier="$(jq -r '.tier // ""' <<<"$entry")"
-    fp_policy_model_source="$(jq -r '.model_source' <<<"$entry")"
-    fp_policy_effort="$(jq -r '.effort // ""' <<<"$entry")"
-    fp_policy_requested_effort="$(jq -r '.requested_effort // ""' <<<"$entry")"
-    fp_policy_effort_source="$(jq -r '.effort_source' <<<"$entry")"
+      if length != 1 or (.[0] | type) != "object" then "is not a JSON policy projection"
+      else .[0]
+      | (if has("cross_validation") then .cross_validation else {} end) as $cv
+      | if ($cv | type) != "object" or ($cv | has("errors") and (.errors | type) != "array")
+        then "is not a resolved policy: its cross_validation is malformed"
+        elif ($cv | .errors | length) > 0
+        then "was rejected by the policy reader: "
+          + ($cv | .errors[0] | tostring | explode | map(if plain then . else 32 end) | implode)
+        elif .policy_schema_version == 3 then "is a schema v3 policy, which this script cannot read yet — drop --policy and pass --model/--reasoning"
+        elif (.finder_models | type) != "object" then "is not a resolved policy: it has no finder_models — resolve it with --registry"
+        else [.finder_models[$stage] | arrays | .[] | select(.finder == $slug)]
+        | if length != 1 then "does not list the finder " + $quoted + " for the " + $stage + " stage"
+          elif .[0] | ([.cli_model, .model, .tier, .effort, .requested_effort] | all(text_or_null))
+              and ([.model_source, .effort_source] | all(text))
+          then (.[0] | .cli_model, .model, .tier, .model_source, .effort, .requested_effort, .effort_source
+            | . // ""), "ok"
+          else "has a malformed finder_models entry for " + $quoted
+          end
+        end end' "$file" 2>/dev/null)" || fp_fail "$file is not a JSON policy projection"
+    [[ "$out" == *$'\n'ok ]] || fp_fail "$file $out"
+    {
+        IFS= read -r fp_policy_cli_model
+        IFS= read -r fp_policy_model
+        IFS= read -r fp_policy_tier
+        IFS= read -r fp_policy_model_source
+        IFS= read -r fp_policy_effort
+        IFS= read -r fp_policy_requested_effort
+        IFS= read -r fp_policy_effort_source
+    } <<<"$out"
     if [ -n "$fp_policy_cli_model" ] && ! [[ "$fp_policy_cli_model" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
         fp_fail "$file resolves an invalid model name for '$slug': $fp_policy_cli_model"
     fi
