@@ -1405,7 +1405,9 @@ This gives agents **write** access to those clones, so review the diff like any
 other permission change. The task only adds entries: when you drop a repository
 from the list, remove its entries by hand. Claude Code agents are not allowed to
 edit `.claude/settings.json`, so a person runs the task. Generating a repository
-runs it once for the default list.
+runs it once for the default list. `copier update` never runs it, so in an
+existing repository run it once after the update that brings the task, then
+review the diff and commit it.
 
 ## See also
 
