@@ -11,10 +11,11 @@
 # Usage: codex-review.sh <review|challenge> [--repo-root <path>] [--finder <slug>] [--policy <projection.json>] [--model <model>] [--reasoning <low|medium|high|xhigh|max|ultra>] [--profile standardize --release <release> --frozen-render <bundle>] [--base <ref>|--uncommitted|--commit <sha>] [focus text ...]
 #
 # --policy <projection.json> takes the model and reasoning effort from a resolved
-# policy (`devflow-policy.mjs resolve --registry … --json`). --finder <slug> names
-# the registry finder this run fills; without it the stage's own Codex finder is
-# used. An explicit --model / --reasoning still wins, and the defaults below
-# apply where neither names a value. See scripts/lib/finder-policy.sh.
+# policy (`devflow-policy.mjs resolve --registry … --json`). One finder runs per
+# stage (codex-adversarial for challenge, codex-verification for review), so
+# --finder accepts only that name. An explicit --model / --reasoning still wins,
+# and the defaults below apply where neither names a value. See
+# scripts/lib/finder-policy.sh.
 #
 # Target selection when no explicit flag is given: whatever exists is in
 # scope. Commits beyond the default base AND a dirty working tree are reviewed
@@ -192,16 +193,16 @@ finder_header=""
 if [ -n "$finder_slug$policy_file" ]; then
     # shellcheck source=scripts/lib/finder-policy.sh
     . "$script_dir/lib/finder-policy.sh"
-    if [ -n "$finder_slug" ]; then
-        finder_binding_check "$repo_root/agent-registry.json" "$finder_slug" "$MODE" codex
-    elif [ "$MODE" = challenge ]; then
-        finder_slug=codex-adversarial
-    else
-        finder_slug=codex-verification
+    # Fixed here: a file the reviewed branch can edit must not steer this.
+    own_finder=codex-verification
+    [ "$MODE" = review ] || own_finder=codex-adversarial
+    if [ -n "$finder_slug" ] && [ "$finder_slug" != "$own_finder" ]; then
+        echo "--finder: this repository has no runner for finder '$finder_slug'; $MODE runs only $own_finder" >&2
+        exit 2
     fi
     fp_policy_file="$policy_file"
     fp_stage="$MODE"
-    fp_slug="$finder_slug"
+    fp_slug="$own_finder"
     fp_explicit_model=""
     fp_explicit_effort=""
     [ "$model_set" = false ] || fp_explicit_model="$review_model"

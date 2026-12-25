@@ -16,7 +16,7 @@
 # finder_policy_resolve reads these globals:
 #   fp_policy_file      the --policy path, or empty
 #   fp_stage            challenge | review
-#   fp_slug             the registry finder slug this run fills
+#   fp_slug             the finder slug this run fills
 #   fp_explicit_model   the --model value, or empty
 #   fp_explicit_effort  the --reasoning value, or empty
 #   fp_default_model    the script's default model
@@ -30,14 +30,26 @@ fp_fail() {
 }
 
 # Read this finder's entry from the policy file. Every value that can reach a
-# command line is checked here.
+# command line or stderr is checked here.
 finder_policy_lookup() {
-    local file="$1" stage="$2" slug="$3" entry
+    local file="$1" stage="$2" slug="$3" entry rejected
     [ -f "$file" ] && [ -r "$file" ] || fp_fail "$file is not a readable file"
     command -v jq >/dev/null 2>&1 || fp_fail "jq is required to read $file"
     # -s so that an empty file, or two documents in one file, do not pass.
     jq -es 'length == 1 and (.[0] | type) == "object"' "$file" >/dev/null 2>&1 ||
         fp_fail "$file is not a JSON policy projection"
+    # The reader prints its JSON even when it rejects the policy. This prints
+    # nothing, or a refusal holding its first error without control characters.
+    rejected="$(jq -r '
+      if has("cross_validation") | not then empty else .cross_validation
+      | if type != "object" then error("type")
+        elif has("errors") | not then empty else .errors
+        | if type != "array" then error("type") elif length == 0 then empty
+          else "was rejected by the policy reader: " + (.[0] | tostring | explode
+            | map(if . < 32 or (. >= 127 and . < 160) then 32 else . end) | implode)
+          end end end' "$file" 2>/dev/null)" ||
+        fp_fail "$file is not a resolved policy: its cross_validation is malformed"
+    [ -z "$rejected" ] || fp_fail "$file $rejected"
     if jq -e '.policy_schema_version == 3' "$file" >/dev/null; then
         fp_fail "$file is a schema v3 policy, which this script cannot read yet — drop --policy and pass --model/--reasoning"
     fi
@@ -47,11 +59,13 @@ finder_policy_lookup() {
         '[(.finder_models[$stage] // [])[] | select(.finder == $slug)] | if length == 1 then .[0] else empty end' "$file")" ||
         fp_fail "could not read finder_models from $file"
     [ -n "$entry" ] || fp_fail "$file does not list the finder '$slug' for the $stage stage"
+    # Checked in jq: a shell variable drops NUL and trailing line breaks.
     jq -e '
-      def s_or_null: . == null or (type == "string" and length > 0);
-      (.cli_model | s_or_null) and (.model | s_or_null) and (.tier | s_or_null) and
-      (.effort | s_or_null) and (.requested_effort | s_or_null) and
-      (.model_source | type == "string") and (.effort_source | type == "string")' <<<"$entry" >/dev/null ||
+      def text: type == "string" and (explode | all(. >= 32 and (. < 127 or . >= 160)));
+      def text_or_null: . == null or (text and length > 0);
+      (.cli_model | text_or_null) and (.model | text_or_null) and (.tier | text_or_null) and
+      (.effort | text_or_null) and (.requested_effort | text_or_null) and
+      (.model_source | text) and (.effort_source | text)' <<<"$entry" >/dev/null ||
         fp_fail "$file has a malformed finder_models entry for '$slug'"
     fp_policy_cli_model="$(jq -r '.cli_model // ""' <<<"$entry")"
     fp_policy_model="$(jq -r '.model // ""' <<<"$entry")"
@@ -68,28 +82,6 @@ finder_policy_lookup() {
     '' | low | medium | high | xhigh | max | ultra) ;;
     *) fp_fail "$file resolves an invalid effort for '$slug': $fp_policy_effort" ;;
     esac
-}
-
-fp_binding_fail() {
-    echo "--finder: $*" >&2
-    exit 2
-}
-
-# finder_binding_check REGISTRY SLUG MODE TOOL — REGISTRY must register SLUG as
-# a local CLI finder for MODE that runs through the `MODE:TOOL` task.
-finder_binding_check() {
-    local registry="$1" slug="$2" mode="$3" tool="$4" entry
-    [[ "$slug" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || fp_binding_fail "'$slug' is not a registry finder slug"
-    [ -f "$registry" ] && [ -r "$registry" ] || fp_binding_fail "$registry is not a readable registry to check '$slug' against"
-    command -v jq >/dev/null 2>&1 || fp_binding_fail "jq is required to read $registry"
-    entry="$(jq -c --arg f "$slug" 'if (.finders | type) == "array" then [.finders[] | select(type == "object" and .slug == $f)] | .[0] // empty else empty end' "$registry" 2>/dev/null)" ||
-        fp_binding_fail "could not read $registry"
-    [ -n "$entry" ] || fp_binding_fail "'$slug' is not a registered finder in $registry"
-    jq -e --arg mode "$mode" --arg target "$mode:$tool" '
-      ((.kind // "cli") == "cli") and ((.surface // "local-cli") == "local-cli") and
-      (.invocation.target == $target) and
-      ((.stages | type) != "array" or (.stages | index($mode) != null))' <<<"$entry" >/dev/null 2>&1 ||
-        fp_binding_fail "there is no runner here for finder '$slug': $registry does not bind it to '$mode:$tool'"
 }
 
 finder_policy_resolve() {
