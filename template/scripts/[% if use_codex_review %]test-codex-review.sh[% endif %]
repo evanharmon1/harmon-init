@@ -70,6 +70,8 @@ PATH="${test_tmp}/bin:${PATH}"
 export PATH
 stub_argv="${test_tmp}/stub-argv"
 export STUB_ARGV="$stub_argv"
+# The caller's own bound would change what the cases below expect.
+unset CODEX_REVIEW_MAX_STDERR_BYTES
 
 git_t() {
     git -c user.email=test@test -c user.name=test "$@"
@@ -2164,6 +2166,87 @@ STUB_STDERR="$(start_banner 'reasoning effort: high')"$'\nstill working' STUB_DO
     ./scripts/codex-review.sh review --uncommitted >"$big_out" 2> >(watch_stderr 'still working' 1 stay) || status=$?
 [ "$status" -eq 0 ] || fail "the line was held back until Codex ended (exit status ${status})"
 
+# mawk reads its input in blocks, so with the default bound it once held every
+# line back until Codex had ended (harmon-init#2356). It must be the awk of
+# these cases wherever it is installed, whatever plain awk is.
+bound_awks=("$real_awk")
+if ! real_mawk="$(command -v mawk)"; then
+    echo "    (mawk is not installed here: the next cases run with plain awk only, and do not prove the mawk fix)"
+elif ! [ "$real_mawk" -ef "$real_awk" ]; then
+    bound_awks+=("$real_mawk")
+fi
+# One line longer than a chunk, lines around mawk's own block size, a NUL byte,
+# a carriage return, blank lines, a lone dot, and no line break at the end.
+awk 'function x(n, s) { while (length(s) < n) s = s "0123456789abcdef"; return substr(s, 1, n) }
+    BEGIN { printf "%s\nshort\n%s\n%s\n\n\n.\nend\r\n", x(200000), x(4096), x(1025) }' >"${test_tmp}/bound-in"
+printf 'nul \000 byte\nno line break.' >>"${test_tmp}/bound-in"
+export bound_in="${test_tmp}/bound-in"
+real_dd="$(command -v dd)" || true
+# What dd passes on before it breaks. The shell reads the banner itself, so dd
+# gets the two lines after it first, and then stops inside the third.
+export real_dd dd_broken="${test_tmp}/dd-broken" dd_first=$'user\nReview the changes\nbegun, '
+marker='line truncated by codex-review.sh; set CODEX_REVIEW_MAX_STDERR_BYTES=0 for the full text]'
+head_1024="$(head -c 1024 "$bound_in")"
+{
+    printf '%s... [200000-byte %s\nshort\n' "$head_1024" "$marker"
+    printf '%s... [4096-byte %s\n%s... [1025-byte %s\n' "$head_1024" "$marker" "$head_1024" "$marker"
+    printf '\n\n.\nend\r\n'
+} >"${test_tmp}/bound-want"
+for bound_awk in "${bound_awks[@]}"; do
+    export bound_awk
+    printf '#!/bin/sh\nexec "$bound_awk" "$@"\n' >"${test_tmp}/bin/awk"
+    chmod +x "${test_tmp}/bin/awk"
+
+    echo "==> stderr bound: a line arrives while Codex still runs (${bound_awk})"
+    rm -f "$effort_seen"
+    status=0
+    STUB_STDERR="$(start_banner 'reasoning effort: high')"$'\nstarted' \
+        STUB_DO="sleep 0.5; echo 'still working' >&2; $wait_for_reader" \
+        ./scripts/codex-review.sh review --uncommitted >"$big_out" 2> >(watch_stderr 'still working' 1 stay) || status=$?
+    [ "$status" -eq 0 ] ||
+        fail "${bound_awk}: the line was held back until Codex ended (exit status ${status}; 99 means that it did not come within ten seconds)"
+
+    # Where dd does not work, awk reads its input itself, and nothing is lost.
+    for with_dd in true false; do
+        echo "==> stderr bound: every byte is the expected one (${bound_awk}, working dd: ${with_dd})"
+        [ "$with_dd" = true ] || printf '#!/bin/sh\nexit 1\n' >"${test_tmp}/bin/dd"
+        [ "$with_dd" = true ] || chmod +x "${test_tmp}/bin/dd"
+        STUB_DO='cat "$bound_in" >&2' assert_effort "exact bytes (${bound_awk})" \
+            "$(start_banner 'reasoning effort: high')" high high
+        # Not every awk keeps what follows a NUL byte, so that line is compared
+        # with what this awk makes of it.
+        {
+            start_banner 'reasoning effort: high'
+            cat "${test_tmp}/bound-want"
+            printf 'nul \000 byte\n' | LC_ALL=C "$bound_awk" '{ print }'
+            printf 'no line break.\nCodex reasoning effort: requested=high effective=high source=banner matched=true\n'
+        } >"${test_tmp}/bound-all"
+        # The runner's own notes come before the banner. Not every sed keeps a NUL
+        # byte, so the end of the output is taken by its size.
+        tail -c "$(($(wc -c <"${test_tmp}/bound-all")))" "$big_err" >"${test_tmp}/bound-got"
+        cmp "${test_tmp}/bound-all" "${test_tmp}/bound-got" || fail "${bound_awk}: the bounded stderr changed"
+        rm -f "${test_tmp}/bin/dd"
+    done
+
+    echo "==> stderr bound: a line stays whole when dd stops working inside it (${bound_awk})"
+    rm -f "$dd_broken"
+    cat >"${test_tmp}/bin/dd" <<'DDSTUB'
+#!/bin/sh
+# The first call passes on exactly $dd_first, every later one fails.
+[ ! -e "$dd_broken" ] || exit 1
+"$real_dd" bs=1 count="${#dd_first}" | tee "$dd_broken"
+DDSTUB
+    chmod +x "${test_tmp}/bin/dd"
+    STUB_DO='printf "begun, and ended\nno line break" >&2' \
+        assert_effort "dd that stops (${bound_awk})" "$(start_banner 'reasoning effort: high')" high high
+    [ "$(tail -n 4 "$big_err" | sed '$d')" = $'Review the changes\nbegun, and ended\nno line break' ] ||
+        fail "${bound_awk}: the line that dd left unfinished did not stay whole: $(tail -n 5 "$big_err")"
+    ! [ "$bound_awk" -ef "$real_mawk" ] || [ "$(cat "$dd_broken")" = "$dd_first" ] ||
+        fail "${bound_awk}: dd never stopped inside a line, so the case proves nothing"
+    rm -f "${test_tmp}/bin/dd"
+done
+rm -f "${test_tmp}/bin/awk"
+
 echo "==> effort: it is read before a line is cut, and with the bound off"
 CODEX_REVIEW_MAX_STDERR_BYTES=3 \
     assert_effort 'bound of 3 bytes' "$(start_banner 'reasoning effort: high')" high high
@@ -2292,4 +2375,4 @@ if out="$(CLAUDE_CONFIG_DIR="${fake_claude}2" CLAUDE_PLUGIN_DATA="${test_tmp}/pl
 fi
 grep -q "non-interactive" <<<"$out" || fail "missing non-interactive disable refusal message: $out"
 
-echo "codex-review + codex-gate guards OK ($((93 + standardize_cases + selection_cases)) cases)"
+echo "codex-review + codex-gate guards OK ($((93 + 4 * ${#bound_awks[@]} + standardize_cases + selection_cases)) cases)"
