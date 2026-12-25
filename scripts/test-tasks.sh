@@ -1259,7 +1259,7 @@ EOF
 fi
 
 # assert_streams_live <task> <script it runs> <arguments the script must get> [<argument for the task>...]
-# Runs the task with a stand-in for its script and proves that a line can be read
+# Runs the task with a stand-in for its script and proves that a stderr line can be read
 # while the task still runs, without a TTY and without an outer group wrapper.
 assert_streams_live() {
     local name="$1" script="$2" want_args="$3"
@@ -1275,7 +1275,7 @@ assert_streams_live() {
     cat >"${dir}/${script}" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-echo "STREAM_ARGS:$*"
+echo "STREAM_ARGS:$*" >&2
 # Hold open briefly until the test releases us (or 10s max) so the test can
 # observe whether Task streamed the line above BEFORE this process exits.
 # Under buffered `output: group`, nothing reaches stdout until exit.
