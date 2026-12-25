@@ -189,9 +189,12 @@ must_run place-none
 assert_file "$codex" 'model = "x"' '' "${block[@]}"
 
 fixture place-array 'someorg/alpha'
-file "$codex" 'matrix = [' '[1, 2],' '["a", "b"],' '[3]' ']' '' '[features]' 'a = true'
+arrays=('matrix = [' '[1, 2],' '["a", "b"],' '[3]' ']'
+    'flags = [' '[1],' '[true]' ']'
+    'limits = [' '[nan] # comment' ']')
+file "$codex" "${arrays[@]}" '' '[features]' 'a = true'
 must_run place-array
-assert_file "$codex" 'matrix = [' '[1, 2],' '["a", "b"],' '[3]' ']' '' "${block[@]}" '' '[features]' 'a = true'
+assert_file "$codex" "${arrays[@]}" '' "${block[@]}" '' '[features]' 'a = true'
 
 # A template update adds tables at the end of the file; the two must merge.
 base=('model = "x"' '' '[agents.reviewer]' 'b = 1')
@@ -344,6 +347,14 @@ must_refuse folder-is-file '.gemini is not a directory'
 assert_file .gemini 'kept'
 assert_file "$claude" '{}'
 assert_file "$codex" 'a = 1'
+
+guarded folder-at-path
+rm "${repo}/${codex}"
+mkdir "${repo}/${codex}"
+must_refuse folder-at-path "${codex} is not a file"
+[ -d "${repo}/${codex}" ] && [ -z "$(ls -A "${repo}/${codex}")" ] || fail "folder-at-path: the folder changed"
+assert_file "$claude" '{}'
+assert_file "$gemini" '{}'
 
 # A file with nothing to add is left alone, link or not.
 guarded link-done

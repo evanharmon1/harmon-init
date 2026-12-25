@@ -21,8 +21,9 @@
 # already lets its sandboxed shell write there, and allowWrite paths resolve
 # from a different folder.
 #
-# All three results are worked out before any file is written, so a file that
-# cannot be edited leaves all three as they were.
+# All three results are worked out and all three targets checked before any file
+# is written, so a refusal changes nothing. If a write itself fails, the files
+# already reported as updated stay updated.
 set -euo pipefail
 # Byte-wise character ranges, so the name check below means ASCII everywhere.
 export LC_ALL=C
@@ -132,6 +133,9 @@ BEGIN {
     key = "[A-Za-z][A-Za-z0-9_-]*"
     keys = key "(\\." key ")*"
     table_header = "^(\\[" keys "\\]|\\[\\[" keys "\\]\\])[ \t]*(#.*)?$"
+    # true, false, inf and nan are the only bare words that are TOML values, so such a line is not a header.
+    value = "(true|false|inf|nan)"
+    value_line = "^(\\[" value "\\]|\\[\\[" value "\\]\\])[ \t]*(#.*)?$"
 }
 function record(s) {
     while (match(s, /"[^"]*"/)) {
@@ -156,7 +160,7 @@ END {
             continue
         }
         if (s ~ /^[ \t]*#/) continue
-        if (!first_table && s ~ table_header) first_table = i
+        if (!first_table && s ~ table_header && s !~ value_line) first_table = i
         if (s ~ /^\[sandbox_workspace_write\][ \t]*$/) {
             if (header) exit 3
             header = i
@@ -226,7 +230,8 @@ END {
 
 build_toml() {
     local rel="$1" staged="$2" source="${root}/$1" rc=0 entry inline=""
-    [ -e "$source" ] || source=/dev/null
+    # Anything but a regular file is left unread; check_target refuses it below.
+    [ -f "$source" ] || source=/dev/null
     WANT="$(printf '%s\n' "${toml_paths[@]}")" awk "$toml_program" "$source" >"$staged" || rc=$?
     case "$rc" in
     0) ;;
@@ -259,6 +264,7 @@ check_target() {
     [ ! -L "${root}/${dir}" ] || die "${dir} is a symbolic link. No file was changed."
     [ ! -L "${root}/${rel}" ] || die "${rel} is a symbolic link. No file was changed."
     [ ! -e "${root}/${dir}" ] || [ -d "${root}/${dir}" ] || die "${dir} is not a directory. No file was changed."
+    [ ! -e "${root}/${rel}" ] || [ -f "${root}/${rel}" ] || die "${rel} is not a file. No file was changed."
 }
 check_target "${work}/claude" .claude/settings.json
 check_target "${work}/gemini" .gemini/settings.json
