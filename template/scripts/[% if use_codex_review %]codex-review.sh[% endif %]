@@ -8,7 +8,14 @@
 #               (architecture, authz, data loss, rollback, races, hidden
 #               coupling, operational failure modes, overdesign).
 #
-# Usage: codex-review.sh <review|challenge> [--repo-root <path>] [--model <model>] [--reasoning <low|medium|high|xhigh|max|ultra>] [--profile standardize --release <release> --frozen-render <bundle>] [--base <ref>|--uncommitted|--commit <sha>] [focus text ...]
+# Usage: codex-review.sh <review|challenge> [--repo-root <path>] [--finder <slug>] [--policy <projection.json>] [--model <model>] [--reasoning <low|medium|high|xhigh|max|ultra>] [--profile standardize --release <release> --frozen-render <bundle>] [--base <ref>|--uncommitted|--commit <sha>] [focus text ...]
+#
+# --policy <projection.json> takes the model and reasoning effort from a resolved
+# policy (`devflow-policy.mjs resolve --registry … --json`). One finder runs per
+# stage (codex-adversarial for challenge, codex-verification for review), so
+# --finder accepts only that name. An explicit --model / --reasoning still wins,
+# and the defaults below apply where neither names a value. See
+# scripts/lib/finder-policy.sh.
 #
 # Target selection when no explicit flag is given: whatever exists is in
 # scope. Commits beyond the default base AND a dirty working tree are reviewed
@@ -42,7 +49,7 @@ script_dir="$(cd "$(dirname "$0")" && pwd)"
 . "$script_dir/lib/review-scope.sh"
 
 usage() {
-    echo "usage: $0 <review|challenge> [--repo-root <path>] [--model <model>] [--reasoning <low|medium|high|xhigh|max|ultra>] [--profile standardize --release <release> --frozen-render <bundle>] [--base <ref>|--uncommitted|--commit <sha>] [focus text ...]" >&2
+    echo "usage: $0 <review|challenge> [--repo-root <path>] [--finder <slug>] [--policy <projection.json>] [--model <model>] [--reasoning <low|medium|high|xhigh|max|ultra>] [--profile standardize --release <release> --frozen-render <bundle>] [--base <ref>|--uncommitted|--commit <sha>] [focus text ...]" >&2
 }
 
 MODE="${1:-}"
@@ -62,6 +69,10 @@ repo_root="$script_dir/.."
 repo_root_seen=false
 review_model="gpt-6.2-sol"
 review_reasoning="high"
+default_model="$review_model"
+default_reasoning="$review_reasoning"
+finder_slug=""
+policy_file=""
 model_set=false
 reasoning_set=false
 review_args=()
@@ -113,6 +124,22 @@ while [ "$#" -gt 0 ]; do
         reasoning_set=true
         shift 2
         ;;
+    --finder)
+        if [ -n "$finder_slug" ] || [ $# -lt 2 ] || [ -z "$2" ]; then
+            printf '%s\n' "--finder requires exactly one non-empty slug" >&2
+            exit 2
+        fi
+        finder_slug="$2"
+        shift 2
+        ;;
+    --policy)
+        if [ -n "$policy_file" ] || [ $# -lt 2 ] || [ -z "$2" ]; then
+            printf '%s\n' "--policy requires exactly one non-empty path" >&2
+            exit 2
+        fi
+        policy_file="$2"
+        shift 2
+        ;;
     --base | --commit | --profile | --release | --frozen-render)
         [ $# -ge 2 ] || {
             echo "$1 requires a value" >&2
@@ -137,6 +164,12 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+# A relative --policy path is relative to the caller, so fix it before the cd.
+case "$policy_file" in
+'' | /*) ;;
+*) policy_file="$PWD/$policy_file" ;;
+esac
+
 if [ ! -d "$repo_root" ]; then
     echo "--repo-root is not a directory: $repo_root" >&2
     exit 2
@@ -153,6 +186,34 @@ if [ "$git_root" != "$repo_root" ]; then
     exit 2
 fi
 cd "$repo_root"
+
+# --finder and --policy choose the model and effort, and every refusal of theirs
+# happens here, before Codex runs. Without them nothing in this block runs.
+finder_header=""
+if [ -n "$finder_slug$policy_file" ]; then
+    # shellcheck source=scripts/lib/finder-policy.sh
+    . "$script_dir/lib/finder-policy.sh"
+    # Fixed here: a file the reviewed branch can edit must not steer this.
+    own_finder=codex-verification
+    [ "$MODE" = review ] || own_finder=codex-adversarial
+    if [ -n "$finder_slug" ] && [ "$finder_slug" != "$own_finder" ]; then
+        printf '%s\n' "--finder: this repository has no runner for finder '$finder_slug'; $MODE runs only $own_finder" >&2
+        exit 2
+    fi
+    fp_policy_file="$policy_file"
+    fp_stage="$MODE"
+    fp_slug="$own_finder"
+    fp_explicit_model=""
+    fp_explicit_effort=""
+    [ "$model_set" = false ] || fp_explicit_model="$review_model"
+    [ "$reasoning_set" = false ] || fp_explicit_effort="$review_reasoning"
+    fp_default_model="$default_model"
+    fp_default_effort="$default_reasoning"
+    finder_policy_resolve
+    review_model=$fp_model
+    review_reasoning=$fp_effort
+    finder_header="==> ${fp_slug}: model ${fp_model} [${fp_model_source}]; reasoning effort ${fp_effort} [${fp_effort_source}]"
+fi
 
 if ! command -v codex >/dev/null 2>&1; then
     echo "codex CLI not found. Install it (brew install --cask codex, or npm install -g @openai/codex)," >&2
@@ -665,6 +726,8 @@ relay_stderr() {
     ) || true
     return "$status"
 }
+
+[ -z "$finder_header" ] || printf '%s\n' "$finder_header" >&2
 
 # Feed the prompt through stdin (`review -`): a single argv element is
 # capped (~128 KiB per arg on Linux), and cap_manifest bounds entry count,

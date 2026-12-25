@@ -19,6 +19,9 @@
 # verbatim (#1531). And guards the embedded diff (harmon-init#1843): the prompt
 # carries the change itself for every scope, names whatever it leaves out, and
 # keeps the change's own text inside a delimiter that text cannot close.
+# And guards --finder and --policy (harmon-init#2364): the model and effort
+# come from a flag, then the policy file, then the script default, and every
+# refusal happens before Codex starts.
 # Run via `task test:codex-review`.
 set -euo pipefail
 
@@ -104,6 +107,7 @@ git init -q -b develop "${test_tmp}/upstream"
     mkdir -p scripts/lib
     cp "${repo}/scripts/codex-review.sh" scripts/
     cp "${repo}/scripts/lib/review-scope.sh" scripts/lib/
+    cp "${repo}/scripts/lib/finder-policy.sh" scripts/lib/
     cp -R "${repo}/scripts/lib/review-instructions" scripts/lib/
     git add -A
     git_t commit -q -m base
@@ -163,6 +167,254 @@ assert_bad_selection --reasoning low --reasoning high
 assert_bad_selection --modle gpt-6-astra
 assert_bad_selection focus --unknown
 assert_bad_selection -x
+
+# ── --finder and --policy ───────────────────────────────────────────────
+# A fixture of its own, and made-up policy files that name a model and an effort
+# (this repository's real policy names neither). The fixture has no
+# agent-registry.json: the script must not need one.
+finder_repo="${test_tmp}/finder"
+policies="${test_tmp}/policies"
+mkdir -p "$policies"
+git clone -q "${test_tmp}/upstream" "$finder_repo"
+cd "$finder_repo"
+echo change >finder.txt
+
+# finder_entry <slug> <model or ''> <effort or ''>
+finder_entry() {
+    jq -cn --arg finder "$1" --arg model "$2" --arg effort "$3" '
+        def v($s): if $s == "" then null else $s end;
+        {finder: $finder, cli_model: v($model),
+         model: (if $model == "" then null else "line-" + $model end),
+         tier: (if $model == "" then null else "frontier" end),
+         model_source: (if $model == "" then "harness-default" else "override" end),
+         effort: v($effort), requested_effort: v($effort),
+         effort_source: (if $effort == "" then "unset" else "registry" end)}'
+}
+# write_policy <name> <challenge entries> <review entries>
+write_policy() {
+    printf '{"finder_models":{"challenge":[%s],"review":[%s]}}\n' "$2" "$3" >"${policies}/$1"
+}
+write_policy named.json \
+    "$(finder_entry codex-adversarial gpt-test-adv xhigh),$(finder_entry codex-second gpt-test-two medium)" \
+    "$(finder_entry codex-verification gpt-test-ver low)"
+write_policy open.json "$(finder_entry codex-adversarial '' '')" "$(finder_entry codex-verification '' '')"
+write_policy other-only.json "$(finder_entry codex-second gpt-test-two medium)" ""
+write_policy bad-model.json "$(finder_entry codex-adversarial 'x; touch injected' high)" ""
+write_policy dash-model.json "$(finder_entry codex-adversarial '-c' high)" ""
+write_policy bad-effort.json "$(finder_entry codex-adversarial gpt-test-adv turbo)" ""
+write_policy words-effort.json "$(finder_entry codex-adversarial gpt-test-adv 'high -c a=b')" ""
+write_policy malformed.json '{"finder":"codex-adversarial"}' ""
+printf 'not json\n' >"${policies}/text.json"
+: >"${policies}/empty.json"
+cat "${policies}/named.json" "${policies}/named.json" >"${policies}/twice.json"
+printf '{}\n' >"${policies}/bare.json"
+printf '[]\n' >"${policies}/list.json"
+printf '{"policy_schema_version":3,"finder_models":{}}\n' >"${policies}/v3.json"
+# edit_policy <name> <jq filter> — a copy of named.json with one change.
+edit_policy() {
+    jq -c "$2" "${policies}/named.json" >"${policies}/$1"
+}
+edit_policy rejected.json '.cross_validation = {errors: ["first broken thing", "second broken thing"], indeterminate: []}'
+edit_policy rejected-lines.json '.cross_validation = {errors: ["broken\nfake line \u001b[31m\u007f caf\u00e9 back\\nslash"]}'
+edit_policy rejected-empty.json '.cross_validation = {errors: [""]}'
+edit_policy indeterminate.json '.cross_validation = {errors: [], indeterminate: ["indeterminate: not checked"]}'
+edit_policy cv-null.json '.cross_validation = null'
+edit_policy errors-text.json '.cross_validation = {errors: "broken"}'
+edit_policy object-list.json '.finder_models.challenge = {first: .finder_models.challenge[0]}'
+# The tool the policy binds the finder to: Codex, another one, and a name that
+# may not be printed.
+edit_policy codex-harness.json '.finder_models[][0].harness = "codex-cli"'
+edit_policy other-harness.json '.finder_models[][0].harness = "claude-code"'
+edit_policy ctl-harness.json '.finder_models[][0].harness = "claude\u001b[31m"'
+# One text value of the finder's entry that is not printable ASCII: NUL, escape
+# and DEL, a line break, and a non-ASCII line separator.
+entry='.finder_models.challenge[0]'
+edit_policy ctl-cli-model.json "${entry}.cli_model = \"gpt-a\\u0000b\""
+edit_policy ctl-model.json "${entry}.model = \"gpt-a\\u001b[31m\\u007f\""
+edit_policy ctl-effort.json "${entry}.effort = \"high\\n\""
+edit_policy ctl-source.json "${entry}.model_source = \"override\\u2028==> fake line\""
+
+finder_cases=0
+# assert_selection <model> <effort> <mode and flags...>
+assert_selection() {
+    local want="exec review --model $1 --config model_reasoning_effort=$2 -"
+    shift 2
+    : >"$stub_argv"
+    out="$(run "$@" --uncommitted)" || fail "finder run failed ($*): $out"
+    [ "$(cat "$stub_argv")" = "$want" ] || fail "wrong model or effort for $*: $(cat "$stub_argv") — $out"
+    finder_cases=$((finder_cases + 1))
+}
+assert_said() {
+    grep -Fq -- "$1" <<<"$out" || fail "missing '$1' in: $out"
+}
+
+for mode in challenge review; do
+    if [ "$mode" = challenge ]; then
+        own=codex-adversarial own_model=gpt-test-adv own_effort=xhigh
+    else
+        own=codex-verification own_model=gpt-test-ver own_effort=low
+    fi
+    echo "==> ${mode}: --policy and --finder select the model and effort; a flag still wins"
+    assert_selection "$own_model" "$own_effort" "$mode" --policy "${policies}/named.json"
+    assert_said "==> ${own}: model ${own_model} [policy: override → line-${own_model} (frontier)]; reasoning effort ${own_effort} [policy: registry]"
+    assert_said "Codex reasoning effort: requested=${own_effort} effective=unknown source=unknown matched=false"
+    # The header comes before anything Codex prints.
+    case "$out" in
+    *"==> ${own}: model "*"STUB-ARGS:"*) ;;
+    *) fail "header after Codex started: $out" ;;
+    esac
+    assert_selection "$own_model" "$own_effort" "$mode" --finder "$own" --policy "${policies}/named.json"
+    assert_selection "$own_model" "$own_effort" "$mode" --policy "${policies}/indeterminate.json"
+    assert_selection gpt-mine ultra "$mode" --policy "${policies}/named.json" --model gpt-mine --reasoning ultra
+    assert_said "[explicit --model; overrides policy-resolved ${own_model} (override)]"
+    assert_said "[explicit --reasoning; overrides policy-resolved ${own_effort} (registry)]"
+    assert_selection gpt-mine "$own_effort" "$mode" --model gpt-mine --policy "${policies}/named.json"
+    assert_selection gpt-6.2-sol high "$mode" --policy "${policies}/open.json"
+    assert_said "[default — the policy resolves no CLI model for ${own} (harness-default)]"
+    assert_said "[default — the policy names no effort for ${own}]"
+    assert_selection gpt-6.2-sol high "$mode" --finder "$own"
+    assert_said "[default — no --policy given]"
+    assert_selection gpt-mine low "$mode" --finder "$own" --model gpt-mine --reasoning low
+done
+
+echo "==> a relative --policy path is read from where the script was called"
+: >"$stub_argv"
+out="$(cd scripts && ./codex-review.sh review --policy ../../policies/named.json --uncommitted 2>&1)" ||
+    fail "relative --policy path failed: $out"
+assert_said "==> codex-verification: model gpt-test-ver"
+finder_cases=$((finder_cases + 1))
+
+echo "==> jq is not run without the two flags, or for --finder alone"
+mkdir -p "${test_tmp}/nojq"
+printf '#!/usr/bin/env bash\ntouch "%s/nojq/ran"\nexit 127\n' "$test_tmp" >"${test_tmp}/nojq/jq"
+chmod +x "${test_tmp}/nojq/jq"
+for mode in challenge review; do
+    PATH="${test_tmp}/nojq:${PATH}" assert_selection gpt-6.2-sol high "$mode"
+    ! grep -q '^==> codex-' <<<"$out" || fail "header printed without --finder or --policy: $out"
+    own=codex-verification
+    [ "$mode" = review ] || own=codex-adversarial
+    PATH="${test_tmp}/nojq:${PATH}" assert_selection gpt-6.2-sol high "$mode" --finder "$own"
+    assert_said "==> ${own}: model gpt-6.2-sol [default — no --policy given]"
+done
+[ ! -e "${test_tmp}/nojq/ran" ] || fail "jq ran without a --policy file to read"
+
+echo "==> one jq call reads the policy file, so what is checked is what is used"
+mkdir -p "${test_tmp}/countjq"
+cat >"${test_tmp}/countjq/jq" <<COUNTJQ
+#!/usr/bin/env bash
+case " \$* " in *" ${policies}/named.json "*) echo read >>"${test_tmp}/countjq/reads" ;; esac
+exec "$(command -v jq)" "\$@"
+COUNTJQ
+chmod +x "${test_tmp}/countjq/jq"
+PATH="${test_tmp}/countjq:${PATH}" assert_selection gpt-test-adv xhigh challenge --policy "${policies}/named.json"
+[ "$(wc -l <"${test_tmp}/countjq/reads")" -eq 1 ] || fail "the policy file was not read exactly once"
+
+# assert_refused <text the message must hold> <mode and flags...>
+assert_refused() {
+    local want="$1" status=0
+    shift
+    : >"$stub_argv"
+    out="$("${finder_run:-run}" "$@")" || status=$?
+    [ "$status" -eq 2 ] || fail "expected exit 2 for $*, got ${status}: $out"
+    [ ! -s "$stub_argv" ] || fail "codex started despite $*: $out"
+    assert_said "$want"
+    finder_cases=$((finder_cases + 1))
+}
+
+echo "==> a finder the policy does not list for the stage is refused"
+assert_refused "does not list the finder 'codex-adversarial' for the challenge stage" \
+    challenge --policy "${policies}/other-only.json"
+assert_refused "does not list the finder 'codex-verification' for the review stage" \
+    review --policy "${policies}/other-only.json"
+# The stage's finder list must be an array.
+assert_refused "does not list the finder 'codex-adversarial' for the challenge stage" \
+    challenge --policy "${policies}/object-list.json"
+
+echo "==> a finder the policy gives to another tool is refused; codex-cli is not"
+for mode in challenge review; do
+    own=codex-verification own_model=gpt-test-ver own_effort=low
+    [ "$mode" = review ] || own=codex-adversarial own_model=gpt-test-adv own_effort=xhigh
+    assert_selection "$own_model" "$own_effort" "$mode" --policy "${policies}/codex-harness.json"
+    assert_refused "gives the finder '${own}' to another tool, and this script runs only codex-cli: it names claude-code" \
+        "$mode" --policy "${policies}/other-harness.json"
+    assert_refused "gives the finder '${own}' to another tool" "$mode" --policy "${policies}/ctl-harness.json"
+    [[ "$out" != *"it names"* && "$out" != *$'\e'* ]] || fail "an unprintable harness was printed: $out"
+done
+
+echo "==> any finder but the stage's own has no runner here"
+for mode in challenge review; do
+    # codex-second is one the policy lists for challenge; a policy adds no runner.
+    for name in codex-second copilot Bad/Slug; do
+        assert_refused "no runner for finder '${name}'" "$mode" --finder "$name"
+        assert_refused "no runner for finder '${name}'" \
+            "$mode" --finder "$name" --policy "${policies}/named.json"
+    done
+done
+assert_refused "no runner for finder 'codex-verification'" challenge --finder codex-verification
+assert_refused "no runner for finder 'codex-adversarial'" review --finder codex-adversarial
+
+echo "==> a policy file that cannot be used is refused"
+for mode in challenge review; do
+    assert_refused "is not a readable file" "$mode" --policy "${policies}/absent.json"
+    assert_refused "is not a readable file" "$mode" --policy "$policies"
+    for name in text empty twice list; do
+        assert_refused "is not a JSON policy projection" "$mode" --policy "${policies}/${name}.json"
+    done
+    assert_refused "is not a resolved policy" "$mode" --policy "${policies}/bare.json"
+    assert_refused "is a schema v3 policy" "$mode" --policy "${policies}/v3.json"
+    assert_refused "was rejected by the policy reader: first broken thing" \
+        "$mode" --policy "${policies}/rejected.json"
+    assert_refused "was rejected by the policy reader:" "$mode" --policy "${policies}/rejected-empty.json"
+    for name in cv-null errors-text; do
+        assert_refused "is not a resolved policy" "$mode" --policy "${policies}/${name}.json"
+    done
+done
+cp "${policies}/named.json" "${policies}/locked.json"
+chmod 000 "${policies}/locked.json"
+# root can read the file whatever its mode says.
+if [ ! -r "${policies}/locked.json" ]; then
+    assert_refused "is not a readable file" review --policy "${policies}/locked.json"
+fi
+assert_refused "has a malformed finder_models entry" challenge --policy "${policies}/malformed.json"
+for name in bad-model dash-model; do
+    assert_refused "resolves an invalid model name" challenge --policy "${policies}/${name}.json"
+done
+assert_refused "resolves an invalid effort" challenge --policy "${policies}/bad-effort.json"
+assert_refused "resolves an invalid effort" challenge --policy "${policies}/words-effort.json"
+assert_refused "resolves an invalid model name" \
+    challenge --policy "${policies}/bad-model.json" --model gpt-mine --reasoning low
+[ ! -e injected ] || fail "a model name from the policy file was run"
+
+echo "==> only printable ASCII from a policy file is used or printed"
+# assert_plain — the output of a refusal is one line of printable ASCII.
+assert_plain() {
+    [ "$(wc -l <<<"$out")" -eq 1 ] || fail "refusal is not one line: $out"
+    ! LC_ALL=C grep -q '[^ -~]' <<<"$out" || fail "refusal is not plain text: $out"
+}
+# A shell option that makes echo expand backslashes. BASHOPTS is read-only here,
+# so it is set through env.
+run_xpg() {
+    env BASHOPTS=xpg_echo ./scripts/codex-review.sh "$@" 2>&1
+}
+finder_run=run_xpg assert_refused "was rejected by the policy reader: broken fake line" \
+    challenge --policy "${policies}/rejected-lines.json"
+assert_said 'back\nslash'
+assert_plain
+for name in cli-model model effort source; do
+    assert_refused "has a malformed finder_models entry" challenge --policy "${policies}/ctl-${name}.json"
+    assert_plain
+done
+
+echo "==> --finder and --policy take exactly one value, once"
+assert_refused "--finder requires exactly one non-empty slug" review --finder
+assert_refused "--finder requires exactly one non-empty slug" review --finder ''
+assert_refused "--finder requires exactly one non-empty slug" review --finder codex-verification --finder codex-verification
+assert_refused "--policy requires exactly one non-empty path" review --policy
+assert_refused "--policy requires exactly one non-empty path" review --policy ''
+assert_refused "--policy requires exactly one non-empty path" \
+    review --policy "${policies}/named.json" --policy "${policies}/named.json"
+
+cd "${test_tmp}/clone"
 
 standardize_helper=""
 for candidate in .claude/skills/standardize-repo/assets/diff-template.sh \
@@ -2375,4 +2627,4 @@ if out="$(CLAUDE_CONFIG_DIR="${fake_claude}2" CLAUDE_PLUGIN_DATA="${test_tmp}/pl
 fi
 grep -q "non-interactive" <<<"$out" || fail "missing non-interactive disable refusal message: $out"
 
-echo "codex-review + codex-gate guards OK ($((93 + 4 * ${#bound_awks[@]} + standardize_cases + selection_cases)) cases)"
+echo "codex-review + codex-gate guards OK ($((93 + 4 * ${#bound_awks[@]} + standardize_cases + selection_cases + finder_cases)) cases)"
