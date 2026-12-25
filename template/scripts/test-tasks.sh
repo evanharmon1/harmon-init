@@ -1322,8 +1322,11 @@ if grep -q '^  sync:devkit-release:' Taskfile.yml; then
 fi
 if [ -e scripts/codex-review.sh ]; then
     # The names people type. Each one only calls its :codex task.
-    assert_streams_live review scripts/codex-review.sh 'review --base main' --base main
-    assert_streams_live challenge scripts/codex-review.sh 'challenge --base main' --base main
+    # The flags the dev-flow skills pass must reach the script too.
+    for t in review challenge; do
+        assert_streams_live "$t" scripts/codex-review.sh "$t --base main --finder codex-x --policy p.json" \
+            --base main --finder codex-x --policy p.json
+    done
 fi
 
 if [ -x ./scripts/test-terraform-provider-locks.sh ]; then
