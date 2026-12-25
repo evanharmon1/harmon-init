@@ -19,9 +19,8 @@
 # Lines starting with # are comments; blank lines are ignored. Existing
 # /workspaces/<repo> dirs are never clobbered (no pull, no checkout, no reset).
 #
-# To let Claude read/search the cloned siblings, also list them in
-# .claude/settings.json under permissions.additionalDirectories (Claude's file
-# tools) AND sandbox.filesystem.allowRead (the Bash sandbox). See
+# To give the coding agents read and write access to the cloned siblings, run
+# `task sync:agent-access` after changing this list and commit the result. See
 # docs/guides/devcontainers.md.
 #
 # Examples — uncomment and edit:

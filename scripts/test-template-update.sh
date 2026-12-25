@@ -75,6 +75,18 @@ tmpl="$work/template"
 gen="$work/gen"
 gitq() { git -C "$1" -c user.email=t@t.co -c user.name=t -c commit.gpgsign=false "${@:2}"; }
 
+# has_access REPO NAME — all three agent files carry NAME's paths (#2279).
+has_access() {
+    local repo="$1" name="$2" up
+    for up in ../ ../../../ ../../../../../; do
+        jq -e --arg p "${up}${name}" '.permissions.additionalDirectories | index($p) != null' \
+            "$repo/.claude/settings.json" >/dev/null 2>&1 || return 1
+        jq -e --arg p "${up}${name}" '.context.includeDirectories | index($p) != null' \
+            "$repo/.gemini/settings.json" >/dev/null 2>&1 || return 1
+        grep -Fxq "  \"../${up}${name}\"," "$repo/.codex/config.toml" 2>/dev/null || return 1
+    done
+}
+
 # 1. Tagged old template source from the last release before use_coderabbit.
 #    Keep this fixed migration fixture: a moving merge base would stop
 #    representing legacy answers as soon as this change lands on main.
@@ -212,6 +224,15 @@ if ! copier copy "$tmpl" "$node_gen" --vcs-ref=v0.0.2 --trust --defaults \
 else
     jq -e '.allowances == []' "$node_gen/.security-audit-allowances.json" >/dev/null ||
         err "Node allowances were not seeded empty"
+    # The copy ran the tasks, so the default siblings are reachable (#2279).
+    for name in harmon-init harmon-devkit; do
+        has_access "$node_gen" "$name" || err "copy did not give the agents access to $name"
+    done
+    # The repo's own list entry, synced, and an entry added by hand.
+    printf 'someorg/own-sibling\n' >>"$node_gen/.devcontainer/related-repos.txt"
+    "$node_gen/scripts/sync-agent-access.sh" >/dev/null || err "sync:agent-access failed in the generated repo"
+    jq '.permissions.additionalDirectories += ["../hand-added"]' "$node_gen/.claude/settings.json" >"$work/settings.json" &&
+        cp "$work/settings.json" "$node_gen/.claude/settings.json"
     printf '{"allowances":[],"consumer_note":"reviewed decisions stay here"}\n' >"$node_gen/.security-audit-allowances.json"
     cp "$node_gen/.security-audit-allowances.json" "$work/consumer-allowances.json"
     yq -o=json '.' "$node_gen/.copier-answers.yml" >"$work/identity-copy.json"
@@ -219,6 +240,7 @@ else
     gitq "$node_gen" add -A
     gitq "$node_gen" commit -qm "customize Node allowances"
     printf '{"allowances":[],"template_note":"must not overwrite consumer"}\n' >"$tmpl/template/[% if use_node %].security-audit-allowances.json[% endif %]"
+    printf 'someorg/later-sibling\n' >>"$tmpl/template/[% if devcontainer %].devcontainer[% endif %]/related-repos.txt"
     gitq "$tmpl" add -A
     gitq "$tmpl" commit -qm "change allowance seed"
     git -C "$tmpl" tag v0.0.3
@@ -228,6 +250,15 @@ else
     fi
     cmp -s "$work/consumer-allowances.json" "$node_gen/.security-audit-allowances.json" ||
         err "Copier update overwrote consumer-owned security allowances"
+    for name in harmon-init harmon-devkit own-sibling; do
+        has_access "$node_gen" "$name" || err "Copier update lost the agent access entries for $name"
+    done
+    jq -e '.permissions.additionalDirectories | index("../hand-added") != null' \
+        "$node_gen/.claude/settings.json" >/dev/null || err "Copier update lost the repo's hand-added directory"
+    ! grep -rqF later-sibling "$node_gen/.claude" "$node_gen/.gemini" "$node_gen/.codex" ||
+        err "Copier update added the template's changed sibling list to the agent files"
+    ! grep -rq '^<<<<<<<' "$node_gen/.claude" "$node_gen/.gemini" "$node_gen/.codex" ||
+        err "Copier update left conflict markers in the agent files"
     yq -o=json '.' "$node_gen/.copier-answers.yml" >"$work/identity-update.json"
     if ! python3 - "$work/identity-copy.json" "$work/identity-update.json" <<'PYTHON'
 import json
@@ -265,6 +296,12 @@ grep -q '^consumer-owned$' "$gen/.agents/skills/consumer-local/SKILL.md" ||
 grep -q 'template-changed-changelog' "$gen/CHANGELOG.md" && err "CHANGELOG.md received a template change despite _skip_if_exists"
 cmp -s "$work/consumer-related-repos.txt" "$gen/$related_list" ||
     err "Copier update changed the repo's own $related_list despite _skip_if_exists"
+# `copier update` runs tasks only in its temporary renders, where the sync is
+# gated off, so an existing repo gets nothing from the template's list (#2279).
+[ -x "$gen/scripts/sync-agent-access.sh" ] || err "update did not deliver scripts/sync-agent-access.sh"
+[ ! -e "$gen/.gemini/settings.json" ] || err "update created .gemini/settings.json"
+! grep -qF -e ../harmon-init -e template-changed-sibling "$gen/.claude/settings.json" "$gen/.codex/config.toml" ||
+    err "update added agent access entries from the template's list"
 [ ! -f "$gen/.coderabbit.yaml" ] || err ".coderabbit.yaml remained after use_coderabbit=false update"
 ! grep -Fq 'Install the [CodeRabbit app]' "$gen/docs/CHECKLIST.md" ||
     err "CHECKLIST retained CodeRabbit setup after use_coderabbit=false update"

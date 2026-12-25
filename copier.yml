@@ -932,6 +932,15 @@ _tasks:
   # commit when commits already exist. On a fresh scaffold neither guard fires.
   - command: "[ -d .git ] || git init -b main"
     when: "[[ git_init and _copier_operation == 'copy' ]]"
+  # Give the coding agents access to the listed related repos, before the
+  # scaffold commit so the entries are part of it. Not gated on `git_init`:
+  # adopting into an existing repo needs it too. Copy only: `copier update` also
+  # runs tasks in its temporary renders of the old and new template, and entries
+  # from the template's default list would then merge into a repo that keeps its
+  # own list. It must not fail generation (Copier deletes a new project when a
+  # task fails), so a failure only warns.
+  - command: 'bash scripts/sync-agent-access.sh || echo "WARNING: agent access to the related repos is missing or incomplete; fix the cause above, then run task sync:agent-access." >&2'
+    when: "[[ devcontainer and _copier_operation == 'copy' ]]"
   # Initial commit — gh repo create --push and task release:init both need
   # HEAD to exist. Runs before `task install`, so lefthook hooks are not yet
   # installed and nothing intercepts this commit. Skipped when HEAD already

@@ -1931,12 +1931,12 @@ def hook():
     return subprocess.run(["bash", script], env=env, capture_output=True, text=True, timeout=15)
 
 
-def wait_for(predicate):
+def wait_for(predicate, description="fixture condition"):
     for _ in range(500):
         if predicate():
             return
         time.sleep(0.01)
-    raise AssertionError("fixture condition timed out")
+    raise AssertionError(f"{description} timed out")
 
 
 def running(result, pid):
@@ -1949,6 +1949,7 @@ task_pid = None
 try:
     wait_for(lambda: pid_file.exists() and pid_file.read_text().strip())
     task_pid = int(pid_file.read_text())
+    wait_for(lambda: (state / "active.json").exists(), "launch writing active.json")
     active = json.loads((state / "active.json").read_text())
     run = Path(active["directory"])
     supervisor = active["pid"]

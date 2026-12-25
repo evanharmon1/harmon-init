@@ -164,6 +164,7 @@ tasks:
       - task: test:gh-scopes
 [% if devcontainer %]
       - task: test:related-repos
+      - task: test:agent-access
 [% endif %]
       - task: test:setup-remote
       - task: test:reconcile-toolchain
@@ -992,6 +993,11 @@ tasks:
     desc: Unit-test the related-repo bootstrap fallback and idempotency (stubbed gh/git, no network)
     cmds:
       - ./scripts/test-bootstrap-related-repos.sh
+
+  test:agent-access:
+    desc: Unit-test the agent access sync for related repos (temporary fixtures, no network)
+    cmds:
+      - ./scripts/test-sync-agent-access.sh
 [% endif %]
 
   test:setup-remote:
@@ -1642,6 +1648,11 @@ tasks:
       - ./scripts/status.sh env
 
 [% if devcontainer %]
+  sync:agent-access:
+    desc: Give the coding agents read and write access to the repos in .devcontainer/related-repos.txt
+    cmds:
+      - ./scripts/sync-agent-access.sh
+
   devcontainer:rebuild:
     desc: Recreate a devcontainer on the host (default dev; pass dev, bot, or agent)
     interactive: true

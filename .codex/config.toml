@@ -7,6 +7,19 @@
 # Codex to read the complete repository policy.
 project_doc_max_bytes = 131072
 
+[sandbox_workspace_write]
+writable_roots = [
+  "../../harmon-devkit",
+  "../../../../harmon-devkit",
+  "../../../../../../harmon-devkit",
+  "../../harmon-dotfiles",
+  "../../../../harmon-dotfiles",
+  "../../../../../../harmon-dotfiles",
+  "../../evanharmon-site",
+  "../../../../evanharmon-site",
+  "../../../../../../evanharmon-site",
+]
+
 [agents.reviewer]
 description = "Review changes for correctness, security, regressions, and missing tests without editing."
 config_file = "agents/reviewer.toml"
