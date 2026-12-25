@@ -654,9 +654,10 @@ tasks:
       - ./scripts/test-pnpm-install.sh
 
   test:tasks:
-    desc: Guard the Taskfile itself (compiles; setup tasks are safe no-ops)
+    desc: Guard the Taskfile itself (compiles; setup tasks are safe no-ops) and the setup action tool versions
     cmds:
       - ./scripts/test-tasks.sh
+      - ./scripts/test-setup-action-tool-versions.sh
 
   test:grep-q-pipes:
     desc: Reject printf/echo pipelines into early-exiting grep
