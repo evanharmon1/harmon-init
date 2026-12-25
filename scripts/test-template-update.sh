@@ -6,6 +6,7 @@
 #   - a repo's own edits to a template file survive (three-way merge), so repos
 #     can be customized normally without an extension-file dance,
 #   - _skip_if_exists files (CHANGELOG.md, related-repos.txt) are NOT merged,
+#   - a recorded CodeRabbit `automatic` trigger and its config survive,
 #   - first-run _tasks do NOT re-run (no spurious scaffold commit / re-init),
 #   - no merge conflicts or .rej files are left behind.
 #
@@ -217,6 +218,7 @@ if ! copier copy "$tmpl" "$node_gen" --vcs-ref=v0.0.2 --trust --defaults \
     --data author_url=https://alex.example.org --data author_git_provider_username=alex-river \
     --data organization="Example Company" --data organization_url=https://example.org \
     --data organization_email=team@example.org \
+    --data use_coderabbit=true --data coderabbit_review_trigger=automatic \
     --data github_remote_create=false --data github_release_init=false \
     --data bunch_add=false --data obsidian_project_add=false >"$work/node-copy.log" 2>&1; then
     err "Node allowance preservation fixture failed to render"
@@ -236,6 +238,12 @@ else
     printf '{"allowances":[],"consumer_note":"reviewed decisions stay here"}\n' >"$node_gen/.security-audit-allowances.json"
     cp "$node_gen/.security-audit-allowances.json" "$work/consumer-allowances.json"
     yq -o=json '.' "$node_gen/.copier-answers.yml" >"$work/identity-copy.json"
+    # Not the default, so losing the answer would show after the update (#1913).
+    grep -qx 'coderabbit_review_trigger: automatic' "$node_gen/.copier-answers.yml" ||
+        err "copy did not record coderabbit_review_trigger: automatic"
+    yq -o=json '.reviews.auto_review' "$node_gen/.coderabbit.yaml" | jq -e '.enabled and .drafts' >/dev/null ||
+        err "coderabbit_review_trigger=automatic did not render automatic reviews"
+    cp "$node_gen/.coderabbit.yaml" "$work/automatic-coderabbit.yaml"
     git -C "$node_gen" init -q
     gitq "$node_gen" add -A
     gitq "$node_gen" commit -qm "customize Node allowances"
@@ -259,6 +267,10 @@ else
         err "Copier update added the template's changed sibling list to the agent files"
     ! grep -rq '^<<<<<<<' "$node_gen/.claude" "$node_gen/.gemini" "$node_gen/.codex" ||
         err "Copier update left conflict markers in the agent files"
+    grep -qx 'coderabbit_review_trigger: automatic' "$node_gen/.copier-answers.yml" ||
+        err "Copier update lost the recorded coderabbit_review_trigger: automatic"
+    cmp -s "$work/automatic-coderabbit.yaml" "$node_gen/.coderabbit.yaml" ||
+        err "Copier update changed the automatic .coderabbit.yaml"
     yq -o=json '.' "$node_gen/.copier-answers.yml" >"$work/identity-update.json"
     if ! python3 - "$work/identity-copy.json" "$work/identity-update.json" <<'PYTHON'
 import json
