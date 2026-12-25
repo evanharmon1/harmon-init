@@ -7,7 +7,8 @@
 #   1. an explicit --model / --reasoning;
 #   2. the --policy file — the JSON `devflow-policy.mjs resolve --registry …
 #      --json` prints. Its `finder_models.<stage>[]` entry for this finder
-#      names the model (`cli_model`) and the effort;
+#      names the model (`cli_model`) and the effort. An entry whose `harness`
+#      names a tool other than Codex is refused;
 #   3. the script's own default, where nothing above names a value.
 #
 # The caller resolves the policy file, so the caller owns the rule about which
@@ -54,6 +55,9 @@ finder_policy_lookup() {
         elif (.finder_models | type) != "object" then "is not a resolved policy: it has no finder_models — resolve it with --registry"
         else [.finder_models[$stage] | arrays | .[] | select(.finder == $slug)]
         | if length != 1 then "does not list the finder " + $quoted + " for the " + $stage + " stage"
+          elif .[0].harness | . != null and . != "codex-cli"
+          then "gives the finder " + $quoted + " to another tool, and this script runs only codex-cli"
+            + (.[0].harness | if text and length > 0 then ": it names " + . else "" end)
           elif .[0] | ([.cli_model, .model, .tier, .effort, .requested_effort] | all(text_or_null))
               and ([.model_source, .effort_source] | all(text))
           then (.[0] | .cli_model, .model, .tier, .model_source, .effort, .requested_effort, .effort_source

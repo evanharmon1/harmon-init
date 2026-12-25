@@ -144,23 +144,11 @@ task review -- --finder codex-verification --policy policy.json
   for any other. `--policy` behaves the same with or without it. Without
   `--policy`, `--finder` is only checked, and the defaults apply.
 
-This command writes a policy file, in the git directory so that it stays out of
-the review scope:
-
-```bash
-node .claude/skills/dev-flow-support/assets/devflow-policy.mjs resolve \
-  --policy .devflow.toml --registry agent-registry.json --taskfile-dir . --json \
-  >"$(git rev-parse --absolute-git-dir)/policy.json"
-```
-
-A branch must not choose the model that reviews it, so do not use this command
-on a branch that changes `.devflow.toml`, `agent-registry.json` or the policy
-reader. For such a branch, resolve the policy from the merge base with the
-default branch, as `AGENTS.md` ("Rigor and Strategy") says.
-
-Pass it as `--policy "$(git rev-parse --absolute-git-dir)/policy.json"`. A
-repository without the vendored skills has no reader, and can use a file
-resolved elsewhere.
+The dev-flow skills make the policy file and pass it; if you make one yourself,
+resolve it with the vendored reader from the merge base with the default branch,
+as `AGENTS.md` ("Rigor and Strategy") says, because a branch must not choose the
+model that reviews it. A repository without the vendored skills can use a file
+resolved elsewhere, or leave the flag out.
 
 For the model and the effort separately, the first of these that names a value
 wins: `--model` or `--reasoning`, then the policy file, then the script default.

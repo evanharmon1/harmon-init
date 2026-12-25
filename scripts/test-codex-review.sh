@@ -183,7 +183,8 @@ echo change >finder.txt
 finder_entry() {
     jq -cn --arg finder "$1" --arg model "$2" --arg effort "$3" '
         def v($s): if $s == "" then null else $s end;
-        {finder: $finder, cli_model: v($model), model: v($model),
+        {finder: $finder, cli_model: v($model),
+         model: (if $model == "" then null else "line-" + $model end),
          tier: (if $model == "" then null else "frontier" end),
          model_source: (if $model == "" then "harness-default" else "override" end),
          effort: v($effort), requested_effort: v($effort),
@@ -220,6 +221,11 @@ edit_policy indeterminate.json '.cross_validation = {errors: [], indeterminate: 
 edit_policy cv-null.json '.cross_validation = null'
 edit_policy errors-text.json '.cross_validation = {errors: "broken"}'
 edit_policy object-list.json '.finder_models.challenge = {first: .finder_models.challenge[0]}'
+# The tool the policy binds the finder to: Codex, another one, and a name that
+# may not be printed.
+edit_policy codex-harness.json '.finder_models[][0].harness = "codex-cli"'
+edit_policy other-harness.json '.finder_models[][0].harness = "claude-code"'
+edit_policy ctl-harness.json '.finder_models[][0].harness = "claude\u001b[31m"'
 # One text value of the finder's entry that is not printable ASCII: NUL, escape
 # and DEL, a line break, and a non-ASCII line separator.
 entry='.finder_models.challenge[0]'
@@ -250,7 +256,7 @@ for mode in challenge review; do
     fi
     echo "==> ${mode}: --policy and --finder select the model and effort; a flag still wins"
     assert_selection "$own_model" "$own_effort" "$mode" --policy "${policies}/named.json"
-    assert_said "==> ${own}: model ${own_model} [policy: override → ${own_model} (frontier)]; reasoning effort ${own_effort} [policy: registry]"
+    assert_said "==> ${own}: model ${own_model} [policy: override → line-${own_model} (frontier)]; reasoning effort ${own_effort} [policy: registry]"
     assert_said "Codex reasoning effort: requested=${own_effort} effective=unknown source=unknown matched=false"
     # The header comes before anything Codex prints.
     case "$out" in
@@ -323,6 +329,17 @@ assert_refused "does not list the finder 'codex-verification' for the review sta
 # The stage's finder list must be an array.
 assert_refused "does not list the finder 'codex-adversarial' for the challenge stage" \
     challenge --policy "${policies}/object-list.json"
+
+echo "==> a finder the policy gives to another tool is refused; codex-cli is not"
+for mode in challenge review; do
+    own=codex-verification own_model=gpt-test-ver own_effort=low
+    [ "$mode" = review ] || own=codex-adversarial own_model=gpt-test-adv own_effort=xhigh
+    assert_selection "$own_model" "$own_effort" "$mode" --policy "${policies}/codex-harness.json"
+    assert_refused "gives the finder '${own}' to another tool, and this script runs only codex-cli: it names claude-code" \
+        "$mode" --policy "${policies}/other-harness.json"
+    assert_refused "gives the finder '${own}' to another tool" "$mode" --policy "${policies}/ctl-harness.json"
+    [[ "$out" != *"it names"* && "$out" != *$'\e'* ]] || fail "an unprintable harness was printed: $out"
+done
 
 echo "==> any finder but the stage's own has no runner here"
 for mode in challenge review; do
