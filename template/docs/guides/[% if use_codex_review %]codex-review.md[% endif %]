@@ -126,11 +126,12 @@ byte-identical there, so there is nothing to warn about.
 ### Finder and policy flags
 
 The dev-flow skills name the reviewer and the run's resolved policy on each
-Codex review:
+Codex review. Keep the policy file outside the worktree, so that it does not
+become part of the reviewed change:
 
 ```bash
-task challenge -- --finder codex-adversarial --policy policy.json
-task review -- --finder codex-verification --policy policy.json
+task challenge -- --finder codex-adversarial --policy ~/policy.json
+task review -- --finder codex-verification --policy ~/policy.json
 ```
 
 - `--policy <file>` reads a resolved policy: the JSON that the vendored
