@@ -8,6 +8,22 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.28.0](https://github.com/evanharmon1/harmon-init/compare/v5.27.0...v5.28.0) (2026-12-25)
+
+
+### Features
+
+* **devcontainer:** generate agent access to related repos from the list ([#2363](https://github.com/evanharmon1/harmon-init/issues/2363)) ([cde2182](https://github.com/evanharmon1/harmon-init/commit/cde21820f34bf24bb3960d815173f97454d5e85b))
+* **devcontainer:** list harmon-init and harmon-devkit by default in new repos ([#2352](https://github.com/evanharmon1/harmon-init/issues/2352)) ([3b85f80](https://github.com/evanharmon1/harmon-init/commit/3b85f80170d97d200637566997f8aba9b6383849))
+
+
+### Bug Fixes
+
+* **codex-review:** accept the finder and policy flags the pinned skills pass ([#2367](https://github.com/evanharmon1/harmon-init/issues/2367)) ([d8a77a6](https://github.com/evanharmon1/harmon-init/commit/d8a77a6b69debca2abd5b9a58264575a6fea472a))
+* **codex-review:** show Codex's progress during a review when awk is mawk ([#2362](https://github.com/evanharmon1/harmon-init/issues/2362)) ([a5c8d71](https://github.com/evanharmon1/harmon-init/commit/a5c8d719e243aca439ce156ceb56b2ae5b0b5283))
+* **template:** stop naming a test in test-tasks.sh that the template never ships ([#2373](https://github.com/evanharmon1/harmon-init/issues/2373)) ([587dbbb](https://github.com/evanharmon1/harmon-init/commit/587dbbb63b9d7a9a1f52baaba0488aca612eeddf)), refs [#1242](https://github.com/evanharmon1/harmon-init/issues/1242)
+* **tests:** run the merge-guard cases without a new interpreter for each ([#2354](https://github.com/evanharmon1/harmon-init/issues/2354)) ([54ad58d](https://github.com/evanharmon1/harmon-init/commit/54ad58dceb6f2fa0c8f06c9a5401665968429b20))
+
 ## [5.27.0](https://github.com/evanharmon1/harmon-init/compare/v5.26.0...v5.27.0) (2026-12-24)
 
 
