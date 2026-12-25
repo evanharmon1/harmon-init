@@ -20,7 +20,8 @@ primary agent to adjudicate — the protocol and the loop caps live in AGENTS.md
 3. **Trust the repo in Codex** when prompted on first run. The committed
    `.codex/config.toml` raises the project-instruction budget to 128 KiB. Review
    tasks explicitly select `gpt-6.2-sol` with high reasoning, independently of
-   the interactive default.
+   the interactive default. A flag or a policy file can name another model or
+   effort for one run (see [Finder and policy flags](#finder-and-policy-flags)).
 4. **For the automatic stop-gate only — the Claude Code codex plugin.** This
    repo's `.claude/settings.json` declares the `openai-codex` marketplace and
    enables `codex@openai-codex`, so Claude Code installs/offers the plugin
@@ -121,6 +122,44 @@ commits in scope. It stays quiet when the base has no upstream (a tag, a sha,
 when the base has run *ahead* of its upstream rather than behind, and when the
 gap changes no files at all (a change and its revert) — the two scopes are
 byte-identical there, so there is nothing to warn about.
+
+### Finder and policy flags
+
+The dev-flow skills name the reviewer and the run's resolved policy on each
+Codex review:
+
+```bash
+task challenge -- --finder codex-adversarial --policy policy.json
+task review -- --finder codex-verification --policy policy.json
+```
+
+- `--policy <file>` reads a resolved policy: the JSON that the vendored
+  `dev-flow-support` policy reader
+  (`.claude/skills/dev-flow-support/assets/devflow-policy.mjs`) prints with
+  `resolve --registry agent-registry.json --json`. The run takes the model and
+  effort that file gives the finder for this stage (`finder_models`). A relative
+  path is read from the directory the script is called in; a task runs it in the
+  repository root.
+- `--finder <slug>` names the finder this run fills. The `agent-registry.json`
+  of the reviewed checkout must bind it to the stage's task (`challenge:codex`
+  or `review:codex`). Without `--finder`, `--policy` uses `codex-adversarial`
+  for `challenge` and `codex-verification` for `review`. Without `--policy`,
+  `--finder` is only checked, and the defaults apply.
+
+For the model and the effort separately, the first of these that names a value
+wins: `--model` or `--reasoning`, then the policy file, then the script default.
+As shipped, the registry and policy name neither for the Codex finders, so the
+defaults apply. When either flag is given, the run says on stderr what it uses
+and where each value came from, before Codex starts:
+
+```text
+==> codex-adversarial: model gpt-6.2-sol [default — ...]; reasoning effort high [default — ...]
+```
+
+The run exits 2, before Codex starts, on a finder the policy does not list for
+the stage, a finder the registry does not bind to this script, a file that is
+missing, unreadable, or not a resolved policy, a schema v3 policy, and a model
+name or effort that is not valid. Both flags need `jq`.
 
 ### The embedded diff
 

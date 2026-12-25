@@ -1248,17 +1248,17 @@ tasks:
   # automatic stop-time review for this repo + machine. See
   # docs/guides/codex-review.md for setup, mechanics, and the loop caps.
   review:
-    desc: "Second-model verification review of the current change (Codex; usage: task review -- [--base <ref>|--uncommitted] [focus text])"
+    desc: "Second-model verification review of the current change (Codex; usage: task review -- [--finder <slug>] [--policy <file>] [--base <ref>|--uncommitted] [focus text])"
     cmds:
       - task: review:codex
 
   challenge:
-    desc: "Second-model adversarial review of the current change (Codex; usage: task challenge -- [--base <ref>|--uncommitted] [focus text])"
+    desc: "Second-model adversarial review of the current change (Codex; usage: task challenge -- [--finder <slug>] [--policy <file>] [--base <ref>|--uncommitted] [focus text])"
     cmds:
       - task: challenge:codex
 
   review:codex:
-    desc: "Codex verification review (usage: task review:codex -- [--base <ref>|--uncommitted] [focus text])"
+    desc: "Codex verification review (usage: task review:codex -- [--finder <slug>] [--policy <file>] [--base <ref>|--uncommitted] [focus text])"
     # Opt out of global `output: group`: a review runs for minutes, and grouping
     # would hold back its progress until it ends.
     interactive: true
@@ -1266,7 +1266,7 @@ tasks:
       - ./scripts/codex-review.sh review {{.CLI_ARGS}}
 
   challenge:codex:
-    desc: "Codex adversarial review (usage: task challenge:codex -- [--base <ref>|--uncommitted] [focus text])"
+    desc: "Codex adversarial review (usage: task challenge:codex -- [--finder <slug>] [--policy <file>] [--base <ref>|--uncommitted] [focus text])"
     # Opt out of global `output: group`: a review runs for minutes, and grouping
     # would hold back its progress until it ends.
     interactive: true
