@@ -256,6 +256,7 @@ else
         err "Node allowance preservation update failed"
         cat "$work/node-update.log" >&2
     fi
+    grep -qx '_commit: v0.0.3' "$node_gen/.copier-answers.yml" || err "Copier update did not move the Node repository to v0.0.3"
     cmp -s "$work/consumer-allowances.json" "$node_gen/.security-audit-allowances.json" ||
         err "Copier update overwrote consumer-owned security allowances"
     for name in harmon-init harmon-devkit own-sibling; do
