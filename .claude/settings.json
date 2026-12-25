@@ -14,7 +14,13 @@
     "additionalDirectories": [
       "../harmon-devkit",
       "../harmon-dotfiles",
-      "../evanharmon-site"
+      "../evanharmon-site",
+      "../../../harmon-devkit",
+      "../../../../../harmon-devkit",
+      "../../../harmon-dotfiles",
+      "../../../../../harmon-dotfiles",
+      "../../../evanharmon-site",
+      "../../../../../evanharmon-site"
     ],
     "allow": [
       "Bash(task:*)",
