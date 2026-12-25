@@ -1259,8 +1259,9 @@ EOF
 fi
 
 # assert_streams_live <task> <script it runs> <arguments the script must get> [<argument for the task>...]
-# Runs the task with a stand-in for its script and proves that a stderr line can be read
-# while the task still runs, without a TTY and without an outer group wrapper.
+# Runs the task with a stand-in for its script and proves that what the script prints, on
+# stdout and on stderr, can be read while the task still runs, without a TTY and without
+# an outer group wrapper.
 assert_streams_live() {
     local name="$1" script="$2" want_args="$3"
     shift 3
@@ -1275,10 +1276,11 @@ assert_streams_live() {
     cat >"${dir}/${script}" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+echo "STREAM_ARGS:$*"
 echo "STREAM_ARGS:$*" >&2
 # Hold open briefly until the test releases us (or 10s max) so the test can
-# observe whether Task streamed the line above BEFORE this process exits.
-# Under buffered `output: group`, nothing reaches stdout until exit.
+# observe whether Task streamed both lines above BEFORE this process exits.
+# Under buffered `output: group`, neither stream can be read until exit.
 i=0
 while [ ! -f "$STREAM_TEST_GATE" ] && [ "$i" -lt 100 ]; do
     sleep 0.1
@@ -1290,7 +1292,7 @@ EOF
     STREAM_TEST_GATE="$gate" task --dir "$dir" --color=false "$name" -- "$@" </dev/null >"$log" 2>&1 &
     pid=$!
     while [ "$wait_i" -lt 80 ]; do
-        if grep -Fxq "STREAM_ARGS:${want_args}" "$log" 2>/dev/null; then
+        if [ "$(grep -Fxc "STREAM_ARGS:${want_args}" "$log" 2>/dev/null)" = 2 ]; then
             streamed=1
             break
         fi
@@ -1307,7 +1309,7 @@ EOF
     wait "$pid" && rc=0 || rc=$?
     out="$(cat "$log")"
     [ "$rc" -eq 0 ] || fail "task ${name} failed under non-TTY stdin: ${out}"
-    [ "$streamed" -eq 1 ] || fail "task ${name} did not show 'STREAM_ARGS:${want_args}' while it ran; all it printed by its end: ${out}"
+    [ "$streamed" -eq 1 ] || fail "task ${name} did not show 'STREAM_ARGS:${want_args}' twice, from stdout and from stderr, while it ran; all it printed by its end: ${out}"
     [ "$still_running" -eq 1 ] || fail "task ${name} buffered output until process exit (expected live streaming before exit): ${out}"
     grep -Fq 'STREAM_DONE' "$log" || fail "task ${name} did not emit completion line: ${out}"
     if grep -Fq "::group::${name}" "$log"; then
