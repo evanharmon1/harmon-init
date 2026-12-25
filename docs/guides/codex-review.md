@@ -161,12 +161,12 @@ and where each value came from, before Codex starts:
 ```
 
 The run exits 2, before Codex starts, on a finder this script does not run, a
-finder the policy does not list for the stage, a file that is missing,
-unreadable, or not a resolved policy, a policy the reader rejected
-(`cross_validation.errors`), a schema v3 policy, and a model name, effort, or
-other text value that is not valid. Exit status 2 is the script's own: plain
-`task` turns it into 201, and `task --exit-code` passes it on. `--policy` needs
-`jq`.
+finder the policy does not list for the stage, a finder the policy gives to
+another tool, a file that is missing, unreadable, or not a resolved policy, a
+policy the reader rejected (`cross_validation.errors`), a schema v3 policy, and
+a model name, effort, or other text value that is not valid. Exit status 2 is
+the script's own: plain `task` turns it into 201, and `task --exit-code` passes
+it on. `--policy` needs `jq`.
 
 ### The embedded diff
 
