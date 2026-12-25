@@ -1134,11 +1134,17 @@ tasks:
 
   review:codex:
     desc: "Codex verification review (usage: task review:codex -- [--base <ref>|--uncommitted] [focus text])"
+    # Opt out of global `output: group`: a review runs for minutes, and grouping
+    # would hold back its progress until it ends.
+    interactive: true
     cmds:
       - ./scripts/codex-review.sh review {{.CLI_ARGS}}
 
   challenge:codex:
     desc: "Codex adversarial review (usage: task challenge:codex -- [--base <ref>|--uncommitted] [focus text])"
+    # Opt out of global `output: group`: a review runs for minutes, and grouping
+    # would hold back its progress until it ends.
+    interactive: true
     cmds:
       - ./scripts/codex-review.sh challenge {{.CLI_ARGS}}
 
