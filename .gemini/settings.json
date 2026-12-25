@@ -1,0 +1,15 @@
+{
+  "context": {
+    "includeDirectories": [
+      "../harmon-devkit",
+      "../../../harmon-devkit",
+      "../../../../../harmon-devkit",
+      "../harmon-dotfiles",
+      "../../../harmon-dotfiles",
+      "../../../../../harmon-dotfiles",
+      "../evanharmon-site",
+      "../../../evanharmon-site",
+      "../../../../../evanharmon-site"
+    ]
+  }
+}
