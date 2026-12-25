@@ -1131,7 +1131,7 @@ for taskfile in Taskfile.yml template/Taskfile.yml.jinja; do
     if grep -q '^  sync:devkit-release:' "$taskfile"; then
         taskfile_tty_tasks="$taskfile_tty_tasks sync:devkit-release"
     fi
-    if grep -q '^  review:codex:' "$taskfile"; then
+    if [ -e scripts/codex-review.sh ]; then
         taskfile_tty_tasks="$taskfile_tty_tasks review:codex challenge:codex"
     fi
     for t in $taskfile_tty_tasks; do
@@ -1318,7 +1318,7 @@ EOF
 if grep -q '^  sync:devkit-release:' Taskfile.yml; then
     assert_streams_live sync:devkit-release scripts/sync-devkit-release.sh 'run v1.2.3' v1.2.3
 fi
-if grep -q '^  review:codex:' Taskfile.yml; then
+if [ -e scripts/codex-review.sh ]; then
     # The names people type. Each one only calls its :codex task.
     assert_streams_live review scripts/codex-review.sh 'review --base main' --base main
     assert_streams_live challenge scripts/codex-review.sh 'challenge --base main' --base main
