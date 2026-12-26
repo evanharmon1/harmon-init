@@ -169,6 +169,35 @@ a model name, effort, or other text value that is not valid. Exit status 2 is
 the script's own: plain `task` turns it into 201, and `task --exit-code` passes
 it on. `--policy` needs `jq`.
 
+### Read-only reviews
+
+A review is meant to read the change, not to run the project. The script asks for
+that in two ways, and no option or focus text removes either of them:
+
+- It starts `codex exec --sandbox read-only review`. Codex can still read files
+  and run commands that only read, but a command that writes a file, in the
+  repository or in the temporary directory, fails. During a review Codex also
+  refuses requests to run a command outside the sandbox.
+- The prompt ends with a rule not to run tests, builds or any other project
+  task. It comes after the focus text, the guidelines and the diff. If only a
+  test run could settle a finding, Codex says so in the finding.
+
+The rule is an instruction to a model, so it lowers the chance of a test run but
+cannot exclude one. The sandbox is what keeps such a run from leaving files
+behind.
+
+`--config sandbox_mode="read-only"` would not be enough. Where
+`/etc/codex/managed_config.toml` sets `sandbox_mode`, as the devcontainer image
+does, Codex ignores that override without saying so. The `--sandbox` flag works
+there and also wins over the user's own `config.toml`. It belongs to
+`codex exec` and must stand before `review`. Codex 0.178.0 and 0.180.0 were
+checked with real write attempts on 2026-12-26. To check another version, look
+for `sandbox: read-only` in the header that Codex prints at the start of a run.
+
+The read-only sandbox needs the same support from the system as Codex's other
+sandboxes. Where a container does not allow it, Codex cannot run any shell
+command during a review, and reviews from the embedded diff alone.
+
 ### The embedded diff
 
 The prompt carries the diff itself, for exactly the scope the manifest lists,
@@ -242,10 +271,10 @@ review_focus    = ""   # likewise for the local review pass
 
 The prompt is assembled as the mode preamble, then the guidelines, then the
 severity scale, then the focus — the CLI's focus text when given, else the
-configured `*_focus` for the mode — and last the manifest and the embedded
-diff. With nothing configured and no conventional file, the instructions are
-the built-in text alone, byte for byte (the test holds a golden copy of the
-whole prompt).
+configured `*_focus` for the mode — then the manifest and the embedded diff, and
+last the [reading-only rule](#read-only-reviews). With nothing configured and no
+conventional file, the instructions are the built-in text alone, byte for byte
+(the test holds a golden copy of the whole prompt).
 
 **Both the table and the file are read from the review's base revision, never
 the working tree** — the merge base for a branch-scoped review (explicit
@@ -880,7 +909,10 @@ Adjudicate it; never disable the gate to get past a BLOCK.
   able to relax — and it is why model, reasoning effort, the project-doc
   budget, and the TUI status line live in the defaults layer instead. Pinning
   reasoning effort in the managed layer makes every worker dispatched at a
-  higher effort silently run at the pinned one.
+  higher effort silently run at the pinned one. The `--sandbox` flag of
+  `codex exec` can still make the sandbox stricter than the pinned mode, never
+  looser, which is how a review gets
+  [its read-only sandbox](#read-only-reviews).
 
   Read the run header rather than trusting the request — it reports what the
   run will actually use:
