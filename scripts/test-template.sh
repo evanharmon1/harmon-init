@@ -3260,6 +3260,17 @@ api repos/acme/demo/issues/7/labels -f labels[]=claim:claude'
 
         for claim_source in .github/workflows/claude-review.yml \
             "$repo_root/.github/workflows/claude-review.yml"; do
+            # The text check on the release condition above reads only the
+            # rendered workflow. Check both copies here: without the condition,
+            # a review in this repo would delete a claim it does not own.
+            release_if="$(yq -r '.jobs.review.steps[] |
+                select(.run // "" | contains("labels/claim:claude")) | .if' "$claim_source")" ||
+                release_if=""
+            if [ -z "$release_if" ]; then
+                err "$claim_source has no step that releases claim:claude"
+            elif [ "$release_if" != "always() && steps.claim.outputs.acquired == 'true'" ]; then
+                err "$claim_source releases a claim it may not have acquired; the release step's if is: $release_if"
+            fi
             if ! yq -er '.jobs.review.steps[] | select(.id == "claim") | .run' \
                 "$claim_source" >"$claim_dir/step.sh"; then
                 err "$claim_source has no claim step to test"
