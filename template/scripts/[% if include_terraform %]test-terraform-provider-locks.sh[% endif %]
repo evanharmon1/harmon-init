@@ -324,67 +324,29 @@ for tf_name in 'réseau.tf' 'my network.tf' $'new\nline.tf'; do
     passes check "$names_repo/terraform" "lock for the provider in $tf_name"
 done
 
-# The last provider is gone, and that change is staged. The old lock is still
-# there: it counts as stale on disk and in the index, separately.
+# The last provider is gone, and its old lock is still on disk. Only the files on
+# disk count: the check must pass after the update, whether or not the removal is
+# staged, and although the index still holds the old lock.
 stale_repo="$tmp/stale repo"
 stale_root="$stale_repo/terraform"
 stale_lock="$stale_root/.terraform.lock.hcl"
-stage_provider_and_lock() {
+for removal in "removed on disk only" "removed and staged"; do
     new_repo "$stale_repo"
     write_provider "$stale_root/network.tf"
     write_lock "$stale_lock" darwin_arm64 linux_amd64
     git -C "$stale_repo" add .
     passes check "$stale_root" "root before its last provider is removed"
-}
-remove_last_provider() {
-    stage_provider_and_lock
-    git -C "$stale_repo" rm -q --cached terraform/network.tf
     rm "$stale_root/network.tf"
-}
-
-remove_last_provider
-check_fails "$stale_root" "Terraform provider lock is not current" "old lock on disk"
-passes update "$stale_root" "old lock on disk"
-if grep -q '^provider ' "$stale_lock"; then
-    fail "update kept the lock of a removed provider"
-fi
-check_fails "$stale_root" "Terraform provider lock is stale in the Git index: $stale_lock" \
-    "old lock rewritten on disk only"
-git -C "$stale_repo" add terraform/.terraform.lock.hcl
-passes check "$stale_root" "old lock rewritten and staged"
-
-remove_last_provider
-rm "$stale_lock"
-check_fails "$stale_root" "Terraform provider lock is stale in the Git index: $stale_lock" \
-    "old lock deleted on disk only"
-passes update "$stale_root" "old lock deleted on disk only"
-[ ! -e "$stale_lock" ] || fail "update created a lock for a root without providers"
-git -C "$stale_repo" add terraform/.terraform.lock.hcl
-passes check "$stale_root" "old lock deleted and staged"
-
-# Here the provider is removed on disk only, and nothing is staged. A commit of
-# the lock alone would hold the provider without its lock, so the message must
-# ask for both changes and must not offer a command for the lock.
-stage_provider_and_lock
-rm "$stale_root/network.tf"
-unstaged_output="$(TERRAFORM_BIN="$fake_terraform" "$helper" update "$stale_root" 2>&1)" ||
-    fail "provider removed on disk only: update failed: $unstaged_output"
-case "$unstaged_output" in
-*"stale in the Git index: $stale_lock"*"together with the configuration change"*) ;;
-*) fail "provider removed on disk only: update did not say what to stage: $unstaged_output" ;;
-esac
-case "$unstaged_output" in
-*"git add"*) fail "provider removed on disk only: update said to stage the lock alone: $unstaged_output" ;;
-esac
-git -C "$stale_repo" add terraform/network.tf terraform/.terraform.lock.hcl
-passes check "$stale_root" "provider removal and lock staged together"
-
-# A staged lock that Git cannot read does not show that there is no provider.
-remove_last_provider
-rm "$stale_lock"
-stale_blob="$(git -C "$stale_repo" rev-parse :terraform/.terraform.lock.hcl)"
-rm -f "$stale_repo/.git/objects/${stale_blob:0:2}/${stale_blob:2}"
-check_fails "$stale_root" ":terraform/.terraform.lock.hcl" "staged lock that Git cannot read"
+    if [ "$removal" = "removed and staged" ]; then
+        git -C "$stale_repo" add terraform/network.tf
+    fi
+    check_fails "$stale_root" "Terraform provider lock is not current" "provider $removal, old lock"
+    passes update "$stale_root" "provider $removal, old lock"
+    if grep -q '^provider ' "$stale_lock"; then
+        fail "update kept the lock of a provider $removal"
+    fi
+    passes check "$stale_root" "provider $removal, updated lock"
+done
 
 incomplete_root="$tmp/incomplete"
 mkdir "$incomplete_root"
