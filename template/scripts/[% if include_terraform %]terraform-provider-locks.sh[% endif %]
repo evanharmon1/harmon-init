@@ -64,6 +64,12 @@ lock_has_no_provider() {
     esac
 }
 
+fail_not_current() {
+    echo "Terraform provider lock is not current for the configuration and required platforms: $1" >&2
+    echo "Run: task terraform:providers:lock" >&2
+    exit 1
+}
+
 for root in "$@"; do
     if [ ! -d "$root" ]; then
         echo "Terraform root does not exist: $root" >&2
@@ -92,13 +98,15 @@ for root in "$@"; do
         # file whose deletion is not staged yet, and `tar` aborts on the first
         # missing entry — so one unrelated unstaged deletion anywhere in the
         # repo would break `task validate` before Terraform even runs.
-        git -C "$repo_top" ls-files --cached --others --exclude-standard |
-            while IFS= read -r repo_file; do
+        # Separate the names with NUL: Git's line output quotes a name such as
+        # réseau.tf, and this filter would then drop the file without a word.
+        git -C "$repo_top" ls-files -z --cached --others --exclude-standard |
+            while IFS= read -r -d '' repo_file; do
                 if [ -e "$repo_top/$repo_file" ] || [ -L "$repo_top/$repo_file" ]; then
-                    printf '%s\n' "$repo_file"
+                    printf '%s\0' "$repo_file"
                 fi
             done >"$file_list"
-        (cd "$repo_top" && tar -cf - -T "$file_list") |
+        (cd "$repo_top" && tar -cf - --null -T "$file_list") |
             (cd "$scratch/repo" && tar -xf -)
         scratch_root="$scratch/repo/$root_rel"
     else
@@ -131,16 +139,47 @@ for root in "$@"; do
     fi
     scratch_lock="$scratch_root/.terraform.lock.hcl"
 
-    # `terraform providers` demands backend initialization for configurations
-    # with remote backends, even after `init -backend=false`. The lock command
-    # does not. For a root without providers it writes a lock that holds only
-    # the header, so look at the content, not for the file. Such a root needs
-    # no lock. Go on if its own lock may still name a provider: the read-only
-    # init in CI refuses that lock, and update has to rewrite it.
-    if lock_has_no_provider "$scratch_lock" && lock_has_no_provider "$lock_file"; then
-        echo "Terraform provider locks: no providers in $root; skipping"
+    # The expected lock is what Terraform just generated for the copied files. A
+    # root needs no lock exactly when the expected lock names no provider. Then
+    # the root's own lock must name none either, on disk and in the index: a lock
+    # with content in either place is stale.
+    # Known limit: the copy holds the files as they are on disk, and the index is
+    # asked about the lock only. A tracked file that is changed or deleted only on
+    # disk is judged that way: a root can pass while its only provider is in a
+    # staged file that is gone from disk. The same check in CI judges what was
+    # committed, because it runs on a clean checkout.
+    # Look at the content, not for a file: `providers lock` writes a header-only
+    # lock for a root without providers. (`terraform providers` cannot answer
+    # this. With a remote backend it demands backend initialization, even after
+    # `init -backend=false`.)
+    if lock_has_no_provider "$scratch_lock"; then
+        result="Terraform provider locks: no providers in $root, so it needs no lock"
+        if ! lock_has_no_provider "$lock_file"; then
+            [ "$mode" = update ] || fail_not_current "$lock_file"
+            cp "$scratch_lock" "$lock_file"
+            result="Terraform provider locks updated: $lock_file"
+        fi
+
+        # Ask the index too: a lock that was deleted or rewritten only on disk
+        # looks finished here, but the commit would still carry the old one.
+        # Without an index entry, or outside Git, $staged_lock stays missing,
+        # which counts as no provider. Update never stages anything, so it only
+        # says what is left to do.
+        staged_lock="$scratch/staged-lock"
+        if [ -n "$repo_top" ] &&
+            git -C "$repo_top" rev-parse -q --verify ":$root_rel/.terraform.lock.hcl" >/dev/null; then
+            git -C "$repo_top" show ":$root_rel/.terraform.lock.hcl" >"$staged_lock"
+        fi
+        if ! lock_has_no_provider "$staged_lock"; then
+            echo "Terraform provider lock is stale in the Git index: $lock_file" >&2
+            echo "The commit would still carry a provider lock for a root without providers." >&2
+            echo "Run: git add $lock_file" >&2
+            [ "$mode" = update ] || exit 1
+        fi
+
         cleanup
         scratch=""
+        echo "$result"
         continue
     fi
 
@@ -183,11 +222,7 @@ for root in "$@"; do
         exit 1
     fi
 
-    if ! cmp -s "$lock_file" "$scratch_lock"; then
-        echo "Terraform provider lock is not current for the configuration and required platforms: $lock_file" >&2
-        echo "Run: task terraform:providers:lock" >&2
-        exit 1
-    fi
+    cmp -s "$lock_file" "$scratch_lock" || fail_not_current "$lock_file"
 
     cleanup
     scratch=""

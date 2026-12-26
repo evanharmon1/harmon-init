@@ -19,7 +19,7 @@ fail() {
     exit 1
 }
 
-tmp="$(mktemp -d -t test-terraform-provider-locks-XXXXXX)" || exit 1
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/test-terraform-provider-locks-XXXXXX")" || exit 1
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 # Hooks report their physical $PWD, so compare against physical paths: the
 # temp directory can sit behind a symlink (macOS /var -> /private/var).
@@ -41,6 +41,13 @@ case "${1:-}" in
 *) exit 2 ;;
 esac
 shift
+
+# $root is the helper's scratch copy. Look for a provider only there, so that a
+# file missing from the copy hides its provider, as it does with real Terraform.
+has_provider() {
+    [ -f "$root/required-provider.fixture" ] ||
+        grep -qs required_providers "$root"/*.tf
+}
 
 lock="$root/.terraform.lock.hcl"
 write_header() {
@@ -72,7 +79,7 @@ init)
     fi
     # Without providers, real init creates no lock, but it removes leftover
     # providers from an existing one.
-    if [ ! -f "$root/required-provider.fixture" ] && [ -f "$lock" ]; then
+    if ! has_provider && [ -f "$lock" ]; then
         write_header
     fi
     ;;
@@ -80,7 +87,7 @@ providers)
     shift
     [ "${1:-}" = lock ] || exit 2
     # Real `providers lock` writes a lock even when there is no provider.
-    if [ ! -f "$root/required-provider.fixture" ]; then
+    if ! has_provider; then
         write_header
         exit 0
     fi
@@ -116,8 +123,35 @@ write_lock() {
     done
 }
 
+# new_repo <directory> — a Git repository whose terraform/ root has no provider.
+new_repo() {
+    rm -rf "$1"
+    mkdir -p "$1/terraform"
+    git -C "$1" init -q
+    printf '%s\n' 'terraform {}' >"$1/terraform/main.tf"
+}
+
+# passes <mode> <root> <case>
+passes() {
+    local output
+    output="$(TERRAFORM_BIN="$fake_terraform" "$helper" "$1" "$2" 2>&1)" ||
+        fail "$3: $1 failed: $output"
+}
+
+# check_fails <root> <expected message> <case>
+check_fails() {
+    local output
+    if output="$(TERRAFORM_BIN="$fake_terraform" "$helper" check "$1" 2>&1)"; then
+        fail "$3: check passed: $output"
+    fi
+    case "$output" in
+    *"$2"*) ;;
+    *) fail "$3: check gave the wrong diagnostic: $output" ;;
+    esac
+}
+
 # A new repository has no provider yet: it needs no lock, and neither mode may
-# create one.
+# create one. That holds before the first git init and after it.
 empty_root="$tmp/empty"
 empty_lock="$empty_root/.terraform.lock.hcl"
 mkdir "$empty_root"
@@ -126,11 +160,27 @@ for lock_mode in check update; do
     empty_output="$(TERRAFORM_BIN="$fake_terraform" "$helper" "$lock_mode" "$empty_root" 2>&1)" ||
         fail "provider-free $lock_mode did not skip cleanly: $empty_output"
     case "$empty_output" in
-    *"no providers in $empty_root; skipping"*) ;;
-    *) fail "provider-free $lock_mode did not report the skip: $empty_output" ;;
+    *"no providers in $empty_root"*) ;;
+    *) fail "provider-free $lock_mode did not say why it passed: $empty_output" ;;
     esac
     [ ! -e "$empty_lock" ] || fail "provider-free $lock_mode created a lockfile"
 done
+
+fresh_repo="$tmp/fresh repo"
+new_repo "$fresh_repo"
+git -C "$fresh_repo" add .
+for lock_mode in check update; do
+    passes "$lock_mode" "$fresh_repo/terraform" "provider-free root in Git"
+    [ ! -e "$fresh_repo/terraform/.terraform.lock.hcl" ] ||
+        fail "provider-free $lock_mode created a lockfile in Git"
+done
+
+# A tracked file that is gone from disk, with its deletion not staged, must not
+# break the scratch copy.
+printf '%s\n' 'unrelated' >"$fresh_repo/old notes.txt"
+git -C "$fresh_repo" add .
+rm "$fresh_repo/old notes.txt"
+passes check "$fresh_repo/terraform" "unstaged deletion of an unrelated file"
 
 # Some repositories committed a lock that holds only the header. Blank lines and
 # line comments beside it make no difference.
@@ -202,6 +252,67 @@ case "$missing_output" in
 *"Terraform provider lock missing: $missing_root/.terraform.lock.hcl"*) ;;
 *) fail "missing lock gave the wrong diagnostic: $missing_output" ;;
 esac
+
+# Each of these files holds the only provider of its root. If its name keeps it
+# out of the scratch copy, the root looks provider-free and passes.
+names_repo="$tmp/names repo"
+names_lock="$names_repo/terraform/.terraform.lock.hcl"
+for tf_name in 'réseau.tf' 'my network.tf' $'new\nline.tf'; do
+    new_repo "$names_repo"
+    # Git's default: quote special names in line output.
+    git -C "$names_repo" config core.quotePath true
+    printf '%s\n' 'terraform { required_providers {} }' >"$names_repo/terraform/$tf_name"
+    git -C "$names_repo" add .
+    check_fails "$names_repo/terraform" "Terraform provider lock missing: $names_lock" \
+        "provider only in $tf_name"
+    passes update "$names_repo/terraform" "provider only in $tf_name"
+    grep -q '^provider ' "$names_lock" ||
+        fail "update wrote a lock without the provider in $tf_name"
+    git -C "$names_repo" add .
+    passes check "$names_repo/terraform" "lock for the provider in $tf_name"
+done
+
+# The last provider is gone, and that change is staged. The old lock is still
+# there: it counts as stale on disk and in the index, separately.
+stale_repo="$tmp/stale repo"
+stale_root="$stale_repo/terraform"
+stale_lock="$stale_root/.terraform.lock.hcl"
+remove_last_provider() {
+    new_repo "$stale_repo"
+    printf '%s\n' 'terraform { required_providers {} }' >"$stale_root/network.tf"
+    write_lock "$stale_lock" darwin_arm64 linux_amd64
+    git -C "$stale_repo" add .
+    passes check "$stale_root" "root before its last provider is removed"
+    git -C "$stale_repo" rm -q --cached terraform/network.tf
+    rm "$stale_root/network.tf"
+}
+
+remove_last_provider
+check_fails "$stale_root" "Terraform provider lock is not current" "old lock on disk"
+passes update "$stale_root" "old lock on disk"
+if grep -q '^provider ' "$stale_lock"; then
+    fail "update kept the lock of a removed provider"
+fi
+check_fails "$stale_root" "Terraform provider lock is stale in the Git index: $stale_lock" \
+    "old lock rewritten on disk only"
+git -C "$stale_repo" add terraform/.terraform.lock.hcl
+passes check "$stale_root" "old lock rewritten and staged"
+
+remove_last_provider
+rm "$stale_lock"
+check_fails "$stale_root" "Terraform provider lock is stale in the Git index: $stale_lock" \
+    "old lock deleted on disk only"
+passes update "$stale_root" "old lock deleted on disk only"
+[ ! -e "$stale_lock" ] || fail "update created a lock for a root without providers"
+git -C "$stale_repo" add terraform/.terraform.lock.hcl
+passes check "$stale_root" "old lock deleted and staged"
+
+# A staged lock that Git cannot read does not show that there is no provider.
+remove_last_provider
+rm "$stale_lock"
+stale_blob="$(git -C "$stale_repo" rev-parse :terraform/.terraform.lock.hcl)"
+rm -f "$stale_repo/.git/objects/${stale_blob:0:2}/${stale_blob:2}"
+check_fails "$stale_root" ":terraform/.terraform.lock.hcl" "staged lock that Git cannot read"
 
 incomplete_root="$tmp/incomplete"
 mkdir "$incomplete_root"
