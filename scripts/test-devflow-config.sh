@@ -510,7 +510,7 @@ pending_vendored_cases='["derived-tier-above-rigor-label",
   "derived-tier-above-operator-rigor",
   "derived-tier-above-run-profile",
   "derived-tier-lowers-the-implementer-under-forensic-rigor"]'
-vendored_tmp="$(mktemp -d)"
+vendored_tmp="$(mktemp -d "${TMPDIR:-/tmp}/devflow-vendored.XXXXXX")"
 unsupported_v2_case="$(mktemp)"
 unsupported_v2_output="$(mktemp)"
 trap 'rm -rf "$vendored_tmp"; rm -f "$unsupported_v2_case" "$unsupported_v2_output"' EXIT
