@@ -748,7 +748,7 @@
       }
     },
     {
-      "name": "derived-tier-below-rigor-label",
+      "name": "derived-tier-above-rigor-label",
       "basis": "branch",
       "authorized_labels": ["rigor:light"],
       "issue": {
@@ -766,13 +766,235 @@
           },
           "tiers": {
             "implementer": {
-              "value": "economy",
-              "source": "profile"
+              "value": "apex",
+              "source": "derived"
             }
           },
           "issue_tier": {
             "status": "derived",
             "value": "apex"
+          },
+          "disclosures": [
+            {
+              "code": "off-profile-tier",
+              "role": "implementer"
+            },
+            {
+              "code": "role-tier-floor",
+              "role": "orchestrator"
+            },
+            {
+              "code": "role-tier-floor",
+              "role": "challenger"
+            },
+            {
+              "code": "role-tier-floor",
+              "role": "reviewer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "derived-tier-above-operator-rigor",
+      "basis": "branch",
+      "overrides": ["rigor=standard"],
+      "issue": {
+        "risk": "critical",
+        "complexity": "xl"
+      },
+      "expect": {
+        "exit": 0,
+        "result": {
+          "selections": {
+            "rigor": {
+              "value": "standard",
+              "source": "explicit"
+            }
+          },
+          "tiers": {
+            "implementer": {
+              "value": "apex",
+              "source": "derived"
+            }
+          },
+          "issue_tier": {
+            "status": "derived",
+            "value": "apex"
+          },
+          "disclosures": [
+            {
+              "code": "off-profile-tier",
+              "role": "implementer"
+            },
+            {
+              "code": "role-tier-floor",
+              "role": "orchestrator"
+            },
+            {
+              "code": "role-tier-floor",
+              "role": "challenger"
+            },
+            {
+              "code": "role-tier-floor",
+              "role": "reviewer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "derived-tier-above-run-profile",
+      "basis": "branch",
+      "cli_options": ["--run", "standardize-repo"],
+      "issue": {
+        "risk": "critical",
+        "complexity": "xl"
+      },
+      "expect": {
+        "exit": 0,
+        "result": {
+          "selections": {
+            "rigor": {
+              "value": "standard",
+              "chosen_by": "operator"
+            }
+          },
+          "tiers": {
+            "implementer": {
+              "value": "apex",
+              "source": "derived"
+            }
+          },
+          "issue_tier": {
+            "status": "derived",
+            "value": "apex"
+          },
+          "disclosures": [
+            {
+              "code": "off-profile-tier",
+              "role": "implementer"
+            },
+            {
+              "code": "role-tier-floor",
+              "role": "orchestrator"
+            },
+            {
+              "code": "role-tier-floor",
+              "role": "challenger"
+            },
+            {
+              "code": "role-tier-floor",
+              "role": "reviewer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "derived-tier-lowers-the-implementer-under-forensic-rigor",
+      "basis": "branch",
+      "overrides": ["rigor=forensic"],
+      "issue": {
+        "risk": "low",
+        "complexity": "xs"
+      },
+      "expect": {
+        "exit": 0,
+        "result": {
+          "selections": {
+            "rigor": {
+              "value": "forensic",
+              "source": "explicit"
+            }
+          },
+          "tiers": {
+            "implementer": {
+              "value": "micro",
+              "source": "derived"
+            }
+          },
+          "issue_tier": {
+            "status": "derived",
+            "value": "micro"
+          },
+          "disclosures": [
+            {
+              "code": "off-profile-tier",
+              "role": "implementer"
+            }
+          ]
+        },
+        "warning_diagnostics": [
+          {
+            "code": "tier-unachievable",
+            "subject": "implementer"
+          }
+        ]
+      }
+    },
+    {
+      "name": "role-label-above-derived-tier-under-a-chosen-rigor",
+      "basis": "branch",
+      "authorized_labels": ["rigor:deep", "tier:implementer:economy"],
+      "issue": {
+        "risk": "critical",
+        "complexity": "xl"
+      },
+      "expect": {
+        "exit": 0,
+        "result": {
+          "selections": {
+            "rigor": {
+              "value": "deep",
+              "source": "label"
+            }
+          },
+          "tiers": {
+            "implementer": {
+              "value": "economy",
+              "source": "label"
+            }
+          },
+          "issue_tier": {
+            "status": "derived",
+            "value": "apex"
+          },
+          "disclosures": [
+            {
+              "code": "off-profile-tier",
+              "role": "implementer"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "chosen-rigor-decides-when-the-tier-cannot-be-computed",
+      "basis": "branch",
+      "authorized_labels": ["rigor:cursory"],
+      "issue": {
+        "risk": "conflict",
+        "complexity": "xl"
+      },
+      "expect": {
+        "exit": 0,
+        "result": {
+          "selections": {
+            "rigor": {
+              "value": "cursory",
+              "source": "label"
+            }
+          },
+          "tiers": {
+            "implementer": {
+              "value": "economy",
+              "source": "profile"
+            }
+          },
+          "issue_tier": {
+            "status": "indeterminate",
+            "value": null
           },
           "disclosures": []
         }

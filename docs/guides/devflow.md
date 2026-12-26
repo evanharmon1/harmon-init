@@ -332,22 +332,28 @@ that cannot be read (`--registry <missing>`) still exits 2. Merge-base
 governance is unchanged: `--merge-base-policy-absent` without a governing
 `--merge-base-registry` still exits 3.
 
-The **implementer** tier has two more rungs (ADR 2026-09-30 D5). Strongest
+The **implementer** tier has two more rungs (ADR 2026-12-26). Strongest
 first:
 
 1. an operator tier instruction;
 2. the pinned Tier;
-3. a `tier:implementer:*` label, or the profile of a rigor the operator or a
-   `rigor:*` label chose;
+3. a `tier:implementer:*` label;
 4. the derived Tier (see "Issue Tier" below);
-5. the `default_rigor` profile.
+5. the resolved rigor's profile.
 
-A tier input refines whatever profile resolved, so an operator *rigor*
-instruction selects the profile and a pin still sets its implementer tier; an
-operator who means to displace a pin gives a tier instruction. Pass a rigor to
-the reader only when the operator or a `rigor:*` label chose it — a rigor that
-is merely the default does not outrank the derived Tier. The other four roles
-resolve operator tier > label tier > profile.
+Choosing a rigor, by an operator instruction, a `rigor:*` label or a run
+profile, selects the profile but never displaces a pin or the derived Tier. So a
+high rigor does not raise the implementer of an issue with a low Tier; to set
+that tier, give an operator tier instruction. Pass a rigor to the reader only
+when somebody chose it: if an issue's classification yields no Tier (it is
+partial or invalid, or the policy has no matrix), a chosen rigor's profile
+decides, while the default leaves the result indeterminate. An issue without any
+Risk or Complexity takes the profile either way. The other four roles resolve
+operator tier > label tier > profile.
+
+The vendored reader follows this order from the harmon-devkit release that
+carries harmon-devkit#2054. With an older skills pin, a chosen rigor's profile
+still outranks the derived Tier.
 
 Rigor conflicts resolve to the strongest known label using `rigor_order`.
 Strategy conflicts are ambiguous: interactive runs ask, while unattended
@@ -418,8 +424,8 @@ for consumers that need the Tier alone.
   read as current, with or without a reconciler.
 - **Indeterminate, never guessed.** A partial classification, an off-scale
   value, or a classified issue under a policy file that has no matrix leaves
-  the derived rung indeterminate: the reader exits 3 when that rung is the one
-  that decides the implementer tier. With no governing policy, including an
+  the derived rung indeterminate: the reader exits 3 when no stronger rung and
+  no chosen rigor decides the implementer tier. With no governing policy, including an
   explicitly absent merge base, the built-in fallback keeps tiers inert:
   the classification is recorded as `inert`
   (`tier-inert-absent-policy`) and never applied.
