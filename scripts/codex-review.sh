@@ -743,27 +743,22 @@ relay_stderr() {
 
 # A permission profile can forbid Codex to read some paths, and --sandbox
 # read-only would replace that profile and lift its limits. This succeeds, with
-# the reason in profile_note, when a Codex configuration file selects a profile
-# or cannot be read; the review then starts without the flag. The files are read
-# as text, because the CLI has no command that prints its configuration, and any
-# line but a comment counts. A wrong yes costs only the write protection. A wrong
-# no would give Codex more access than the operator allowed.
+# the reason in profile_note, when one of the operator's own Codex configuration
+# files selects a profile or cannot be read; the review then starts without the
+# flag. The files are read as text, because the CLI has no command that prints
+# its configuration, and any line but a comment counts. A wrong yes costs only
+# the write protection. A wrong no would give Codex more access than the operator
+# allowed.
 #
-# Codex starts in $repo_root and reads that directory's .codex. With a
-# project_root_markers setting it can read those of the directories above as
-# well, so they all count. requirements.toml is not here, because its limits
-# hold with the flag too. CODEX_REVIEW_TEST_ROOT is for the tests only.
+# Never add the repository's .codex/config.toml: the branch under review could
+# then switch off the sandbox for its own review. requirements.toml is not here,
+# because the flag does not replace a profile required there, even one that
+# allows writes. CODEX_REVIEW_TEST_ROOT is for the tests only.
 profile_note=""
 keeps_codex_permissions() {
-    local root="${CODEX_REVIEW_TEST_ROOT:-}" home="${CODEX_HOME:-}" dir="$repo_root" file line files
+    local root="${CODEX_REVIEW_TEST_ROOT:-}" home="${CODEX_HOME:-}" file line
     [ -n "$home" ] || home=~/.codex
-    files=("$home/config.toml" "$root/etc/codex/config.toml" "$root/etc/codex/managed_config.toml")
-    while :; do
-        files+=("$dir/.codex/config.toml")
-        [ -n "$dir" ] && [ "$dir" != "$root" ] || break
-        dir="${dir%/*}"
-    done
-    for file in "${files[@]}"; do
+    for file in "$home/config.toml" "$root/etc/codex/config.toml" "$root/etc/codex/managed_config.toml"; do
         [ -e "$file" ] || [ -L "$file" ] || continue
         profile_note="cannot tell whether a Codex permission profile is configured, because $file cannot be read"
         [ -f "$file" ] && [ -r "$file" ] || return 0

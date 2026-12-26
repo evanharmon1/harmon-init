@@ -174,13 +174,13 @@ it on. `--policy` needs `jq`.
 A review is meant to read the change, not to run the project. The script asks for
 that in two ways, and no option or focus text removes either of them:
 
-- It starts `codex exec --sandbox read-only review`, unless Codex has a
-  [permission profile](#permission-profiles). The flag sets the sandbox
-  for the commands that Codex runs under it. Codex can still read files and run
-  commands that only read, but a command in this sandbox that writes a file, in
-  the repository or in the temporary directory, fails. During a review Codex
-  also refuses requests to run a command outside the sandbox. Allow rules are an
-  exception, described below.
+- It starts `codex exec --sandbox read-only review`, unless your own Codex
+  configuration selects a [permission profile](#permission-profiles). The flag
+  sets the sandbox for the commands that Codex runs under it. Codex can still
+  read files and run commands that only read, but a command in this sandbox that
+  writes a file, in the repository or in the temporary directory, fails. During a
+  review Codex also refuses requests to run a command outside the sandbox. Allow
+  rules are an exception, described below.
 - The prompt ends with a rule not to run tests, builds or any other project
   task. It comes after the focus text, the guidelines and the diff. If only a
   test run could settle a finding, Codex says so in the finding.
@@ -218,20 +218,37 @@ A permission profile is a `[permissions.<name>]` table in the Codex
 configuration, and the key `default_permissions` selects it. A profile can
 forbid Codex to read some paths. The `--sandbox` flag would replace the profile,
 and Codex could then read those paths. So the script leaves the flag off when it
-finds that key, and the review keeps the permissions that you have set.
+finds that key in your own Codex configuration.
 
 The script looks for the key in these files, in every line but a comment:
 
 - `config.toml` in your Codex home directory, also where `CODEX_HOME` moves it
-- `/etc/codex/config.toml` and `/etc/codex/managed_config.toml`
-- `config.toml` in the `.codex` folder of the repository, and of each directory
-  above it
+- `/etc/codex/config.toml`
+- `/etc/codex/managed_config.toml`
 
 A note at the start of the review names the file. If one of these files exists
 but cannot be read, the script also leaves the flag off and says so. The rule in
 the prompt always stays. The script looks nowhere else. An organization can also
 send Codex settings through its cloud policies or macOS device management, and
 the script does not see a profile that comes that way.
+
+The script does not read a Codex configuration file inside the repository. The
+branch under review could change that file, and so choose the permissions for its
+own review. A profile that is selected only there is therefore replaced by the
+flag during a review. If you want to keep a profile, select it in your own Codex
+configuration.
+
+Codex itself still reads the repository's file if you have marked the repository
+as trusted. When your own profile keeps the flag off, a profile selected in that
+file replaces yours, also one that allows writes. This was seen on 2026-12-26
+with Codex 0.180.0. So check that file before you review a branch that you do
+not trust.
+
+An administrator can require a profile in `/etc/codex/requirements.toml`. The
+script does not read that file. Such a profile can stay in force whatever the
+script passes, also one that allows writes. The `sandbox:` line that Codex prints
+at the start of a review shows which sandbox is really in force. It does not show
+which paths a profile forbids Codex to read.
 
 Without the flag, only your profile can keep Codex from writing files during a
 review. A profile that should do that has to say so itself:

@@ -25,9 +25,10 @@
 # And guards the read-only review (harmon-init#2369): the arguments ask for the
 # read-only sandbox, and the prompt ends with the rule against running tests,
 # whatever the focus text or the guidelines say. The sandbox flag stays off only
-# where a Codex configuration file selects a permission profile or cannot be
-# read. The stub cannot show that a real Codex honours the sandbox; the guide
-# says how to check that.
+# where one of the operator's own Codex configuration files selects a permission
+# profile or cannot be read; the reviewed repository's file changes nothing. The
+# stub cannot show that a real Codex honours the sandbox; the guide says how to
+# check that.
 # Run via `task test:codex-review`.
 set -euo pipefail
 
@@ -82,11 +83,10 @@ export STUB_ARGV="$stub_argv"
 # The caller's own bound would change what the cases below expect.
 unset CODEX_REVIEW_MAX_STDERR_BYTES
 # So would this machine's own Codex configuration. The script takes the user's
-# from CODEX_HOME, and with the second variable it looks for /etc/codex and for
-# .codex folders inside this directory only.
+# from CODEX_HOME, and with the second variable it looks for /etc/codex inside
+# this directory only.
 export CODEX_HOME="${test_tmp}/codex-home"
-CODEX_REVIEW_TEST_ROOT="$(cd "$test_tmp" && pwd -P)"
-export CODEX_REVIEW_TEST_ROOT
+export CODEX_REVIEW_TEST_ROOT="$test_tmp"
 
 git_t() {
     git -c user.email=test@test -c user.name=test "$@"
@@ -1129,20 +1129,22 @@ for mode in review challenge; do
 done
 set --
 
-echo "==> only a Codex permission profile, or a file that cannot be read, keeps the read-only flag off"
+echo "==> only the operator's own permission profile, or a file of theirs that cannot be read, keeps the read-only flag off"
 profile_cases=0
 own_home="${test_tmp}/own-home"
 system_codex="${CODEX_REVIEW_TEST_ROOT}/etc/codex"
-mkdir -p "$CODEX_HOME" "$system_codex" "$own_home/.codex" "$ro/.codex" "${test_tmp}/.codex"
+mkdir -p "$CODEX_HOME" "$system_codex" "$own_home/.codex" "$ro/.codex"
+run_from="$ro" target=""
 # assert_flag <what> [<reason the note must give>] — without a reason the flag
-# must be there and no note. $config is the one configuration file of the case,
-# and it is removed at the end.
+# must be there and no note. $config is the operator's one configuration file of
+# the case, and it is removed at the end. The script of $run_from reviews its own
+# checkout, or $target if that is set.
 assert_flag() {
     local mode want='exec --sandbox read-only review' notes="${test_tmp}/profile-notes"
     [ "$#" -eq 1 ] || want='exec review'
     for mode in review challenge; do
         : >"$stub_argv"
-        out="$(cd "$ro" && HOME="$own_home" ./scripts/codex-review.sh "$mode" --base main 2>"$notes")" ||
+        out="$(cd "$run_from" && HOME="$own_home" ./scripts/codex-review.sh "$mode" ${target:+--repo-root "$target"} --base main 2>"$notes")" ||
             fail "$1: the $mode run failed: $(cat "$notes")"
         [ "$(cat "$stub_argv")" = "$want --model gpt-6.2-sol --config model_reasoning_effort=high -" ] ||
             fail "$1: wrong arguments for $mode: $(cat "$stub_argv")"
@@ -1182,9 +1184,7 @@ if [ -r "$config" ]; then
 else
     assert_flag 'a file without read permission' "$(unreadable "$config")"
 fi
-# The last one is above the repository, where project_root_markers can lead.
-for config in "$system_codex/config.toml" "$system_codex/managed_config.toml" \
-    "$(cd "$ro" && pwd -P)/.codex/config.toml" "${CODEX_REVIEW_TEST_ROOT}/.codex/config.toml"; do
+for config in "$system_codex/config.toml" "$system_codex/managed_config.toml"; do
     printf 'default_permissions = "fenced"\n' >"$config"
     assert_flag "the key in $config" "$(profile_in "$config")"
 done
@@ -1195,6 +1195,14 @@ printf 'default_permissions = "fenced"\n' >"$config"
     assert_flag 'the key in HOME while CODEX_HOME is not set' "$(profile_in "$config")"
 ) || exit 1
 profile_cases=$((profile_cases + 1))
+# The branch under review can change this file, so it must not choose the
+# permissions for its own review. No other file holds the key here.
+printf 'default_permissions = ":danger-full-access"\n' >"$ro/.codex/config.toml"
+git -C "$ro" add -A
+git_t -C "$ro" commit -qm 'test: the branch selects a permission profile'
+assert_flag 'the key in the reviewed repository'
+run_from="$repo" target="$ro"
+assert_flag 'the key in the reviewed repository, through --repo-root'
 
 echo "==> the severity scale in docs/review-guidelines.md and in the prompt are the same lines"
 # The file holds the scale's single normative statement (#964); the prompt
