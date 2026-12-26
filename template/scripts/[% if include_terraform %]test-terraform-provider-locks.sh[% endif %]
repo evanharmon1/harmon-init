@@ -44,9 +44,12 @@ shift
 
 # $root is the helper's scratch copy. Look for a provider only there, so that a
 # file missing from the copy hides its provider, as it does with real Terraform.
+# A provider is a line that starts with a source such as "hashicorp/null", as in
+# a required_providers entry. So a comment does not count, and neither does the
+# path of a local module.
 has_provider() {
     [ -f "$root/required-provider.fixture" ] ||
-        grep -qs required_providers "$root"/*.tf
+        grep -Eqs '^[[:space:]]*source[[:space:]]*=[[:space:]]*"[a-z0-9-]+/[a-z0-9-]+"' "$root"/*.tf
 }
 
 lock="$root/.terraform.lock.hcl"
@@ -123,6 +126,20 @@ write_lock() {
     done
 }
 
+# write_provider <file> — a configuration that names one provider. Real Terraform
+# accepts it and writes a lock with a provider block for it.
+write_provider() {
+    cat >"$1" <<'EOF'
+terraform {
+  required_providers {
+    null = {
+      source = "hashicorp/null"
+    }
+  }
+}
+EOF
+}
+
 # new_repo <directory> — a Git repository whose terraform/ root has no provider.
 new_repo() {
     rm -rf "$1"
@@ -149,6 +166,41 @@ check_fails() {
     *) fail "$3: check gave the wrong diagnostic: $output" ;;
     esac
 }
+
+# A newly generated repository must pass as it is. This text is a copy of the
+# terraform/main.tf that the project template generates. It is embedded because
+# the repository's own file changes as soon as someone uses it. The provider in
+# it is only a commented-out example, so the root needs no lock.
+scaffold_repo="$tmp/scaffold repo"
+new_repo "$scaffold_repo"
+cat >"$scaffold_repo/terraform/main.tf" <<'EOF'
+# Terraform entrypoint.
+# Run formatting/validation via `task lint:terraform` / `task validate`.
+
+terraform {
+  required_version = ">= 1.9"
+
+  # TODO: declare the providers this project uses, pinned to a major version.
+  # required_providers {
+  #   cloudflare = {
+  #     source  = "cloudflare/cloudflare"
+  #     version = "~> 5.0"
+  #   }
+  # }
+
+  # TODO: configure remote state (recommended) instead of local state.
+  # backend "s3" {}
+}
+
+# TODO: add resources, or split them into per-concern .tf files
+# (e.g. network.tf, compute.tf). Keep provider tokens in sensitive variables.
+EOF
+git -C "$scaffold_repo" add .
+for lock_mode in check update; do
+    passes "$lock_mode" "$scaffold_repo/terraform" "newly generated root"
+    [ ! -e "$scaffold_repo/terraform/.terraform.lock.hcl" ] ||
+        fail "$lock_mode created a lockfile for a newly generated root"
+done
 
 # A new repository has no provider yet: it needs no lock, and neither mode may
 # create one. That holds before the first git init and after it.
@@ -261,7 +313,7 @@ for tf_name in 'réseau.tf' 'my network.tf' $'new\nline.tf'; do
     new_repo "$names_repo"
     # Git's default: quote special names in line output.
     git -C "$names_repo" config core.quotePath true
-    printf '%s\n' 'terraform { required_providers {} }' >"$names_repo/terraform/$tf_name"
+    write_provider "$names_repo/terraform/$tf_name"
     git -C "$names_repo" add .
     check_fails "$names_repo/terraform" "Terraform provider lock missing: $names_lock" \
         "provider only in $tf_name"
@@ -277,12 +329,15 @@ done
 stale_repo="$tmp/stale repo"
 stale_root="$stale_repo/terraform"
 stale_lock="$stale_root/.terraform.lock.hcl"
-remove_last_provider() {
+stage_provider_and_lock() {
     new_repo "$stale_repo"
-    printf '%s\n' 'terraform { required_providers {} }' >"$stale_root/network.tf"
+    write_provider "$stale_root/network.tf"
     write_lock "$stale_lock" darwin_arm64 linux_amd64
     git -C "$stale_repo" add .
     passes check "$stale_root" "root before its last provider is removed"
+}
+remove_last_provider() {
+    stage_provider_and_lock
     git -C "$stale_repo" rm -q --cached terraform/network.tf
     rm "$stale_root/network.tf"
 }
@@ -306,6 +361,23 @@ passes update "$stale_root" "old lock deleted on disk only"
 [ ! -e "$stale_lock" ] || fail "update created a lock for a root without providers"
 git -C "$stale_repo" add terraform/.terraform.lock.hcl
 passes check "$stale_root" "old lock deleted and staged"
+
+# Here the provider is removed on disk only, and nothing is staged. A commit of
+# the lock alone would hold the provider without its lock, so the message must
+# ask for both changes and must not offer a command for the lock.
+stage_provider_and_lock
+rm "$stale_root/network.tf"
+unstaged_output="$(TERRAFORM_BIN="$fake_terraform" "$helper" update "$stale_root" 2>&1)" ||
+    fail "provider removed on disk only: update failed: $unstaged_output"
+case "$unstaged_output" in
+*"stale in the Git index: $stale_lock"*"together with the configuration change"*) ;;
+*) fail "provider removed on disk only: update did not say what to stage: $unstaged_output" ;;
+esac
+case "$unstaged_output" in
+*"git add"*) fail "provider removed on disk only: update said to stage the lock alone: $unstaged_output" ;;
+esac
+git -C "$stale_repo" add terraform/network.tf terraform/.terraform.lock.hcl
+passes check "$stale_root" "provider removal and lock staged together"
 
 # A staged lock that Git cannot read does not show that there is no provider.
 remove_last_provider

@@ -164,7 +164,8 @@ for root in "$@"; do
         # looks finished here, but the commit would still carry the old one.
         # Without an index entry, or outside Git, $staged_lock stays missing,
         # which counts as no provider. Update never stages anything, so it only
-        # says what is left to do.
+        # says what is left to do. Name both changes: the one that removed the
+        # provider may be unstaged too, and the lock alone would not match it.
         staged_lock="$scratch/staged-lock"
         if [ -n "$repo_top" ] &&
             git -C "$repo_top" rev-parse -q --verify ":$root_rel/.terraform.lock.hcl" >/dev/null; then
@@ -172,8 +173,9 @@ for root in "$@"; do
         fi
         if ! lock_has_no_provider "$staged_lock"; then
             echo "Terraform provider lock is stale in the Git index: $lock_file" >&2
-            echo "The commit would still carry a provider lock for a root without providers." >&2
-            echo "Run: git add $lock_file" >&2
+            echo "The configuration on disk has no provider, but the staged lock still names one." >&2
+            echo "Stage the lock together with the configuration change that removed the provider." >&2
+            echo "If only one of the two is committed, this check fails in CI." >&2
             [ "$mode" = update ] || exit 1
         fi
 
