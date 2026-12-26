@@ -3220,7 +3220,7 @@ done
 # `env -i` keeps the caller's credentials out of the step.
 if [ "$profile" = full ]; then
     if have yq; then
-        claim_dir="$(mktemp -d)"
+        claim_dir="$(mktemp -d "${TMPDIR:-/tmp}/claude-review-claim.XXXXXX")"
         mkdir "$claim_dir/bin"
         cat >"$claim_dir/bin/gh" <<'GH'
 #!/usr/bin/env bash
