@@ -1178,7 +1178,7 @@ stop work:
 | `foreman:<adapter>`, `foreman:approved` | **yes** — arms an issue for dispatch | Foreman reads the `labeled` **timeline event**, takes the actor from it, and requires that login in `trusted_actors` (`.foreman.toml`). Unattributable arming is a fail-closed refusal, never a dispatch — which is also why issue-field arming is refused outright: field events carry an actor only under a preview GraphQL API, and the timeline algorithm is specified for labels (ponderousdev/foreman#139) |
 [% endif %]
 | the Claude Actions workflows | **no** — labels trigger nothing at all | Execution starts only on an explicit `@claude` mention naming `plan`, `implement`, or `review`, from a login on the workflow's sender allowlist. The allowlist is enforced in the job `if:` and re-asserted in a token-free step *before* any credential is minted |
-| `claim:*` (and legacy `agent:*`) | **no** — read as a gate, not a trigger | Those workflows refuse to start on a target that already carries one. No actor check is needed for a signal that can only *withhold* execution: the worst outcome is a visible, reversible refusal |
+| `claim:*` (and legacy `agent:*`) | **no** — read as a gate, not a trigger | The plan and implement workflows refuse to start on a target that already carries one; the review workflow runs and leaves it alone. No actor check is needed for a signal that can only *withhold* execution: the worst outcome is a visible, reversible refusal |
 [% if use_release_please %]
 | `autorelease: *` | **no** | release-please writes them on its own release PRs and reads only what it wrote; nothing dispatches from one |
 [% endif %]
@@ -1795,14 +1795,16 @@ again in a token-free step that re-asserts it *before* any App token is
 minted — so a gap in the expression can never mint a credential.
 
 **Claim-aware, fail-closed.** After the sender gate passes and before the token
-is minted, the run acquires `claim:claude` on the target:
+is minted, the run checks the target's labels and acquires `claim:claude` where
+the target is free:
 
 | Situation | What the run does |
 |---|---|
 | Target is unclaimed and the label lands | claims it and runs |
 | Event has no issue or PR number | runs unclaimed — there is nothing to collide with |
-| Target already carries any `claim:*` or `agent:*` label | **refuses**, naming the held label and the remedy |
-| The label list cannot be read | **refuses** — it cannot prove the target is free |
+| Target already carries any `claim:*` or `agent:*` label, plan or implement | **refuses**, naming the held label and the remedy |
+| Target already carries any `claim:*` or `agent:*` label, review | runs, and neither adds nor removes a claim label — a review only reads and comments, so it is not a second worker |
+| The label list cannot be read | **refuses** — it cannot tell whether the target is free or held |
 | The label will not apply | **refuses** — it would work the target unmarked |
 
 Only ownership labels count (`claim:*` and the legacy `agent:*`): the Tier
@@ -1823,8 +1825,8 @@ acquire it, and never cleans it either.
 
 It is not a guarantee. Runner loss, a force-cancel, or the job cap firing can
 strand `claim:claude` with no cleanup at all, and a stranded claim blocks
-further mentions on that target until somebody removes the label by hand. That
-residual is accepted rather than reconciled by a workflow of its own.
+further `plan` and `implement` mentions on that target until somebody removes
+the label by hand. That residual is accepted rather than reconciled by a workflow of its own.
 
 Because acquiring is a read-then-add, the three workflows share one job-level
 `concurrency` group keyed on the target number, so two runs on the same issue

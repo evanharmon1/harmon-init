@@ -3184,10 +3184,14 @@ for claude_wf in claude-plan.yml claude-implement.yml claude-review.yml; do
     # exact match would add a second marker beside them.
     grep -Fq "grep -E '^(claim|agent):'" "$claude_wf_path" ||
         err "$claude_wf tests for an exact claim label, so a model-pinned or foreign claim reads as unclaimed"
-    # A held or unprovable target is a blocker, not a note: proceeding would
-    # put a second worker on the issue with nothing marking it as taken.
-    grep -Fq '::error::#$TARGET is already claimed' "$claude_wf_path" ||
-        err "$claude_wf proceeds past a claim held by someone else instead of refusing"
+    # A held target is a blocker for plan and implement: proceeding would put a
+    # second worker on the issue. A review only reads and comments, so it runs
+    # on a held target; section 9d6 runs its claim step to prove that. An
+    # unprovable target is a blocker for all three.
+    if [ "$claude_wf" != claude-review.yml ]; then
+        grep -Fq '::error::#$TARGET is already claimed' "$claude_wf_path" ||
+            err "$claude_wf proceeds past a claim held by someone else instead of refusing"
+    fi
     grep -Fq '::error::could not read the labels' "$claude_wf_path" ||
         err "$claude_wf runs unclaimed when it cannot prove the target is free"
     grep -Fq '::error::could not apply claim:claude' "$claude_wf_path" ||
@@ -3208,6 +3212,74 @@ for claude_wf in claude-plan.yml claude-implement.yml claude-review.yml; do
     grep -Eq '^ {8}timeout-minutes: [0-9]+$' "$claude_wf_path" ||
         err "$claude_wf has no step-level timeout — a job timeout would strand the claim"
 done
+
+# ── 9d6. the review workflow's claim step, run against a stand-in gh ──
+# Text checks cannot show what the step does on each kind of target, so run the
+# rendered step and the root copy. The stand-in logs every call and rejects one
+# it does not know, and the whole log is compared, so a stray label write fails.
+# `env -i` keeps the caller's credentials out of the step.
+if [ "$profile" = full ]; then
+    if have yq; then
+        claim_dir="$(mktemp -d)"
+        mkdir "$claim_dir/bin"
+        cat >"$claim_dir/bin/gh" <<'GH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$STUB_LOG"
+case "$*" in
+"api --paginate repos/acme/demo/issues/7/labels?per_page=100 --jq .[].name")
+    [ "$STUB_FAIL" != read ] || exit 1
+    printf '%s' "$STUB_LABELS"
+    ;;
+"api repos/acme/demo/labels "*) exit 1 ;; # the label already exists
+"api repos/acme/demo/issues/7/labels -f labels[]=claim:claude") [ "$STUB_FAIL" != add ] ;;
+*) exit 64 ;;
+esac
+GH
+        chmod +x "$claim_dir/bin/gh"
+        claim_read='api --paginate repos/acme/demo/issues/7/labels?per_page=100 --jq .[].name'
+        claim_write='api repos/acme/demo/labels -f name=claim:claude -f color=006B75 -f description=Claimed by Claude
+api repos/acme/demo/issues/7/labels -f labels[]=claim:claude'
+
+        # claim_case NAME LABELS FAILING_CALL WANT_EXIT WANT_ACQUIRED WANT_CALLS
+        claim_case() {
+            : >"$claim_dir/calls"
+            : >"$claim_dir/output"
+            claim_status=0
+            env -i PATH="$claim_dir/bin:$PATH" HOME="$claim_dir" TMPDIR="$TMPDIR" \
+                GH_TOKEN=stand-in GH_REPO=acme/demo TARGET=7 GITHUB_OUTPUT="$claim_dir/output" \
+                STUB_LOG="$claim_dir/calls" STUB_LABELS="$2" STUB_FAIL="$3" \
+                bash -e "$claim_dir/step.sh" >"$claim_dir/log" 2>&1 || claim_status=$?
+            if [ "$claim_status" != "$4" ] ||
+                [ "$(cat "$claim_dir/output")" != "acquired=$5" ] ||
+                [ "$(cat "$claim_dir/calls")" != "$6" ]; then
+                err "claude-review claim step, $1 target ($claim_source): want exit $4, acquired=$5"
+                echo "got exit $claim_status; step output, calls and log:" >&2
+                cat "$claim_dir/output" "$claim_dir/calls" "$claim_dir/log" >&2
+            fi
+        }
+
+        for claim_source in .github/workflows/claude-review.yml \
+            "$repo_root/.github/workflows/claude-review.yml"; do
+            if ! yq -er '.jobs.review.steps[] | select(.id == "claim") | .run' \
+                "$claim_source" >"$claim_dir/step.sh"; then
+                err "$claim_source has no claim step to test"
+                continue
+            fi
+            for claim_label in claim:claude claim:claude:opus claim:gpt agent:claude-code; do
+                claim_case "held ($claim_label)" $'bug\n'"$claim_label" none 0 false "$claim_read"
+            done
+            claim_case free $'bug\ntier:standard\nsuggest:claude' none 0 true "$claim_read
+$claim_write"
+            claim_case unlabelled '' none 0 true "$claim_read
+$claim_write"
+            claim_case unreadable '' read 1 false "$claim_read"
+            claim_case "free but unmarkable" bug add 1 false "$claim_read
+$claim_write"
+        done
+    else
+        required yq "claude-review claim step test" || fail=1
+    fi
+fi
 
 # Required checks must run on the draft, or the gate has nothing to read.
 for wf in .github/workflows/*.yml; do
