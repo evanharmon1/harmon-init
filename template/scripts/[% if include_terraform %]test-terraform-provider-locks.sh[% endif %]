@@ -42,6 +42,13 @@ case "${1:-}" in
 esac
 shift
 
+lock="$root/.terraform.lock.hcl"
+write_header() {
+    printf '%s\n' \
+        '# This file is maintained automatically by "terraform init".' \
+        '# Manual edits may be lost in future updates.' >"$lock"
+}
+
 case "${1:-}" in
 init)
     upgrade=false
@@ -63,13 +70,23 @@ init)
         echo "local module was not copied" >&2
         exit 9
     fi
+    # Without providers, real init creates no lock, but it removes leftover
+    # providers from an existing one.
+    if [ ! -f "$root/required-provider.fixture" ] && [ -f "$lock" ]; then
+        write_header
+    fi
     ;;
 providers)
     shift
     [ "${1:-}" = lock ] || exit 2
-    [ -f "$root/required-provider.fixture" ] || exit 0
-    lock="$root/.terraform.lock.hcl"
-    touch "$lock"
+    # Real `providers lock` writes a lock even when there is no provider.
+    if [ ! -f "$root/required-provider.fixture" ]; then
+        write_header
+        exit 0
+    fi
+    [ -f "$lock" ] || write_header
+    grep -q '^provider ' "$lock" ||
+        printf '%s\n' 'provider "registry.terraform.io/example/example" {}' >>"$lock"
     grep -Fq '# platform: darwin_arm64' "$lock" ||
         printf '%s\n' '# platform: darwin_arm64' >>"$lock"
     grep -Fq '# platform: linux_amd64' "$lock" ||
@@ -82,18 +99,79 @@ chmod +x "$fake_terraform"
 
 helper=./scripts/terraform-provider-locks.sh
 
+# write_lock <file> <platform>... — a lock with one provider, as the fake
+# Terraform writes it.
+write_lock() {
+    local file="$1" platform
+    shift
+    printf '%s\n' \
+        '# This file is maintained automatically by "terraform init".' \
+        '# Manual edits may be lost in future updates.' \
+        'provider "registry.terraform.io/example/example" {}' >"$file"
+    for platform in "$@"; do
+        printf '# platform: %s\n' "$platform" >>"$file"
+    done
+}
+
+# A new repository has no provider yet: it needs no lock, and neither mode may
+# create one.
 empty_root="$tmp/empty"
+empty_lock="$empty_root/.terraform.lock.hcl"
 mkdir "$empty_root"
 printf '%s\n' 'terraform {}' >"$empty_root/main.tf"
+for lock_mode in check update; do
+    empty_output="$(TERRAFORM_BIN="$fake_terraform" "$helper" "$lock_mode" "$empty_root" 2>&1)" ||
+        fail "provider-free $lock_mode did not skip cleanly: $empty_output"
+    case "$empty_output" in
+    *"no providers in $empty_root; skipping"*) ;;
+    *) fail "provider-free $lock_mode did not report the skip: $empty_output" ;;
+    esac
+    [ ! -e "$empty_lock" ] || fail "provider-free $lock_mode created a lockfile"
+done
+
+# Some repositories committed a lock that holds only the header.
+printf '%s\n' '# Manual edits may be lost in future updates.' >"$empty_lock"
+before="$(cksum "$empty_lock")"
+for lock_mode in check update; do
+    TERRAFORM_BIN="$fake_terraform" "$helper" "$lock_mode" "$empty_root" >/dev/null ||
+        fail "provider-free $lock_mode rejected a lock without providers"
+done
+[ "$before" = "$(cksum "$empty_lock")" ] ||
+    fail "provider-free root had its lock without providers changed"
+
+# A lock that outlived its last provider breaks the read-only init in CI.
+write_lock "$empty_lock" darwin_arm64 linux_amd64
+if empty_output="$(TERRAFORM_BIN="$fake_terraform" "$helper" check "$empty_root" 2>&1)"; then
+    fail "provider-free check accepted a leftover provider"
+fi
+case "$empty_output" in
+*"Terraform provider lock is not current"*) ;;
+*) fail "leftover provider gave the wrong diagnostic: $empty_output" ;;
+esac
+TERRAFORM_BIN="$fake_terraform" "$helper" update "$empty_root" >/dev/null ||
+    fail "provider-free update failed on a leftover provider"
+if grep -q '^provider ' "$empty_lock"; then
+    fail "provider-free update kept a leftover provider"
+fi
 TERRAFORM_BIN="$fake_terraform" "$helper" check "$empty_root" >/dev/null ||
-    fail "provider-free root did not skip cleanly"
-[ ! -e "$empty_root/.terraform.lock.hcl" ] ||
-    fail "provider-free check created a lockfile"
+    fail "provider-free check failed after the update"
+
+# A root with a provider still needs its lock.
+missing_root="$tmp/missing"
+mkdir "$missing_root"
+: >"$missing_root/required-provider.fixture"
+if missing_output="$(TERRAFORM_BIN="$fake_terraform" "$helper" check "$missing_root" 2>&1)"; then
+    fail "root with a provider passed without a lock"
+fi
+case "$missing_output" in
+*"Terraform provider lock missing: $missing_root/.terraform.lock.hcl"*) ;;
+*) fail "missing lock gave the wrong diagnostic: $missing_output" ;;
+esac
 
 incomplete_root="$tmp/incomplete"
 mkdir "$incomplete_root"
 : >"$incomplete_root/required-provider.fixture"
-printf '%s\n' '# platform: darwin_arm64' >"$incomplete_root/.terraform.lock.hcl"
+write_lock "$incomplete_root/.terraform.lock.hcl" darwin_arm64
 before="$(cksum "$incomplete_root/.terraform.lock.hcl")"
 if TERRAFORM_BIN="$fake_terraform" "$helper" check "$incomplete_root" >/dev/null 2>&1; then
     fail "incomplete multi-platform lock passed"
@@ -105,9 +183,7 @@ complete_root="$tmp/complete"
 mkdir "$complete_root"
 : >"$complete_root/required-provider.fixture"
 : >"$complete_root/forbid-init-upgrade.fixture"
-printf '%s\n' \
-    '# platform: darwin_arm64' \
-    '# platform: linux_amd64' >"$complete_root/.terraform.lock.hcl"
+write_lock "$complete_root/.terraform.lock.hcl" darwin_arm64 linux_amd64
 TERRAFORM_BIN="$fake_terraform" "$helper" check "$complete_root" >/dev/null ||
     fail "complete multi-platform lock failed"
 
@@ -118,6 +194,8 @@ mkdir "$update_root"
 printf '%s\n' '# stale provider selection' >"$update_root/.terraform.lock.hcl"
 TERRAFORM_BIN="$fake_terraform" "$helper" update "$update_root" >/dev/null ||
     fail "provider-lock update failed"
+grep -q '^provider ' "$update_root/.terraform.lock.hcl" ||
+    fail "update omitted the provider"
 grep -Fq '# platform: darwin_arm64' "$update_root/.terraform.lock.hcl" ||
     fail "update omitted darwin_arm64"
 grep -Fq '# platform: linux_amd64' "$update_root/.terraform.lock.hcl" ||
@@ -129,9 +207,7 @@ mkdir -p "$module_root" "$module_repo/terraform/modules/example"
 git -C "$module_repo" init -q
 : >"$module_root/required-provider.fixture"
 : >"$module_root/local-module.fixture"
-printf '%s\n' \
-    '# platform: darwin_arm64' \
-    '# platform: linux_amd64' >"$module_root/.terraform.lock.hcl"
+write_lock "$module_root/.terraform.lock.hcl" darwin_arm64 linux_amd64
 printf '%s\n' 'module "example" { source = "../../modules/example" }' >"$module_root/main.tf"
 printf '%s\n' 'terraform {}' >"$module_repo/terraform/modules/example/main.tf"
 git -C "$module_repo" add .
@@ -151,9 +227,7 @@ git -C "$untracked_repo" init -q
 printf '%s\n' 'terraform {}' >"$untracked_root/main.tf"
 # A complete, current lock — it fails only because Git does not have it, which
 # is what the commit CI checks out would look like.
-printf '%s\n' \
-    '# platform: darwin_arm64' \
-    '# platform: linux_amd64' >"$untracked_root/.terraform.lock.hcl"
+write_lock "$untracked_root/.terraform.lock.hcl" darwin_arm64 linux_amd64
 git -C "$untracked_repo" add terraform/main.tf
 if TERRAFORM_BIN="$fake_terraform" "$helper" check "$untracked_root" >/dev/null 2>&1; then
     fail "lock that Git does not track passed the check"
