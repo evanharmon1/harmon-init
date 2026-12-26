@@ -91,6 +91,9 @@ providers)
         printf '%s\n' '# platform: darwin_arm64' >>"$lock"
     grep -Fq '# platform: linux_amd64' "$lock" ||
         printf '%s\n' '# platform: linux_amd64' >>"$lock"
+    if [ -f "$root/unreadable-lock.fixture" ]; then
+        chmod 000 "$lock"
+    fi
     ;;
 *) exit 2 ;;
 esac
@@ -129,32 +132,64 @@ for lock_mode in check update; do
     [ ! -e "$empty_lock" ] || fail "provider-free $lock_mode created a lockfile"
 done
 
-# Some repositories committed a lock that holds only the header.
-printf '%s\n' '# Manual edits may be lost in future updates.' >"$empty_lock"
-before="$(cksum "$empty_lock")"
-for lock_mode in check update; do
-    TERRAFORM_BIN="$fake_terraform" "$helper" "$lock_mode" "$empty_root" >/dev/null ||
-        fail "provider-free $lock_mode rejected a lock without providers"
+# Some repositories committed a lock that holds only the header. Blank lines and
+# line comments beside it make no difference.
+lock_header='# Manual edits may be lost in future updates.'
+for lock_text in "$lock_header" "$lock_header"$'\n\n  \n  // No provider yet.'; do
+    printf '%s\n' "$lock_text" >"$empty_lock"
+    before="$(cksum "$empty_lock")"
+    for lock_mode in check update; do
+        TERRAFORM_BIN="$fake_terraform" "$helper" "$lock_mode" "$empty_root" >/dev/null ||
+            fail "provider-free $lock_mode rejected a lock without providers: $lock_text"
+    done
+    [ "$before" = "$(cksum "$empty_lock")" ] ||
+        fail "provider-free root had its lock without providers changed: $lock_text"
 done
-[ "$before" = "$(cksum "$empty_lock")" ] ||
-    fail "provider-free root had its lock without providers changed"
 
-# A lock that outlived its last provider breaks the read-only init in CI.
-write_lock "$empty_lock" darwin_arm64 linux_amd64
-if empty_output="$(TERRAFORM_BIN="$fake_terraform" "$helper" check "$empty_root" 2>&1)"; then
-    fail "provider-free check accepted a leftover provider"
+# A lock that outlived its last provider breaks the read-only init in CI. That
+# holds for every form Terraform can read, such as a comment before the block.
+for block_prefix in '' '/* retained */ '; do
+    leftover="${block_prefix}provider \"registry.terraform.io/example/example\" {}"
+    printf '%s\n' "$lock_header" "$leftover" >"$empty_lock"
+    if empty_output="$(TERRAFORM_BIN="$fake_terraform" "$helper" check "$empty_root" 2>&1)"; then
+        fail "provider-free check accepted a leftover provider: $leftover"
+    fi
+    case "$empty_output" in
+    *"Terraform provider lock is not current"*) ;;
+    *) fail "leftover provider gave the wrong diagnostic: $empty_output" ;;
+    esac
+    TERRAFORM_BIN="$fake_terraform" "$helper" update "$empty_root" >/dev/null ||
+        fail "provider-free update failed on a leftover provider: $leftover"
+    if grep -Fq 'provider "' "$empty_lock"; then
+        fail "provider-free update kept a leftover provider: $leftover"
+    fi
+    TERRAFORM_BIN="$fake_terraform" "$helper" check "$empty_root" >/dev/null ||
+        fail "provider-free check failed after the update"
+done
+
+# A generated lock that cannot be read does not show that there is no provider,
+# so neither mode may skip the root.
+unreadable_root="$tmp/unreadable"
+mkdir "$unreadable_root"
+: >"$unreadable_root/required-provider.fixture"
+: >"$unreadable_root/unreadable-lock.fixture"
+: >"$tmp/unreadable-probe"
+chmod 000 "$tmp/unreadable-probe"
+if [ -r "$tmp/unreadable-probe" ]; then
+    echo "Terraform provider-lock regression: SKIP the unreadable lock (this user, probably root, can read every file)"
+else
+    for lock_mode in check update; do
+        if unreadable_output="$(TERRAFORM_BIN="$fake_terraform" "$helper" "$lock_mode" "$unreadable_root" 2>&1)"; then
+            fail "$lock_mode accepted a generated lock it could not read: $unreadable_output"
+        fi
+        case "$unreadable_output" in
+        *"Could not read Terraform provider lock: "*"/.terraform.lock.hcl"*) ;;
+        *) fail "unreadable lock gave the wrong diagnostic in $lock_mode: $unreadable_output" ;;
+        esac
+        [ ! -e "$unreadable_root/.terraform.lock.hcl" ] ||
+            fail "$lock_mode created a lockfile from a lock it could not read"
+    done
 fi
-case "$empty_output" in
-*"Terraform provider lock is not current"*) ;;
-*) fail "leftover provider gave the wrong diagnostic: $empty_output" ;;
-esac
-TERRAFORM_BIN="$fake_terraform" "$helper" update "$empty_root" >/dev/null ||
-    fail "provider-free update failed on a leftover provider"
-if grep -q '^provider ' "$empty_lock"; then
-    fail "provider-free update kept a leftover provider"
-fi
-TERRAFORM_BIN="$fake_terraform" "$helper" check "$empty_root" >/dev/null ||
-    fail "provider-free check failed after the update"
 
 # A root with a provider still needs its lock.
 missing_root="$tmp/missing"

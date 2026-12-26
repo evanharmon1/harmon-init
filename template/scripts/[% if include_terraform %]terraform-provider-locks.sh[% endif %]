@@ -46,10 +46,22 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-# Terraform writes one provider block for each provider it selects. A lock
-# without any holds only the header comments.
-lock_has_provider() {
-    [ -f "$1" ] && grep -Eq '^[[:space:]]*provider[[:space:]"]' "$1"
+# Succeed only for a lock that is missing or holds nothing but blank lines and
+# line comments, which is all Terraform writes for a root without providers.
+# Any other line may belong to a provider block. A lock that cannot be read
+# proves nothing, so stop there.
+lock_has_no_provider() {
+    local status=0
+    [ -e "$1" ] || [ -L "$1" ] || return 0
+    grep -Evq '^[[:space:]]*(#|//|$)' "$1" || status=$?
+    case "$status" in
+    0) return 1 ;;
+    1) return 0 ;;
+    *)
+        echo "Could not read Terraform provider lock: $1" >&2
+        exit 1
+        ;;
+    esac
 }
 
 for root in "$@"; do
@@ -122,10 +134,10 @@ for root in "$@"; do
     # `terraform providers` demands backend initialization for configurations
     # with remote backends, even after `init -backend=false`. The lock command
     # does not. For a root without providers it writes a lock that holds only
-    # the header, so look for a provider block, not for the file. Such a root
-    # needs no lock. Go on if its own lock still names a provider: the
-    # read-only init in CI refuses that lock, and update has to rewrite it.
-    if ! lock_has_provider "$scratch_lock" && ! lock_has_provider "$lock_file"; then
+    # the header, so look at the content, not for the file. Such a root needs
+    # no lock. Go on if its own lock may still name a provider: the read-only
+    # init in CI refuses that lock, and update has to rewrite it.
+    if lock_has_no_provider "$scratch_lock" && lock_has_no_provider "$lock_file"; then
         echo "Terraform provider locks: no providers in $root; skipping"
         cleanup
         scratch=""
