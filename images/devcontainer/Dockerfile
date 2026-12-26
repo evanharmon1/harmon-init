@@ -31,17 +31,17 @@ ARG TFLINT_SHA256_AMD64=22be11cadc25cd02401e94c0ccc91aa63467debb8485c2a755d98f4c
 ARG TFLINT_SHA256_ARM64=1105a0a5ddee7cdac7957a3475571a946b839192ea1bc0c722c6c4686001067e
 # pin-pair: tflint
 # renovate: datasource=github-releases depName=zellij-org/zellij extractVersion=^v?(?<version>.+)$
-ARG ZELLIJ_VERSION=0.46.1
+ARG ZELLIJ_VERSION=0.46.2
 # renovate: datasource=github-releases depName=raine/workmux extractVersion=^v?(?<version>.+)$
-ARG WORKMUX_VERSION=0.1.288
+ARG WORKMUX_VERSION=0.1.290
 # renovate: datasource=github-releases depName=njbrake/agent-of-empires extractVersion=^v?(?<version>.+)$
-ARG AOE_VERSION=1.29.0
+ARG AOE_VERSION=1.30.0
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.351
+ARG CLAUDE_CODE_VERSION=2.1.357
 # renovate: datasource=npm depName=@github/copilot
-ARG COPILOT_VERSION=1.0.128
+ARG COPILOT_VERSION=1.0.129
 # renovate: datasource=npm depName=@earendil-works/pi-coding-agent
-ARG PI_VERSION=1.10.0
+ARG PI_VERSION=1.11.0
 # renovate: datasource=github-releases depName=can1357/oh-my-pi extractVersion=^v?(?<version>.+)$
 ARG OH_MY_PI_VERSION=19.7.1
 # oh-my-pi ships unsigned release binaries: the version pin above is
@@ -60,7 +60,7 @@ ARG OPENCODE_VERSION=1.19.6
 ARG ANTIGRAVITY_CLI_VERSION=1.1.11
 ARG ANTIGRAVITY_CLI_BUILD=4956531888881664
 # renovate: datasource=github-releases depName=asheshgoplani/agent-deck extractVersion=^v?(?<version>.+)$
-ARG AGENT_DECK_VERSION=1.16.45
+ARG AGENT_DECK_VERSION=1.16.46
 # Upstream v2.30.0 was published without release assets; stay on 2.29.0 until fixed
 # renovate: datasource=github-releases depName=joshmedeski/sesh extractVersion=^v?(?<version>.+)$
 ARG SESH_VERSION=2.29.0
@@ -84,13 +84,13 @@ ARG DIVE_VERSION=0.13.1
 # renovate: datasource=github-releases depName=antonmedv/fx extractVersion=^v?(?<version>.+)$
 ARG FX_VERSION=40.0.2
 # renovate: datasource=github-releases depName=sinelaw/fresh extractVersion=^v?(?<version>.+)$
-ARG FRESH_VERSION=0.5.11
+ARG FRESH_VERSION=0.5.13
 # pin-pair: fresh
-# renovate: datasource=github-release-attachments depName=sinelaw/fresh digestVersion=v0.5.11
-ARG FRESH_SHA256_AMD64=d241a4380cc9e0b9f4361b6b1d1194c907f705ab00cedd156bd586e2c8263adc
+# renovate: datasource=github-release-attachments depName=sinelaw/fresh digestVersion=v0.5.13
+ARG FRESH_SHA256_AMD64=2908aaf27ed8f388830f64d83b3172dc636018f6f2353f4e8bbd8ee0ce630975
 # pin-pair: fresh
-# renovate: datasource=github-release-attachments depName=sinelaw/fresh digestVersion=v0.5.11
-ARG FRESH_SHA256_ARM64=3e61dd5fed040360b92c0d272728f8be97e0bdc6f02f392ca19640e9c1b8a6e8
+# renovate: datasource=github-release-attachments depName=sinelaw/fresh digestVersion=v0.5.13
+ARG FRESH_SHA256_ARM64=b0040b2cf54bf77d225bc0fa319fb6459ed6d0ffcc4d1bd87354d55223ac73b0
 # pin-pair: fresh
 # renovate: datasource=github-releases depName=eugenioenko/ttt extractVersion=^v?(?<version>.+)$
 ARG TTT_VERSION=2.0.0
@@ -109,11 +109,11 @@ ARG LAZYGIT_VERSION=0.68.0
 # renovate: datasource=github-releases depName=XAMPPRocky/tokei extractVersion=^v?(?<version>.+)$
 ARG TOKEI_VERSION=13.0.0-alpha.0
 # renovate: datasource=github-releases depName=dlvhdr/gh-dash extractVersion=^v?(?<version>.+)$
-ARG GH_DASH_VERSION=4.27.0
+ARG GH_DASH_VERSION=4.28.0
 # renovate: datasource=github-releases depName=charmbracelet/gum extractVersion=^v?(?<version>.+)$
 ARG GUM_VERSION=2.0.2
 # renovate: datasource=github-releases depName=o2sh/onefetch extractVersion=^v?(?<version>.+)$
-ARG ONEFETCH_VERSION=3.4.0
+ARG ONEFETCH_VERSION=3.5.0
 # renovate: datasource=github-releases depName=wtfutil/wtf extractVersion=^v?(?<version>.+)$
 ARG WTF_VERSION=0.51.1
 # renovate: datasource=github-releases depName=ducaale/xh extractVersion=^v?(?<version>.+)$
@@ -121,7 +121,7 @@ ARG XH_VERSION=0.26.3
 # renovate: datasource=github-releases depName=alexpasmantier/television extractVersion=^v?(?<version>.+)$
 ARG TV_VERSION=0.15.9
 # renovate: datasource=github-releases depName=starship/starship extractVersion=^v?(?<version>.+)$
-ARG STARSHIP_VERSION=1.28.0
+ARG STARSHIP_VERSION=1.28.1
 
 LABEL org.opencontainers.image.source="https://github.com/evanharmon1/harmon-init" \
     org.opencontainers.image.revision="${IMAGE_REVISION}" \
