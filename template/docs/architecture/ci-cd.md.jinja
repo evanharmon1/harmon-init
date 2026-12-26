@@ -123,13 +123,22 @@ No deployment or measurement is performed on this path.
   removes it in an `always()` cleanup step, which covers the failure,
   step-timeout and cancellation paths. On a target that already carries a
   `claim:*` or `agent:*` label, `claude-plan` and `claude-implement` refuse to
+[% if use_claude_review %]
   start; `claude-review` only reads and comments, so it runs and leaves that
   label as it is. The cleanup is not a guarantee: a release whose DELETE fails
+[% else %]
+  start. The cleanup is not a guarantee: a release whose DELETE fails
+[% endif %]
   leaves the marker in place and turns the job **red** on purpose (a masked
   failure would be permanent, since no later run removes a claim it did not add),
   and runner loss, a force-cancel, or the job cap firing can strand the label
+[% if use_claude_review %]
   with no cleanup at all. A stranded `claim:claude` blocks further `plan` and
   `implement` mentions on that target until someone removes it by hand.
+[% else %]
+  with no cleanup at all. A stranded `claim:claude` blocks further mentions on
+  that target until someone removes it by hand.
+[% endif %]
 [% if use_codeql %]
 - `codeql.yml` — CodeQL SAST runs automatically and for free on public
   repositories. Private/internal repositories require paid GitHub Code Security
