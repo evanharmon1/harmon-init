@@ -50,7 +50,26 @@ printf '%s\n' "$non_utf8" | LC_ALL=C od -An -tu1 -v | awk '
 echo "==> a broken optional gum falls back without aborting the task"
 fake_bin="$(mktemp -d)"
 spinner_dir="$(mktemp -d "${TMPDIR:-/tmp}/test-output.XXXXXX")"
-trap 'rm -rf "$fake_bin" "$spinner_dir"' EXIT
+spinner_group=""
+# End the spinner case that is still running, with everything it started, and
+# only then remove the files it uses. A signal can come before run_spinner has
+# set spinner_group. The job table of this shell already has the case then.
+cleanup() {
+    trap '' HUP INT TERM
+    [ -n "$spinner_group" ] || spinner_group="$(jobs -pr)"
+    if [ -n "$spinner_group" ]; then
+        {
+            kill -KILL -- "-$spinner_group" || true
+            wait "$spinner_group" || true
+        } 2>/dev/null
+    fi
+    rm -rf "$fake_bin" "$spinner_dir"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mkdir "$spinner_dir/tmp"
 cat >"${fake_bin}/gum" <<'EOF'
 #!/bin/sh
 exit 42
@@ -91,30 +110,33 @@ case "$non_tty" in
 *$'\033'*) fail "non-terminal output_run emitted control sequences" ;;
 esac
 
-# run_spinner NAME SCRIPT [ARG] — run SCRIPT with the spinner forced on, and set
-# spinner_out and spinner_rc. SCRIPT gets the library, spinner_dir and ARG. A run
-# that has not ended after about 20 seconds fails the test and is stopped with
-# everything it started: job control gives it a process group of its own. A stock
-# Mac has no timeout command to do this.
+# run_spinner NAME SCRIPT [ARG] [SIGNAL] — run SCRIPT with the spinner forced on,
+# and set spinner_out and spinner_rc. SCRIPT gets the library, spinner_dir and
+# ARG, and starts with SIGNAL ignored. A run that has not ended after about 20
+# seconds fails the test, and cleanup stops it with everything it started: job
+# control gives it a process group of its own. A stock Mac has no timeout command
+# to do this. A run that leaves a file in its TMPDIR fails the test too.
 run_spinner() {
-    local name="$1" script="$2" arg="${3:-}" pid tries=0
+    local name="$1" script="$2" arg="${3:-}" ignored="${4:-}" tries=0
     set -m
-    env -u CI -u NO_COLOR OUTPUT_FD=2 OUTPUT_TEST_TTY=1 OUTPUT_TEST_SPINNER=1 OUTPUT_SPINNER_DELAY=0.01 \
-        LANG=C.UTF-8 TERM=xterm-256color bash -c "$script" _ "$lib" "$spinner_dir" "$arg" \
-        </dev/null >"$spinner_dir/out" 2>&1 &
-    pid=$!
+    (
+        [ -z "$ignored" ] || trap '' "$ignored"
+        exec env -u CI -u NO_COLOR OUTPUT_FD=2 OUTPUT_TEST_TTY=1 OUTPUT_TEST_SPINNER=1 \
+            OUTPUT_SPINNER_DELAY=0.01 LANG=C.UTF-8 TERM=xterm-256color TMPDIR="$spinner_dir/tmp" \
+            bash -c "$script" _ "$lib" "$spinner_dir" "$arg"
+    ) </dev/null >"$spinner_dir/out" 2>&1 &
+    spinner_group=$!
     set +m
-    while kill -0 "$pid" 2>/dev/null; do
-        if [ "$tries" -ge 200 ]; then
-            kill -KILL -- "-$pid" 2>/dev/null || true
-            fail "$name: output_run did not return within 20 seconds"
-        fi
+    while kill -0 "$spinner_group" 2>/dev/null; do
+        [ "$tries" -lt 200 ] || fail "$name: output_run did not return within 20 seconds"
         sleep 0.1
         tries=$((tries + 1))
     done
     spinner_rc=0
-    wait "$pid" 2>/dev/null || spinner_rc=$?
+    wait "$spinner_group" 2>/dev/null || spinner_rc=$?
+    spinner_group=""
     spinner_out="$(cat "$spinner_dir/out")"
+    [ -z "$(ls -A "$spinner_dir/tmp")" ] || fail "$name: output_run left its diagnostics file behind"
 }
 
 echo "==> spinner cleanup leaves no job and preserves command status"
@@ -135,38 +157,35 @@ case "$spinner_out" in
 *) fail "spinner did not erase its final frame" ;;
 esac
 
-# run_recorded NAME ENDING — run output_run with a command that waits until the
-# spinner is running and then does ENDING. Fails when the spinner is still there
-# afterwards. The sleep in front of PATH records its parent, the spinner.
+# run_recorded NAME ENDING [SIGNAL] — run output_run with a command that waits
+# until the spinner is running and then does ENDING. Fails when the spinner is
+# still there afterwards. The spinner calls the sleep function below, and the sh
+# in it records its parent, the spinner.
 run_recorded() {
     rm -f "$spinner_dir/pids"
     run_spinner "$1" '
         . "$1"
-        PATH="$2:$PATH"
-        output_run "Working" bash -c "until [ -s \"\$1\" ]; do :; done; $3" _ "$2/pids"
+        pids="$2/pids"
+        sleep() {
+            sh -c "echo \$PPID" >>"$pids"
+            command sleep "$@"
+        }
+        output_run "Working" bash -c "until [ -s \"\$1\" ]; do :; done; $3" _ "$pids"
         rc=$?
-        pid="$(head -n 1 "$2/pids")"
+        pid="$(head -n 1 "$pids")"
         if kill -0 "$pid" 2>/dev/null; then
             kill -KILL "$pid"
             exit 92
         fi
         exit "$rc"
-    ' "$2"
+    ' "$2" "${3:-}"
     [ "$spinner_rc" -ne 92 ] || fail "$1: output_run returned but its spinner is still running"
 }
-cat >"$spinner_dir/sleep" <<EOF
-#!/bin/sh
-echo "\$PPID" >>"$spinner_dir/pids"
-exec "$(command -v sleep)" "\$@"
-EOF
-chmod +x "$spinner_dir/sleep"
 
 echo "==> a spinner that ignores TERM is stopped and leaves no process"
 # A shell cannot trap a signal that was ignored when it started. So the shell
 # started here runs the real loop, and no TERM ever ends it.
-trap '' TERM
-run_recorded "ignored TERM" 'exit 23'
-trap - TERM
+run_recorded "ignored TERM" 'exit 23' TERM
 [ "$spinner_rc" -eq 23 ] || fail "ignored TERM: output_run returned $spinner_rc instead of 23"
 
 echo "==> an interrupted output_run leaves no spinner"
