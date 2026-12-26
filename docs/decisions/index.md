@@ -107,5 +107,4 @@ record is still open to edits.
   — rename the bottom model tier from `local` to `micro`, keeping `local` as a deprecated
   alias until #2299 (Accepted; amends 2026-08-16 and 2026-09-30).
 - [2026-12-26-keep-the-implementer-tier-independent-of-the-rigor.md](2026-12-26-keep-the-implementer-tier-independent-of-the-rigor.md)
-  — keep the implementer tier independent of the rigor (Accepted, one ruling open; amends
-  2026-09-30 (issue classification) D5).
+  — keep the implementer tier independent of the rigor (Accepted; amends 2026-09-30 (issue classification) D5).

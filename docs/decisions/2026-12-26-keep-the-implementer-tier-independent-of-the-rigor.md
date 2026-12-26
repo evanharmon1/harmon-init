@@ -1,7 +1,7 @@
 # Keep the implementer tier independent of the rigor
 
 Date: 2026-12-26
-Status: accepted, except the ruling marked open below
+Status: accepted
 
 Amends [2026-09-30-classify-issues-by-impact-risk-complexity-and-derive-the-tier.md](2026-09-30-classify-issues-by-impact-risk-complexity-and-derive-the-tier.md)
 D5, the resolution order, for the implementer tier only.
@@ -31,13 +31,14 @@ gave a `standard` implementer and `rigor:cursory` an `economy` one, undisclosed
    without a matrix. The cost: two conflicting Risk labels plus `rigor:cursory`
    still give an `economy` implementer.
 
-## Ruling open: a reviewer below the implementer
+## A reviewer below the implementer is disclosed, not raised
 
-**OPEN, not decided.** With the Tier independent, an `apex` implementer runs
-beside a `frontier` reviewer under thorough or deep rigor, and beside a
-`standard` one under standard rigor. The question is whether to keep disclosing
-that (`role-tier-floor`), as D5 does, or to raise the reviewer. Until the
-maintainer rules, the reader keeps D5's behaviour and discloses it.
+Maintainer's ruling, 2026-12-26: a reviewer that resolves below the implementer is
+disclosed (`role-tier-floor`), as D5 has it, and never raised. Schema version 3 is
+to tie the reviewer to the implementer ([harmon-devkit#2263](https://github.com/evanharmon1/harmon-devkit/issues/2263)),
+so a second mechanism in version 2 would be short-lived. The cost: in 9 of the 24
+combinations of six rigors and the derived Tiers `economy` to `apex`, the
+reviewer ranks below the implementer; for `apex`, at every rigor but forensic.
 
 ## Consequences
 
