@@ -745,8 +745,8 @@ relay_stderr() {
 # read-only would replace that profile and lift its limits. This succeeds, with
 # the reason in profile_note, when one of the operator's own Codex configuration
 # files selects a profile or cannot be read; the review then starts without the
-# flag. The files are read as text, because the CLI has no command that prints
-# its configuration, and any line but a comment counts. A wrong yes costs only
+# flag. The files are read as text, because the CLI has no stable command that
+# prints its configuration, and any line but a comment counts. A wrong yes costs only
 # the write protection. A wrong no would give Codex more access than the operator
 # allowed.
 #

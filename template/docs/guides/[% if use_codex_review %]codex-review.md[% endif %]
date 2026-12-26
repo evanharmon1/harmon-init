@@ -187,18 +187,24 @@ that in two ways, and no option or focus text removes either of them:
 
 The rule in the prompt is an instruction to a model, so it lowers the chance of
 a test run but cannot exclude one. The read-only sandbox keeps such a run from
-leaving files behind, unless one of your own Codex allow rules matches the
-command.
+leaving files behind, unless a Codex allow rule matches the command.
 
-An allow rule is a rule with `decision = "allow"` that you have added to Codex,
-for example in the `rules` folder of your Codex home directory. A command that
-matches it runs outside the sandbox, without a question, and can write files.
-The header still says `sandbox: read-only`. This was seen on 2026-12-26 with
-Codex 0.178.0 and 0.180.0: with an allow rule for `touch`, that command created
-files in the repository and in the temporary directory, and a shell script with
-an allow rule wrote a file too. Writing commands that matched no rule still
-failed. This script does not change your rules, so an allow rule for a test or
-build command also applies during a review.
+An allow rule is a rule with `decision = "allow"`. Codex loads such rules from
+the `rules` folder of your Codex home directory, from the system's folder
+`/etc/codex/rules`, and from the repository itself if you have marked the
+repository as trusted. A command that matches an allow rule runs outside the
+sandbox, without a question, and can write files. The header still says
+`sandbox: read-only`. This was seen on 2026-12-26 with Codex 0.178.0 and
+0.180.0: with an allow rule for `touch`, that command created files in the
+repository and in the temporary directory, and a shell script with an allow rule
+wrote a file too. Writing commands that matched no rule still failed. This
+script does not change these rules, so an allow rule for a test or build command
+also applies during a review.
+
+A branch under review can therefore bring its own allow rule into a trusted
+repository, and a command that matches it can write files although the flag is
+set. This was also seen on 2026-12-26 with Codex 0.178.0 and 0.180.0. So check
+the repository's Codex rules before you review a branch that you do not trust.
 
 `--config sandbox_mode="read-only"` would not be enough. Where
 `/etc/codex/managed_config.toml` sets `sandbox_mode`, as the devcontainer image
@@ -228,9 +234,18 @@ The script looks for the key in these files, in every line but a comment:
 
 A note at the start of the review names the file. If one of these files exists
 but cannot be read, the script also leaves the flag off and says so. The rule in
-the prompt always stays. The script looks nowhere else. An organization can also
-send Codex settings through its cloud policies or macOS device management, and
-the script does not see a profile that comes that way.
+the prompt always stays.
+
+The script looks nowhere else. An organization can also send Codex settings
+through macOS device management or its cloud policies, and the script does not
+see a profile that is selected there. It passes the flag, the flag replaces that
+profile, and Codex can then read the paths that the profile forbids. The script
+prints no note about it. This is a known gap. Limits that the organization sets
+as a requirement, not as a setting, stay in force. If you also set
+`default_permissions` in your own Codex configuration, the script leaves the flag
+off. The gap is known from the source of Codex 0.180.0 and from a test on
+2026-12-26 with a stand-in for such a setting on Linux. It was not tried on a
+real Mac or with a real cloud policy.
 
 The script does not read a Codex configuration file inside the repository. The
 branch under review could change that file, and so choose the permissions for its
