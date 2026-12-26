@@ -4,7 +4,12 @@ Date: 2026-12-26
 Status: accepted
 
 Amends [2026-09-30-classify-issues-by-impact-risk-complexity-and-derive-the-tier.md](2026-09-30-classify-issues-by-impact-risk-complexity-and-derive-the-tier.md)
-D5, the resolution order, for the implementer tier only.
+D5, the resolution order, for the implementer tier only. By the maintainer's
+ruling of 2026-12-26 it is an exception to
+[2026-08-25-versioned-devflow-compatibility-contract.md](2026-08-25-versioned-devflow-compatibility-contract.md),
+which asks for a new schema version when a meaning changes incompatibly: this
+corrects the order inside version 2. D5 added rungs to version 2 in place before;
+reversing an existing expected result of its corpus happens here for the first time.
 
 ## Context
 
@@ -20,16 +25,14 @@ gave a `standard` implementer and `rigor:cursory` an `economy` one, undisclosed
 1. **The implementer tier** resolves from the first of these that applies:
    an operator tier instruction, a pinned Tier, a `tier:implementer:*` label,
    the derived Tier, the resolved rigor profile's `implementer_tier`.
-2. **A rigor choice is not on that list**, whether it comes from the operator, a
-   `rigor:*` label or a run profile. It selects rounds, breadth and the other
-   roles' tiers. A derived Tier that differs from the profile is disclosed as
-   off-profile, as before.
+2. **A rigor choice is not on that list**, be it from the operator, a `rigor:*`
+   label or a run profile. It selects rounds, breadth and the other roles' tiers.
+   A derived Tier that differs from the profile is still disclosed as off-profile.
 3. **A Tier that cannot be computed** (a partial or conflicting classification,
-   or a policy without `[tier.matrix]`) keeps its result. With a chosen rigor
-   the profile decides and resolution succeeds; without one it is indeterminate.
-   Stopping in both cases would stop every classified issue in a repository
-   without a matrix. The cost: two conflicting Risk labels plus `rigor:cursory`
-   still give an `economy` implementer.
+   or a policy without `[tier.matrix]`) resolves as before: a chosen rigor's
+   profile decides; without one the result is indeterminate. Always stopping would
+   stop every classified issue in a repository without a matrix. The cost: two
+   conflicting Risk labels plus `rigor:cursory` still give an `economy` implementer.
 
 ## A reviewer below the implementer is disclosed, not raised
 
@@ -42,11 +45,10 @@ reviewer ranks below the implementer; for `apex`, at every rigor but forensic.
 
 ## Consequences
 
-- **The tier can also go down.** Forensic rigor on an `xs`, low-risk issue used to
-  give a `frontier` implementer. It now gives `micro`, the issue's derived Tier,
-  which no configured family can run in this repository today: the reader warns
-  `tier-unachievable`. High rigor buys more review, not a stronger implementer.
-  To get one, give an operator tier instruction or pin the Tier.
+- **The tier can also go down.** Forensic rigor on an `xs`, low-risk issue gave a
+  `frontier` implementer. It now gives `micro`, the derived Tier, which no
+  configured family can run here today (`tier-unachievable`). High rigor buys more
+  review; for a stronger implementer, give an operator tier instruction or a pin.
 - Runs under a `[run.*]` profile use each issue's Tier, and cost accordingly.
 - harmon-devkit's vendored reader follows this order from the release that
   carries [harmon-devkit#2054](https://github.com/evanharmon1/harmon-devkit/issues/2054).
