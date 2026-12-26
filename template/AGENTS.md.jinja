@@ -510,7 +510,7 @@ never 🏁 converged.
 
 **Rigor and strategy are resolved from `.devflow.toml`, not restated here.**
 Rigor selects a `[rigor.<level>]` profile, which points to a `[rounds.*]`
-policy and `[breadth.*]` envelope and supplies all five role-tier choices.
+policy and `[breadth.*]` envelope and supplies a profile tier for each of the five roles.
 Strategy selects a `[strategy.*]` topology. Resolve explicit operator input,
 then [% if project_management == 'github' or use_foreman %]trusted issue labels, then [% endif %]`default_rigor` / `default_strategy`;
 use the reader's built-in fallback only when the policy file is absent. Read
@@ -599,7 +599,10 @@ unqualified operator tier instruction targets the implementer, and
 `tier:<role>:<value>` targets one of those five roles. [% if project_management == 'github' or use_foreman %]An unqualified
 `tier:<value>` label is not a role override: it is the issue's stored Tier, a
 cache of the derived Tier, or the pinned Tier when `tier:pinned` is also
-present. [% endif %]Resolve role-label conflicts on `tier_order`, disclose every
+present. The implementer tier is the first of: an operator tier instruction, the
+pinned Tier, a `tier:implementer:*` label, the derived Tier, the resolved rigor
+profile's tier. Choosing a rigor never displaces the derived Tier. [% endif %]Resolve
+role-label conflicts on `tier_order`, disclose every
 off-profile choice, and never silently change model family or vendor.
 
 **When the change under review edits `.devflow.toml`, `agent-registry.json`,
