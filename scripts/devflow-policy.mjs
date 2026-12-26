@@ -2893,10 +2893,10 @@ export function decodeHistoricalPolicy(
 //   5. the resolved rigor profile's tier
 // A chosen rigor (operator, rigor:* label or run profile) selects the profile
 // and is no rung of its own (ADR 2026-12-26): an operator who means to set the
-// implementer tier gives a tier instruction. It matters here only when the
-// derived Tier cannot be computed: a chosen rigor's profile then decides, while
-// without one the result is indeterminate. Every other role: operator tier >
-// label tier > profile.
+// implementer tier gives a tier instruction. It matters here only when a
+// classification yields no Tier: a chosen rigor's profile then decides, while
+// without one the result is indeterminate (an unclassified issue takes the
+// profile either way). Every other role: operator tier > label tier > profile.
 //
 // Nothing here corrects a result. A role tier that differs from its profile,
 // or a companion left below the implementer, is DISCLOSED (`disclosures`) for
@@ -3306,8 +3306,8 @@ export function tierAchievabilityWarnings(resolved, registryDoc) {
  *   - rigor, strategy: requested overrides (else default_rigor/default_strategy)
  *   - rigorSource: "operator" | "label" — who chose `rigor` (default
  *     operator). Pass `rigor` ONLY when one of them chose it: a chosen rigor's
- *     profile decides the implementer tier when the derived Tier cannot be
- *     computed, where the default leaves it indeterminate.
+ *     profile decides the implementer tier when an issue's classification
+ *     yields no Tier, where the default leaves it indeterminate.
  *   - tierOverrides / tierLabels: { role: tier } from an operator tier
  *     instruction (an unqualified one targets the implementer) / from
  *     authorized role-scoped tier:<role>:* labels — the only label overrides.

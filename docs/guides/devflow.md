@@ -345,9 +345,11 @@ Choosing a rigor, by an operator instruction, a `rigor:*` label or a run
 profile, selects the profile but never displaces a pin or the derived Tier. So a
 high rigor does not raise the implementer of an issue with a low Tier; to set
 that tier, give an operator tier instruction. Pass a rigor to the reader only
-when somebody chose it: if the derived Tier cannot be computed, a chosen rigor's
-profile decides, while the default leaves the result indeterminate. The other
-four roles resolve operator tier > label tier > profile.
+when somebody chose it: if an issue's classification yields no Tier (it is
+partial or invalid, or the policy has no matrix), a chosen rigor's profile
+decides, while the default leaves the result indeterminate. An issue without any
+Risk or Complexity takes the profile either way. The other four roles resolve
+operator tier > label tier > profile.
 
 The vendored reader follows this order from the harmon-devkit release that
 carries harmon-devkit#2054. With an older skills pin, a chosen rigor's profile
