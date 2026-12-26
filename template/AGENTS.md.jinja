@@ -601,8 +601,8 @@ unqualified operator tier instruction targets the implementer, and
 cache of the derived Tier, or the pinned Tier when `tier:pinned` is also
 present. The implementer tier is the first of: an operator tier instruction, the
 pinned Tier, a `tier:implementer:*` label, the derived Tier, the resolved rigor
-profile's tier. Choosing a rigor never displaces the derived Tier. [% endif %]Resolve
-role-label conflicts on `tier_order`, disclose every
+profile's tier. Choosing a rigor never displaces the derived Tier, except in a
+vendored reader from before harmon-devkit#2054. [% endif %]Resolve role-label conflicts on `tier_order`, disclose every
 off-profile choice, and never silently change model family or vendor.
 
 **When the change under review edits `.devflow.toml`, `agent-registry.json`,
