@@ -174,7 +174,8 @@ it on. `--policy` needs `jq`.
 A review is meant to read the change, not to run the project. The script asks for
 that in two ways, and no option or focus text removes either of them:
 
-- It starts `codex exec --sandbox read-only review`. The flag sets the sandbox
+- It starts `codex exec --sandbox read-only review`, unless Codex has a
+  [permission profile](#permission-profiles). The flag sets the sandbox
   for the commands that Codex runs under it. Codex can still read files and run
   commands that only read, but a command in this sandbox that writes a file, in
   the repository or in the temporary directory, fails. During a review Codex
@@ -185,8 +186,9 @@ that in two ways, and no option or focus text removes either of them:
   test run could settle a finding, Codex says so in the finding.
 
 The rule in the prompt is an instruction to a model, so it lowers the chance of
-a test run but cannot exclude one. The sandbox keeps such a run from leaving
-files behind, unless one of your own Codex allow rules matches the command.
+a test run but cannot exclude one. The read-only sandbox keeps such a run from
+leaving files behind, unless one of your own Codex allow rules matches the
+command.
 
 An allow rule is a rule with `decision = "allow"` that you have added to Codex,
 for example in the `rules` folder of your Codex home directory. A command that
@@ -209,6 +211,47 @@ for `sandbox: read-only` in the header that Codex prints at the start of a run.
 The read-only sandbox needs the same support from the system as Codex's other
 sandboxes. Where a container does not allow it, Codex cannot run any shell
 command during a review, and reviews from the embedded diff alone.
+
+#### Permission profiles
+
+A permission profile is a `[permissions.<name>]` table in the Codex
+configuration, and the key `default_permissions` selects it. A profile can
+forbid Codex to read some paths. The `--sandbox` flag would replace the profile,
+and Codex could then read those paths. So the script leaves the flag off when it
+finds that key, and the review keeps the permissions that you have set.
+
+The script looks for the key in these files, in every line but a comment:
+
+- `config.toml` in your Codex home directory, also where `CODEX_HOME` moves it
+- `/etc/codex/config.toml` and `/etc/codex/managed_config.toml`
+- `config.toml` in the `.codex` folder of the repository, and of each directory
+  above it
+
+A note at the start of the review names the file. If one of these files exists
+but cannot be read, the script also leaves the flag off and says so. The rule in
+the prompt always stays. The script looks nowhere else. An organization can also
+send Codex settings through its cloud policies or macOS device management, and
+the script does not see a profile that comes that way.
+
+Without the flag, only your profile can keep Codex from writing files during a
+review. A profile that should do that has to say so itself:
+
+```toml
+default_permissions = "fenced"
+
+[permissions.fenced]
+extends = ":read-only"
+
+[permissions.fenced.filesystem]
+"/path/to/private/files" = "deny"
+```
+
+On 2026-12-26, with Codex 0.180.0, a review with such a profile could not read
+the denied folder and could not write a file.
+
+Where a managed configuration sets `sandbox_mode`, as the devcontainer image
+does, a profile has no effect, with or without the flag. If you still select one
+there, the flag stays off and the managed mode decides what a review can write.
 
 ### The embedded diff
 

@@ -26,10 +26,11 @@
 # custom instructions ("custom review instructions" is its own review mode),
 # so the resolved scope is written INTO the instructions instead.
 # The script asks Codex for its read-only sandbox itself, whatever sandbox mode
-# the user's Codex configuration sets, and the prompt tells Codex to read and
-# not to run tests, builds or other project tasks. A command that matches an
-# allow rule the user has added to Codex still runs outside that sandbox, and
-# the script does not change such rules. Findings are advisory
+# the user's Codex configuration sets, unless that configuration selects a
+# permission profile (see keeps_codex_permissions). The prompt always tells Codex
+# to read and not to run tests, builds or other project tasks. A command that
+# matches an allow rule the user has added to Codex still runs outside that
+# sandbox, and the script does not change such rules. Findings are advisory
 # hypotheses for the primary agent/human to adjudicate (AGENTS.md
 # "Second-Model Review") — this is never part of `verify`/`ci`. Both modes ask for findings labelled on the P0–P3
 # scale whose single normative statement is docs/review-guidelines.md
@@ -740,7 +741,49 @@ relay_stderr() {
     return "$status"
 }
 
+# A permission profile can forbid Codex to read some paths, and --sandbox
+# read-only would replace that profile and lift its limits. This succeeds, with
+# the reason in profile_note, when a Codex configuration file selects a profile
+# or cannot be read; the review then starts without the flag. The files are read
+# as text, because the CLI has no command that prints its configuration, and any
+# line but a comment counts. A wrong yes costs only the write protection. A wrong
+# no would give Codex more access than the operator allowed.
+#
+# Codex starts in $repo_root and reads that directory's .codex. With a
+# project_root_markers setting it can read those of the directories above as
+# well, so they all count. requirements.toml is not here, because its limits
+# hold with the flag too. CODEX_REVIEW_TEST_ROOT is for the tests only.
+profile_note=""
+keeps_codex_permissions() {
+    local root="${CODEX_REVIEW_TEST_ROOT:-}" home="${CODEX_HOME:-}" dir="$repo_root" file line files
+    [ -n "$home" ] || home=~/.codex
+    files=("$home/config.toml" "$root/etc/codex/config.toml" "$root/etc/codex/managed_config.toml")
+    while :; do
+        files+=("$dir/.codex/config.toml")
+        [ -n "$dir" ] && [ "$dir" != "$root" ] || break
+        dir="${dir%/*}"
+    done
+    for file in "${files[@]}"; do
+        [ -e "$file" ] || [ -L "$file" ] || continue
+        profile_note="cannot tell whether a Codex permission profile is configured, because $file cannot be read"
+        [ -f "$file" ] && [ -r "$file" ] || return 0
+        while IFS= read -r line || [ -n "$line" ]; do
+            if [[ $line == *default_permissions* && ! $line =~ ^[[:space:]]*# ]]; then
+                profile_note="a Codex permission profile is configured in $file (default_permissions)"
+                return 0
+            fi
+        done <"$file" || return 0
+    done
+    return 1
+}
+
 [ -z "$finder_header" ] || printf '%s\n' "$finder_header" >&2
+
+codex_args=(exec --sandbox read-only review)
+if keeps_codex_permissions; then
+    codex_args=(exec review)
+    printf 'Note: %s. This review leaves the permissions of Codex as they are and does not ask for the read-only sandbox, which would replace such a profile. Codex can write files during this review where its own permissions allow it.\n' "$profile_note" >&2
+fi
 
 # Feed the prompt through stdin (`review -`): a single argv element is
 # capped (~128 KiB per arg on Linux), and cap_manifest bounds entry count,
@@ -754,10 +797,13 @@ relay_stderr() {
 # first. Under pipefail the filter exits 0, leaving codex's own status as the
 # rightmost non-zero, so a failed review still fails the task.
 #
-# --sandbox belongs to `codex exec`, so it stands before `review`, which refuses
-# it. `--config sandbox_mode=...` is no substitute: a managed_config.toml that
-# sets the mode, as the devcontainer's does, silently wins over it.
-{ printf '%s\n' "$instructions" | codex exec --sandbox read-only review \
+# codex_args asks for Codex's read-only sandbox, so that nothing it runs leaves
+# files behind. Where the operator has a permission profile, the flag stays off,
+# because it would replace that profile and let Codex read what the profile
+# forbids. --sandbox belongs to `codex exec`, so it stands before `review`, which
+# refuses it. `--config sandbox_mode=...` is no substitute: a managed_config.toml
+# that sets the mode, as the devcontainer's does, silently wins over it.
+{ printf '%s\n' "$instructions" | codex "${codex_args[@]}" \
     --model "$review_model" \
     --config "model_reasoning_effort=$review_reasoning" \
     - 2>&1 1>&3 3>&- | relay_stderr >&2; } 3>&1

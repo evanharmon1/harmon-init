@@ -24,8 +24,10 @@
 # refusal happens before Codex starts.
 # And guards the read-only review (harmon-init#2369): the arguments ask for the
 # read-only sandbox, and the prompt ends with the rule against running tests,
-# whatever the focus text or the guidelines say. The stub cannot show that a
-# real Codex honours the sandbox; the guide says how to check that.
+# whatever the focus text or the guidelines say. The sandbox flag stays off only
+# where a Codex configuration file selects a permission profile or cannot be
+# read. The stub cannot show that a real Codex honours the sandbox; the guide
+# says how to check that.
 # Run via `task test:codex-review`.
 set -euo pipefail
 
@@ -79,6 +81,12 @@ stub_argv="${test_tmp}/stub-argv"
 export STUB_ARGV="$stub_argv"
 # The caller's own bound would change what the cases below expect.
 unset CODEX_REVIEW_MAX_STDERR_BYTES
+# So would this machine's own Codex configuration. The script takes the user's
+# from CODEX_HOME, and with the second variable it looks for /etc/codex and for
+# .codex folders inside this directory only.
+export CODEX_HOME="${test_tmp}/codex-home"
+CODEX_REVIEW_TEST_ROOT="$(cd "$test_tmp" && pwd -P)"
+export CODEX_REVIEW_TEST_ROOT
 
 git_t() {
     git -c user.email=test@test -c user.name=test "$@"
@@ -1120,6 +1128,73 @@ for mode in review challenge; do
     done
 done
 set --
+
+echo "==> only a Codex permission profile, or a file that cannot be read, keeps the read-only flag off"
+profile_cases=0
+own_home="${test_tmp}/own-home"
+system_codex="${CODEX_REVIEW_TEST_ROOT}/etc/codex"
+mkdir -p "$CODEX_HOME" "$system_codex" "$own_home/.codex" "$ro/.codex" "${test_tmp}/.codex"
+# assert_flag <what> [<reason the note must give>] — without a reason the flag
+# must be there and no note. $config is the one configuration file of the case,
+# and it is removed at the end.
+assert_flag() {
+    local mode want='exec --sandbox read-only review' notes="${test_tmp}/profile-notes"
+    [ "$#" -eq 1 ] || want='exec review'
+    for mode in review challenge; do
+        : >"$stub_argv"
+        out="$(cd "$ro" && HOME="$own_home" ./scripts/codex-review.sh "$mode" --base main 2>"$notes")" ||
+            fail "$1: the $mode run failed: $(cat "$notes")"
+        [ "$(cat "$stub_argv")" = "$want --model gpt-6.2-sol --config model_reasoning_effort=high -" ] ||
+            fail "$1: wrong arguments for $mode: $(cat "$stub_argv")"
+        assert_reading_only "$1, $mode" 'GUIDELINE-SAYS-RUN'
+        [ "$(grep -c 'permission profile' "$notes")" -eq $(($# - 1)) ] || fail "$1: wrong number of notes: $(cat "$notes")"
+        [ "$#" -eq 1 ] || grep -Fq "Note: $2. This review leaves the permissions of Codex as they are" "$notes" ||
+            fail "$1: the note does not give the reason: $(cat "$notes")"
+    done
+    rm -rf "$config"
+    profile_cases=$((profile_cases + 1))
+}
+profile_in() {
+    printf 'a Codex permission profile is configured in %s (default_permissions)' "$1"
+}
+unreadable() {
+    printf 'cannot tell whether a Codex permission profile is configured, because %s cannot be read' "$1"
+}
+config="$CODEX_HOME/config.toml"
+assert_flag 'no Codex configuration'
+printf 'model = "gpt-test"\n[permissions.fenced]\nextends = ":read-only"\n' >"$config"
+assert_flag 'a configuration file without the key'
+printf '# default_permissions = "x"\n \t# default_permissions = "x"\n' >"$config"
+assert_flag 'the key only in comments'
+printf 'default_permissions = "fenced"\n' >"$config"
+assert_flag 'the key in CODEX_HOME' "$(profile_in "$config")"
+printf '# a comment\n[profiles.x]\n  default_permissions = "fenced"' >"$config"
+assert_flag 'the key in a profiles table, on a last line without a line break' "$(profile_in "$config")"
+printf 'profiles.x.default_permissions = "fenced"\n' >"$config"
+assert_flag 'the key as a dotted key' "$(profile_in "$config")"
+mkdir "$config"
+assert_flag 'a folder in place of the file' "$(unreadable "$config")"
+printf 'model = "gpt-test"\n' >"$config"
+chmod 000 "$config"
+if [ -r "$config" ]; then
+    echo "    (skipped: this user can read a file without read permission, so no file can be made unreadable)"
+    rm -f "$config"
+else
+    assert_flag 'a file without read permission' "$(unreadable "$config")"
+fi
+# The last one is above the repository, where project_root_markers can lead.
+for config in "$system_codex/config.toml" "$system_codex/managed_config.toml" \
+    "$(cd "$ro" && pwd -P)/.codex/config.toml" "${CODEX_REVIEW_TEST_ROOT}/.codex/config.toml"; do
+    printf 'default_permissions = "fenced"\n' >"$config"
+    assert_flag "the key in $config" "$(profile_in "$config")"
+done
+config="$own_home/.codex/config.toml"
+printf 'default_permissions = "fenced"\n' >"$config"
+(
+    unset CODEX_HOME
+    assert_flag 'the key in HOME while CODEX_HOME is not set' "$(profile_in "$config")"
+) || exit 1
+profile_cases=$((profile_cases + 1))
 
 echo "==> the severity scale in docs/review-guidelines.md and in the prompt are the same lines"
 # The file holds the scale's single normative statement (#964); the prompt
@@ -2682,4 +2757,4 @@ if out="$(CLAUDE_CONFIG_DIR="${fake_claude}2" CLAUDE_PLUGIN_DATA="${test_tmp}/pl
 fi
 grep -q "non-interactive" <<<"$out" || fail "missing non-interactive disable refusal message: $out"
 
-echo "codex-review + codex-gate guards OK ($((99 + 4 * ${#bound_awks[@]} + standardize_cases + selection_cases + finder_cases)) cases)"
+echo "codex-review + codex-gate guards OK ($((99 + 4 * ${#bound_awks[@]} + standardize_cases + selection_cases + finder_cases + profile_cases)) cases)"
