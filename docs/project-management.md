@@ -1624,10 +1624,13 @@ string, but it has two very different consumers:
   each other: the assignee converges, the label is idempotent, and the field is
   last-writer-wins. A claim makes concurrent work discoverable by a human; it
   does not prevent it.
-- **The Claude Actions workflows — a fail-closed gate.** A run refuses to
-  start on a target that already carries any `claim:*` or `agent:*` label, and
-  says which one. That is enforcement, not advice, and it is why a stale claim
-  blocks mentions on that issue until somebody removes the label.
+- **The Claude Actions workflows — a fail-closed gate.** A `plan` or
+  `implement` run refuses to start on a target that already carries any
+  `claim:*` or `agent:*` label, and says which one. That is enforcement, not
+  advice, and it is why a stale claim blocks `plan` and `implement` mentions on
+  that target until somebody removes the label.
+  A `review` run on a claimed target goes ahead and leaves the label as it is,
+  because a review only reads and comments.
 
 The gap between the two is deliberate rather than unfinished: a workflow run
 has one entry point to gate, while an interactive session can start anywhere,
