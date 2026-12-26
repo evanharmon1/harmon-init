@@ -14,6 +14,8 @@ D4's "Reconcile drift" bullet is amended by [#1450](https://github.com/evanharmo
 
 D4's organization-wide walk and D6's rule that `needs-triage` is never set by hand are amended by [ADR 2026-10-05 (file unclassified issues with needs-triage; walk organizations standalone)](2026-10-05-file-unclassified-issues-with-needs-triage-and-walk-organizations-standalone.md): the walk is a standalone organization workflow, and `needs-triage` is added at filing and derived after that.
 
+D5's resolution order is amended by [ADR 2026-12-26 (implementer tier independent of the rigor)](2026-12-26-keep-the-implementer-tier-independent-of-the-rigor.md): `rigor:*` is no rung of the implementer tier.
+
 Supersedes whatever an earlier record says that conflicts with the
 retirements in D8 — `suggest:*`, the `Size` project field, the
 personal-project `Priority` field, the ponderousdev `Agent` issue field, and
