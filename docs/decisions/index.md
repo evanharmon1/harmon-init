@@ -69,8 +69,8 @@ record is still open to edits.
   (GET-only API reads)).
 - [2026-09-30-classify-issues-by-impact-risk-complexity-and-derive-the-tier.md](2026-09-30-classify-issues-by-impact-risk-complexity-and-derive-the-tier.md)
   — classify issues by impact, risk, and complexity, and derive the tier
-  (Accepted; amended by 2026-10-01 (Tier as a label), 2026-10-01 (Priority AI axis) and
-  2026-10-05 (filing rule and organization walk)).
+  (Accepted; amended by 2026-10-01 (Tier as a label), 2026-10-01 (Priority AI axis),
+  2026-10-05 (filing rule and organization walk) and 2026-12-26 (implementer tier)).
 - [2026-09-30-rename-numbered-decision-records-by-date.md](2026-09-30-rename-numbered-decision-records-by-date.md)
   — rename numbered decision records by date (Accepted).
 - [2026-10-01-store-the-tier-as-a-label-on-every-owner-type.md](2026-10-01-store-the-tier-as-a-label-on-every-owner-type.md)
@@ -106,3 +106,5 @@ record is still open to edits.
 - [2026-12-20-rename-the-bottom-model-tier-to-micro.md](2026-12-20-rename-the-bottom-model-tier-to-micro.md)
   — rename the bottom model tier from `local` to `micro`, keeping `local` as a deprecated
   alias until #2299 (Accepted; amends 2026-08-16 and 2026-09-30).
+- [2026-12-26-keep-the-implementer-tier-independent-of-the-rigor.md](2026-12-26-keep-the-implementer-tier-independent-of-the-rigor.md)
+  — keep the implementer tier independent of the rigor (Accepted; amends 2026-09-30 (issue classification) D5; exception to 2026-08-25).

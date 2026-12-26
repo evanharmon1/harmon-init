@@ -674,6 +674,16 @@ reader_reversion_is_killed role-input-tier \
     matrix-corner-xs-trivial-derives-micro \
     'const authoredTier = authoredTierOf(r)' \
     'const authoredTier = r.tier'
+# A chosen rigor never decides the implementer tier over a derived Tier, and
+# still decides when the Tier cannot be computed (ADR 2026-12-26).
+reader_reversion_is_killed rigor-outranks-derived-tier \
+    derived-tier-above-rigor-label \
+    "} else if (role === 'implementer') {" \
+    "} else if (role === 'implementer' && !rigorChosen) {"
+reader_reversion_is_killed uncomputable-tier-stops-a-chosen-rigor \
+    chosen-rigor-decides-when-the-tier-cannot-be-computed \
+    "issue.status === 'indeterminate' && !rigorChosen" \
+    "issue.status === 'indeterminate'"
 # Each vector must isolate its intended guard, rather than be rejected by
 # an unrelated usage check or a present branch policy's registry requirement.
 reader_reversion_is_killed empty-merge-base-conflict \
