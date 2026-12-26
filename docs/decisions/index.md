@@ -38,7 +38,7 @@ record is still open to edits.
   — the dev devcontainer authenticates as the operator, not the bot (Accepted).
 - [2026-08-07-unified-agent-vocabulary.md](2026-08-07-unified-agent-vocabulary.md)
   — use one model-centric agent vocabulary and registry (Accepted; amends 2026-07-12 arming;
-  partly superseded by 2026-09-30 (issue classification)).
+  partly superseded by 2026-09-30 (issue classification); D3 amended by 2026-12-26).
 - [2026-08-16-method-and-tier-axes.md](2026-08-16-method-and-tier-axes.md)
   — method and tier strategy axes (Accepted; D4 superseded by 2026-08-24; amended and partly
   superseded by 2026-09-30 (issue classification)).
@@ -108,3 +108,6 @@ record is still open to edits.
   alias until #2299 (Accepted; amends 2026-08-16 and 2026-09-30).
 - [2026-12-26-keep-the-implementer-tier-independent-of-the-rigor.md](2026-12-26-keep-the-implementer-tier-independent-of-the-rigor.md)
   — keep the implementer tier independent of the rigor (Accepted; amends 2026-09-30 (issue classification) D5; exception to 2026-08-25).
+- [2026-12-26-let-claude-review-a-claimed-target.md](2026-12-26-let-claude-review-a-claimed-target.md)
+  — let a Claude review run on a target that already carries a claim label
+  (Accepted; amends 2026-08-07 D3).

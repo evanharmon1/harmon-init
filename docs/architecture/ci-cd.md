@@ -103,16 +103,20 @@ scheduling only.
   label trigger and no open/assign trigger; the retired `claude-plan`,
   `claude-implement`, and `claude-review` labels are gone, because a label or an
   assignment carries no actor the allowlist can check on every path. Each run
-  applies `claim:claude` to the target once the sender gate passes and removes it
-  in an `always()` cleanup step, which covers the failure, step-timeout and
-  cancellation paths. It is not a guarantee: a release whose DELETE fails leaves
-  the marker in place and turns the job **red** on purpose (a masked failure
-  would be permanent, since the next run reads the surviving claim and refuses),
+  applies `claim:claude` to an unclaimed target once the sender gate passes and
+  removes it in an `always()` cleanup step, which covers the failure,
+  step-timeout and cancellation paths. On a target that already carries a
+  `claim:*` or `agent:*` label, `claude-plan` and `claude-implement` refuse to
+  start; `claude-review` only reads and comments, so it runs and leaves that
+  label as it is. The cleanup is not a guarantee: a release whose DELETE fails
+  leaves the marker in place and turns the job **red** on purpose (a masked
+  failure would be permanent, since no later run removes a claim it did not add),
   and runner loss, a force-cancel, or the job cap firing can strand the label
-  with no cleanup at all. A stranded `claim:claude` blocks further mentions on
-  that target until someone removes it by hand. `claude-implement` opens a **draft** PR as its normal deliverable
-  and never promotes it: it cannot complete the readiness gate, so the handoff
-  belongs to a shepherd session.
+  with no cleanup at all. A stranded `claim:claude` blocks further `plan` and
+  `implement` mentions on that target until someone removes it by hand.
+  `claude-implement` opens a **draft** PR as its normal deliverable and never
+  promotes it: it cannot complete the readiness gate, so the handoff belongs to
+  a shepherd session.
 - The `build.yml` security job runs gitleaks + dependency audit + Semgrep CE
   (this repo has no CodeQL workflow — no first-party CodeQL-supported
   language). Generated repos with `use_codeql=true` add `codeql.yml`, and

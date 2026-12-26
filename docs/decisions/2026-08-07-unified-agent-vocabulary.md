@@ -14,6 +14,10 @@ D4's advisory-routing clause (`suggest:*`), D6's `suggest:*` half, D8's
 `suggest:*` migration guidance (its `claim:*` guidance stands), and D10's
 listing of `Size` as planning metadata.
 
+**Amended** by
+[ADR 2026-12-26 (reviews of a claimed target)](2026-12-26-let-claude-review-a-claimed-target.md):
+D3, for a review of a target that already carries a claim label.
+
 ## Context
 
 Agent identity had become several incompatible vocabularies. Project planning
@@ -48,6 +52,10 @@ The following decisions are adopted together:
    `@claude` commands naming `plan`, `implement`, or `review` run behind
    sender checks. Label-event triggers are retired. A run acquires and always releases the relevant live
    claim, including on failure.
+   **Amended 2026-12-26
+   ([ADR 2026-12-26](2026-12-26-let-claude-review-a-claimed-target.md)):** a
+   `review` run on a target that already carries a claim label goes ahead, and
+   neither acquires nor releases a claim.
 4. **D4 — The `Agent` project field is retired.** Advisory routing moves to
    `suggest:*`; live ownership uses `claim:*`. Existing live fields require a
    deliberate migration because setup remains additive-only.
