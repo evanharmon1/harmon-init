@@ -174,17 +174,29 @@ it on. `--policy` needs `jq`.
 A review is meant to read the change, not to run the project. The script asks for
 that in two ways, and no option or focus text removes either of them:
 
-- It starts `codex exec --sandbox read-only review`. Codex can still read files
-  and run commands that only read, but a command that writes a file, in the
-  repository or in the temporary directory, fails. During a review Codex also
-  refuses requests to run a command outside the sandbox.
+- It starts `codex exec --sandbox read-only review`. The flag sets the sandbox
+  for the commands that Codex runs under it. Codex can still read files and run
+  commands that only read, but a command in this sandbox that writes a file, in
+  the repository or in the temporary directory, fails. During a review Codex
+  also refuses requests to run a command outside the sandbox. Allow rules are an
+  exception, described below.
 - The prompt ends with a rule not to run tests, builds or any other project
   task. It comes after the focus text, the guidelines and the diff. If only a
   test run could settle a finding, Codex says so in the finding.
 
-The rule is an instruction to a model, so it lowers the chance of a test run but
-cannot exclude one. The sandbox is what keeps such a run from leaving files
-behind.
+The rule in the prompt is an instruction to a model, so it lowers the chance of
+a test run but cannot exclude one. The sandbox keeps such a run from leaving
+files behind, unless one of your own Codex allow rules matches the command.
+
+An allow rule is a rule with `decision = "allow"` that you have added to Codex,
+for example in the `rules` folder of your Codex home directory. A command that
+matches it runs outside the sandbox, without a question, and can write files.
+The header still says `sandbox: read-only`. This was seen on 2026-12-26 with
+Codex 0.178.0 and 0.180.0: with an allow rule for `touch`, that command created
+files in the repository and in the temporary directory, and a shell script with
+an allow rule wrote a file too. Writing commands that matched no rule still
+failed. This script does not change your rules, so an allow rule for a test or
+build command also applies during a review.
 
 `--config sandbox_mode="read-only"` would not be enough. Where
 `/etc/codex/managed_config.toml` sets `sandbox_mode`, as the devcontainer image

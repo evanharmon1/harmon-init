@@ -25,9 +25,11 @@
 # The CLI's --base/--uncommitted/--commit flags are mutually exclusive with
 # custom instructions ("custom review instructions" is its own review mode),
 # so the resolved scope is written INTO the instructions instead.
-# Codex reviews read-only: the script asks for that sandbox itself, whatever
-# the user's Codex configuration says, and the prompt tells Codex to read and
-# not to run tests, builds or other project tasks. Findings are advisory
+# The script asks Codex for its read-only sandbox itself, whatever sandbox mode
+# the user's Codex configuration sets, and the prompt tells Codex to read and
+# not to run tests, builds or other project tasks. A command that matches an
+# allow rule the user has added to Codex still runs outside that sandbox, and
+# the script does not change such rules. Findings are advisory
 # hypotheses for the primary agent/human to adjudicate (AGENTS.md
 # "Second-Model Review") — this is never part of `verify`/`ci`. Both modes ask for findings labelled on the P0–P3
 # scale whose single normative statement is docs/review-guidelines.md
