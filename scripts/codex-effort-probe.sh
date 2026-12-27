@@ -95,7 +95,7 @@ probe_one() {
     # would discard it, and a run that prints its header and then fails on
     # auth, network, or the API would be read as a pass.
     set +e
-    "$codex_bin" exec \
+    NO_COLOR=1 "$codex_bin" exec \
         -m "$model" \
         --effort "$want" \
         --skip-git-repo-check \
