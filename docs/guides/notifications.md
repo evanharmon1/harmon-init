@@ -159,8 +159,8 @@ Sources: [Bot API](https://core.telegram.org/bots/api),
 Secret: `DISCORD_WEBHOOK_URL`.
 
 1. You need the permission **Manage Webhooks** on the server.
-2. Open **Server Settings → Integrations → Webhooks** and create a webhook for the
-   channel.
+2. Open **Server Settings → Integrations → Webhooks** and create a webhook for a text
+   channel. A forum or media channel does not work.
 3. Copy its URL and store it. It holds a token: whoever has the URL can write to the
    channel and delete the webhook.
 

@@ -288,7 +288,8 @@ logic is `scripts/report-failed-runs.sh`, tested offline by
   from the `code_owner` answer, not from `CODEOWNERS`; change `MENTION` in the
   workflow to reach somebody else.
 - **Not reported:** a failure of the report itself, which only the Actions tab
-  shows; a run that GitHub ends as `cancelled`, which a job that hits its
+  shows; a failure that a later run of the same workflow has repaired before the
+  report starts; a run that GitHub ends as `cancelled`, which a job that hits its
   `timeout-minutes` may be; and some runs of an invalid workflow file, which
   GitHub files under no workflow name.
 - **Messages outside GitHub:** the same two moments also send a short message to
