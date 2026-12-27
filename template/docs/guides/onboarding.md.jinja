@@ -8,6 +8,13 @@ Getting productive in [[ project_name ]].
 2. One-time machine setup (Homebrew[% if use_node %], Node, pnpm[% endif %]): `task bootstrap`
 3. Install dependencies and git hooks: `task install`
 4. Verify everything works: `task verify`
+[% if include_terraform %]
+
+`task install` and `task validate` initialize Terraform if validation fails.
+On remote checkouts, `task setup:remote` installs providers when Terraform and
+`terraform/.terraform.lock.hcl` are present. Both paths leave the lock file
+unchanged and skip backend setup. The first install needs registry access.
+[% endif %]
 [% if devcontainer %]
 
 Prefer the devcontainer? Open the repo in VS Code and "Reopen in Container"

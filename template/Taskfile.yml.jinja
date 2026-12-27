@@ -423,8 +423,8 @@ tasks:
 
   # Aggregate reached by `check` (and the pre-commit hook), so the local gate and
   # CI can never enforce different Terraform rules. `lint:terraform:validate`
-  # deliberately stays OUT of it: a full validate wants a backend-shaped init
-  # per root, so it runs in `validate` (pre-push + CI). The lock CHECK is in,
+  # deliberately stays OUT of it: validation may need to install providers
+  # in the working tree, so it runs in `validate`. The lock CHECK is in,
   # despite also running `terraform init`: it is the only CI-reachable place for
   # it on an iac repo, which has no `build-test` job to run `task validate`.
   lint:terraform:
@@ -479,8 +479,17 @@ tasks:
     cmds:
       - ./scripts/terraform-provider-locks.sh check terraform
 
+  terraform:init:
+    desc: Install Terraform dependencies without configuring the backend
+    # A working checkout can validate offline even when init needs the registry.
+    status:
+      - terraform -chdir=terraform validate -no-color >/dev/null 2>&1
+    cmds:
+      - terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color
+
   lint:terraform:validate:
     desc: Terraform validate
+    deps: [terraform:init]
     cmds:
       - terraform -chdir=terraform validate -no-color
 [% endif %]
@@ -1406,6 +1415,9 @@ tasks:
 [% if use_node %]
       - |
         if [ -f package.json ]; then pnpm install; fi
+[% endif %]
+[% if include_terraform %]
+      - task: terraform:init
 [% endif %]
       - task: install:hooks
 

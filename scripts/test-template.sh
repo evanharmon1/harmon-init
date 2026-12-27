@@ -3962,6 +3962,36 @@ if grep -Eq '^include_terraform:[[:space:]]+(true|yes)$' .copier-answers.yml; th
         err "composite setup action does not provision TFLint — the gate job would fail on 'tflint: command not found'"
     grep -q '^brew "tflint"' Brewfile || err "Brewfile is missing tflint (local half of the lint contract)"
     if have task; then
+        if [ "$profile" = iac ]; then
+            # Start without providers. A second validation must work offline.
+            tf_bin="$job_tmp/tf-bin"
+            mkdir -p "$tf_bin"
+            cat >"$tf_bin/terraform" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$TF_TEST_LOG"
+case "$2" in
+    validate) [ -d terraform/.terraform ] ;;
+    init) mkdir -p terraform/.terraform ;;
+    *) exit 1 ;;
+esac
+EOF
+            chmod +x "$tf_bin/terraform"
+            [ ! -e terraform/.terraform ] || err "expected a fresh Terraform checkout"
+            tf_validate="-chdir=terraform validate -no-color"
+            tf_init="-chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color"
+            for tf_run in fresh offline; do
+                PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/$tf_run" task validate ||
+                    err "task validate failed on the $tf_run Terraform checkout"
+            done
+            [ "$(cat "$tf_bin/fresh")" = "$(printf '%s\n' "$tf_validate" "$tf_init" "$tf_validate")" ] ||
+                err "fresh validation must install locked providers without backend access"
+            [ "$(cat "$tf_bin/offline")" = "$(printf '%s\n' "$tf_validate" "$tf_validate")" ] ||
+                err "working Terraform checkout must validate without init"
+            rmdir terraform/.terraform
+            tf_install="$(PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/install" task --color=false --dry install 2>&1)" || err "cannot inspect task install"
+            grep -qF -- "terraform $tf_init" <<<"$tf_install" || err "task install must initialize Terraform"
+        fi
+
         for tf_task in lint:terraform check; do
             tf_dry="$(task --color=false --dry "$tf_task" 2>&1 || true)"
             for tf_contract in 'terraform fmt -check' 'tflint --recursive' 'checkov==' 'checkov -d'; do

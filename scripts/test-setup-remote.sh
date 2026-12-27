@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-setup-remote.sh — test `task setup:remote` end to end in a fixture repo:
 # idempotency, the lefthook shim, frozen dependency installs, and sibling clones
-# into the checkout's parent directory (stubbed lefthook/pnpm/uv/gh and a local
+# into the checkout's parent directory (stubbed lefthook/pnpm/uv/terraform/gh and a local
 # bare repository as the sibling — no network).
 #
 # Run via `task test:setup-remote`.
@@ -85,7 +85,7 @@ if [ ! -f "$hook" ] || [ "$(cat "$hook")" != "$body" ]; then
     chmod +x "$hook"
 fi
 EOF
-for tool in pnpm uv; do
+for tool in pnpm uv terraform; do
     cat >"${STUB_BIN}/${tool}" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >>"\${STUB_LOG_DIR}/${tool}.log"
@@ -1188,11 +1188,14 @@ fi
 # --- Frozen dependency installs, only for lockfiles that exist ---
 echo "==> dependencies install frozen from the lockfiles that exist"
 make_fixture deps -
+mkdir -p "${FIX}/terraform"
+touch "${FIX}/terraform/.terraform.lock.hcl"
 touch "${FIX}/pnpm-lock.yaml" "${FIX}/uv.lock"
 rm -f "${LOG_DIR}"/*.log "${LOG_DIR}"/*.ci
 run_setup "${STUBS_PATH}" CI=false # an inherited CI=false must not let pnpm prompt
 [ "$rc" -eq 0 ] || fail "deps run must succeed (rc=$rc): $(all_output)"
 grep -qx 'install --frozen-lockfile' "${LOG_DIR}/pnpm.log" || fail "pnpm must install --frozen-lockfile"
+[ "$(cat "${LOG_DIR}/terraform.log")" = "-chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color" ] || fail "unexpected Terraform init arguments"
 grep -qx 'sync --frozen' "${LOG_DIR}/uv.log" || fail "uv must sync --frozen"
 [ "$(cat "${LOG_DIR}/pnpm.ci")" = "true" ] || fail "pnpm must receive CI=true whatever was inherited, got: $(cat "${LOG_DIR}/pnpm.ci")"
 [ "$(cat "${LOG_DIR}/uv.ci")" = "true" ] || fail "uv must receive CI=true whatever was inherited, got: $(cat "${LOG_DIR}/uv.ci")"
@@ -1200,9 +1203,11 @@ output_has 'no .devcontainer/related-repos.txt' || fail "a missing related-repos
 
 echo "==> no lockfile means no dependency install"
 make_fixture nodeps -
+mkdir -p "${FIX}/terraform"
 rm -f "${LOG_DIR}"/*.log
 run_setup "${STUBS_PATH}"
 [ "$rc" -eq 0 ] || fail "no-lockfile run must succeed (rc=$rc): $(all_output)"
+[ ! -e "${LOG_DIR}/terraform.log" ] || fail "terraform must not run without a lockfile"
 [ ! -e "${LOG_DIR}/pnpm.log" ] && [ ! -e "${LOG_DIR}/uv.log" ] || fail "pnpm/uv must not run without a lockfile"
 [ -z "$(find "${FIX_PARENT}" -mindepth 1 -maxdepth 1 ! -name checkout -print -quit)" ] || fail "without related-repos.txt nothing may be created beside the checkout"
 
@@ -1255,8 +1260,11 @@ fi
 # --- A tool that is missing is skipped, not a failure ---
 echo "==> a missing lefthook is reported and the run continues"
 make_fixture nolefthook -
+mkdir -p "${FIX}/terraform"
+touch "${FIX}/terraform/.terraform.lock.hcl"
 run_setup "${MIN_BIN}" # no lefthook on PATH
 [ "$rc" -eq 0 ] || fail "a missing lefthook is a skip, not a failure (rc=$rc): $(all_output)"
+output_has 'terraform is not on PATH' || fail "missing Terraform must be reported"
 output_has 'lefthook is not on PATH' || fail "a missing lefthook must be reported as skipped: $(all_output)"
 [ ! -e "${FIX}/.git/hooks/pre-push" ] || fail "no pre-push shim can exist without lefthook"
 
