@@ -451,7 +451,7 @@ if [ ! -f scripts/install-copier.sh ]; then
     for tool in task; do
         ln -s "$(command -v "$tool")" "${brewless_bin}/${tool}"
     done
-    for stub in pnpm uv lefthook; do
+    for stub in pnpm uv lefthook terraform; do
         printf '%s\n' '#!/usr/bin/env bash' 'echo "$0 $*" >>"${INSTALL_MARKER:?}"' >"${brewless_bin}/${stub}"
         chmod +x "${brewless_bin}/${stub}"
     done
@@ -464,6 +464,16 @@ if [ ! -f scripts/install-copier.sh ]; then
     fi
     if [ -f pyproject.toml ]; then
         grep -q 'uv sync' "$install_marker" || fail "rendered install never installed Python dependencies"
+    fi
+    if grep -q '^  terraform:init:' Taskfile.yml; then
+        : >"$install_marker"
+        echo 'exit 1' >>"${brewless_bin}/terraform"
+        if PATH="$brewless_bin" HARMON_TOOLCHAIN_MANIFEST="$toolchain_manifest" \
+            INSTALL_MARKER="$install_marker" task install >/dev/null 2>&1; then
+            fail "rendered install ignored a failed Terraform init"
+        fi
+        grep -q 'terraform -chdir=terraform init ' "$install_marker" || fail "install never attempted Terraform init"
+        grep -q 'lefthook install' "$install_marker" || fail "Terraform failure left hooks uninstalled"
     fi
     if PATH="$brewless_bin" HARMON_TOOLCHAIN_MANIFEST="${test_tmp}/absent-manifest" \
         INSTALL_MARKER="$install_marker" task install >/dev/null 2>&1; then

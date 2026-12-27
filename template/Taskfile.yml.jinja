@@ -1416,10 +1416,11 @@ tasks:
       - |
         if [ -f package.json ]; then pnpm install; fi
 [% endif %]
+      - task: install:hooks
 [% if include_terraform %]
+      # Keep hooks installed even if provider downloads fail.
       - task: terraform:init
 [% endif %]
-      - task: install:hooks
 
   install:hooks:
     desc: Install git hooks via lefthook
