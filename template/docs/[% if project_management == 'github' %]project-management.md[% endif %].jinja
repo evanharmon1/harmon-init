@@ -950,8 +950,9 @@ the taxonomy table below is generated from) and the starter set is created by
   `tier:reviewer:<value>` / `tier:challenger:<value>` /
   `tier:integrator:<value>` is a role override — advisory, human-written, and
   inert until a consumer resolves it under its own trust model — and targets
-  exactly the role it names. Absent any override, all five roles come from the
-  resolved rigor level. All 25
+  exactly the role it names. Absent any override, the implementer takes the
+  issue's pinned or derived Tier where it has one; otherwise it takes its tier
+  from the resolved rigor level, as the other four roles do. All 25
   scoped values (5 roles × 5 concrete tiers) are **provisioned** like every
   other tier value, not created on demand.
 
