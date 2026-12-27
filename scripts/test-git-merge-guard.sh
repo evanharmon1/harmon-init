@@ -561,6 +561,7 @@ fi
 echo "==> a refused setpgid in the helper's child passes only when the child leads its group"
 real_helper=$guard_helper
 guard_helper="${tmp}/refused-setpgid-helper.py"
+# Force all three outcomes so they are checked on any system.
 # First the call does its work and is then refused: the case is still answered.
 sed 's/^            os\.setpgid(0, 0)$/&; raise PermissionError(1, "forced")/' "$real_helper" >"$guard_helper"
 if cmp -s "$real_helper" "$guard_helper"; then
@@ -573,12 +574,11 @@ if [[ $decision != ask ]]; then
     echo "TEST FAIL: a refused setpgid with the group set gave '${decision}', not ask" >&2
     exit 1
 fi
-sed -e '/^def become_guard_process/i\
-refusals = iter(range(3))
-' -e '/^            os\.setpgid(0, 0)$/i\
-            if next(refusals, None) is not None: raise PermissionError(1, "forced")
-' -e 's/^            os\.setpgid(child, child)$/            pass/' "$real_helper" >"$guard_helper"
-if ! grep -q '^refusals =' "$guard_helper" || ! grep -q 'if next(refusals,' "$guard_helper" ||
+# With the parent idle, the child's fourth call sets the group.
+sed -e 's/^child = 0$/child = 0; refusals = [PermissionError(1, "forced")] * 3/' \
+    -e 's/^            os\.setpgid(0, 0)$/            exec("raise refusals.pop()") if refusals else os.setpgid(0, 0)/' \
+    -e 's/^            os\.setpgid(child, child)$/            pass/' "$real_helper" >"$guard_helper"
+if ! grep -q '^child = 0; refusals =' "$guard_helper" || ! grep -q 'raise refusals\.pop()' "$guard_helper" ||
     grep -q 'os\.setpgid(child, child)' "$guard_helper"; then
     echo "TEST FAIL: alteration did not apply (delayed setpgid)" >&2
     exit 1
