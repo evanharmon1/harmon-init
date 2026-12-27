@@ -30,6 +30,10 @@ Calm, repeatable how-tos read *in advance* (the crisis counterpart is
 - [codex-review.md](codex-review.md) — second-model review via the OpenAI
   Codex CLI: `task challenge` / `task review`, the automatic Claude → Codex
   stop-gate toggle, and where the finding-adjudication protocol lives.
+- [notifications.md](notifications.md) — messages to Slack, Telegram or Discord
+  when an unattended run fails, and Pushover for emergencies: set up each
+  service, store and replace its secrets, mark a workflow as urgent, and send a
+  test message.
 - [worktrees.md](worktrees.md) — when a piece of work earns its own git
   worktree (the three-question rule: commits, repo tooling, durability) and
   the one sanctioned way to create and remove one (`task worktree:new` /

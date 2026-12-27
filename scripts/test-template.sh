@@ -494,9 +494,13 @@ minimal)
     ;;
 web)
     data_args+=(--data project_type=web-astro)
+    # The notification answers: minimal keeps both off, the other profiles hold
+    # each channel, Pushover with a channel, and Pushover without one (§ 9d4c).
+    data_args+=(--data notification_channel=discord)
     ;;
 webapp)
     data_args+=(--data project_type=web-app)
+    data_args+=(--data use_pushover=true)
     # A PERSONAL owner that is not the author's own account (#872): the one
     # setup the author/owner inequality misreads as an organization. Every
     # other personal profile owns the repo as the author, and `full` is the
@@ -513,6 +517,7 @@ iac)
     # CodeRabbit's opt-in automatic trigger. `full` covers the default
     # (on-request), so between them both trigger choices render (#1908).
     data_args+=(--data use_coderabbit=true --data coderabbit_review_trigger=automatic)
+    data_args+=(--data notification_channel=telegram)
     ;;
 full)
     # Maximize conditional coverage: web tooling + terraform + ansible +
@@ -547,6 +552,8 @@ full)
         --data 'claude_review_actor_login=evanharmon1-ci[bot]'
         --data use_coderabbit=true
         --data use_greptile=true
+        --data notification_channel=slack
+        --data use_pushover=true
         --data use_gemini_code_assist=true
         --data use_antigravity_cli=true
         --data use_copilot_cli=true
@@ -573,6 +580,8 @@ meta)
         --data bunch_add=true
         --data obsidian_project_add=true
         --data project_management=linear
+        --data notification_channel=discord
+        --data use_pushover=true
         --data snyk_scan_schedule=daily
         --data use_codeql=false
         --data use_codex_review=true
@@ -3020,6 +3029,41 @@ else
         err "agent-registry.json carries a greptile finder but use_greptile is off"
     ! grep -iq 'greptile' docs/CHECKLIST.md AGENTS.md ||
         err "Greptile text rendered but use_greptile is off"
+fi
+
+# ── 9d4c. Notifications: exactly the secrets of the answers ────────
+notification_secrets=""
+case "$profile" in
+minimal) ;;
+web) notification_secrets="DISCORD_WEBHOOK_URL" ;;
+webapp) notification_secrets="PUSHOVER_APP_TOKEN PUSHOVER_USER_KEY" ;;
+iac) notification_secrets="TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID" ;;
+full) notification_secrets="PUSHOVER_APP_TOKEN PUSHOVER_USER_KEY SLACK_WEBHOOK_URL" ;;
+meta) notification_secrets="DISCORD_WEBHOOK_URL PUSHOVER_APP_TOKEN PUSHOVER_USER_KEY" ;;
+esac
+report_workflow=.github/workflows/report-failed-runs.yml
+[ "$(grep -oE 'secrets\.[A-Z_]+' "$report_workflow" | sed 's/^secrets\.//' | sort | tr '\n' ' ')" = "${notification_secrets:+$notification_secrets }" ] ||
+    err "$report_workflow does not hold exactly these secrets: ${notification_secrets:-none}"
+run_quiet report-workflow ./scripts/test-report-failed-runs.sh --workflow ||
+    err "the rendered $report_workflow fails its own rules"
+if [ -z "$notification_secrets" ]; then
+    # Both answers off: nothing but the documentation may speak of it.
+    for notification_file in scripts/send-notification.sh scripts/test-send-notification.sh docs/guides/notifications.md; do
+        [ ! -e "$notification_file" ] || err "$notification_file rendered without a channel and without Pushover"
+    done
+    ! grep -Eiq 'notification|pushover|workflow_dispatch' "$report_workflow" Taskfile.yml docs/CHECKLIST.md docs/guides/index.md ||
+        err "a notification leftover rendered without a channel and without Pushover"
+else
+    grep -Fq '(notifications.md)' docs/guides/index.md || err "the guide index does not name the notifications guide"
+    grep -Fq 'task: test:send-notification' Taskfile.yml || err "task verify does not reach test:send-notification"
+    for notification_secret in $notification_secrets; do
+        grep -Fq "\`$notification_secret\`" docs/CHECKLIST.md || err "CHECKLIST does not ask for $notification_secret"
+        grep -Fq "\`$notification_secret\`" docs/architecture/security.md || err "security.md does not list $notification_secret"
+    done
+fi
+# The full test of a rendered sender once; it is the same file in every profile.
+if [ "$profile" = full ]; then
+    run_quiet send-notification ./scripts/test-send-notification.sh || err "the rendered sender fails its own test"
 fi
 
 if [ "$profile" = "full" ]; then

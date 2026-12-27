@@ -170,6 +170,7 @@ tasks:
       - task: test:release-title
       - task: test:claim-release-merged
       - task: test:report-failed-runs
+      - task: test:send-notification
       - task: test:setup-github
       - task: test:setup-github-project
       - task: test:classification-reconcile
@@ -861,6 +862,11 @@ tasks:
     desc: Test the failed-run report, and that it watches every scheduled workflow and the build (offline, stubbed gh)
     cmds:
       - ./scripts/test-report-failed-runs.sh
+
+  test:send-notification:
+    desc: Test the message sender for Slack, Telegram, Discord and Pushover (offline, stubbed curl)
+    cmds:
+      - ./scripts/test-send-notification.sh
 
   test:setup-github:
     desc: Unit-test repository-setting outcomes and failure propagation (stubbed gh, no network)
