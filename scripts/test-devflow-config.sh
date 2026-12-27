@@ -500,14 +500,91 @@ if [ -n "$shipped_conformance" ]; then
 fi
 # Both readers answer the corpus alike: the one vendored at the skills pin is
 # held to the same cases, the bottom-rung alias ones included (ADR 2026-12-20).
-python3 scripts/test-devflow-conformance.py \
-    --fixture .devflow-conformance-v2.json \
-    --config .devflow.toml \
-    --reader .claude/skills/dev-flow-support/assets/devflow-policy.mjs
-
+# The exception is the list below: cases the pinned reader still answers in the
+# old order, in which a chosen rigor's profile outranks the derived Tier
+# (ADR 2026-12-26), with the implementer tier it gives. Its fix is
+# evanharmon1/harmon-devkit#2054. For these cases the pinned reader must give
+# exactly the old answer, so the list cannot hide another difference or outlive
+# the re-pin: delete it, and this function, in that change.
+vendored_reader=.claude/skills/dev-flow-support/assets/devflow-policy.mjs
+pending_vendored_cases='{"derived-tier-above-rigor-label": "economy",
+  "derived-tier-above-operator-rigor": "standard",
+  "derived-tier-above-run-profile": "standard",
+  "derived-tier-lowers-the-implementer-under-forensic-rigor": "frontier"}'
+vendored_tmp="$(mktemp -d "${TMPDIR:-/tmp}/devflow-vendored.XXXXXX")"
 unsupported_v2_case="$(mktemp)"
 unsupported_v2_output="$(mktemp)"
-trap 'rm -f "$unsupported_v2_case" "$unsupported_v2_output"' EXIT
+trap 'rm -rf "$vendored_tmp"; rm -f "$unsupported_v2_case" "$unsupported_v2_output"' EXIT
+
+# The pending cases with their old answers: the profile's tier, undisclosed. The
+# rest of each case, the derived issue Tier included, stays as the corpus has it.
+jq --argjson old "$pending_vendored_cases" '
+    .cases |= map(select($old[.name])
+        | .expect.result.tiers.implementer = {value: $old[.name], source: "profile"}
+        | .expect.result.disclosures = []
+        | del(.expect.warning_diagnostics))
+    | if (.cases | length) == ($old | length) then . else error("a pending case is not in the corpus") end' \
+    .devflow-conformance-v2.json >"$vendored_tmp/pending.json"
+
+# check_vendored_corpus READER CORPUS — READER gives the old answer to every
+# pending case and passes every other case of CORPUS.
+check_vendored_corpus() {
+    local reader="$1" corpus="$2"
+    python3 scripts/test-devflow-conformance.py --fixture "$vendored_tmp/pending.json" \
+        --config .devflow.toml --reader "$reader" || {
+            echo "FAIL: $reader does not give the old answer to every pending case." >&2
+            echo "  If the skills pin now carries the fix, remove the pending list from scripts/test-devflow-config.sh." >&2
+            return 1
+        }
+    jq --argjson old "$pending_vendored_cases" '.cases |= map(select($old[.name] | not))' \
+        "$corpus" >"$vendored_tmp/shared.json"
+    python3 scripts/test-devflow-conformance.py --fixture "$vendored_tmp/shared.json" \
+        --config .devflow.toml --reader "$reader"
+}
+check_vendored_corpus "$vendored_reader" .devflow-conformance-v2.json
+
+# refuses_vendored_reader READER EXPECTED — the check refuses READER, naming
+# EXPECTED. One pin case beside the pending ones is enough corpus for that.
+jq '.cases |= map(select(.name == "operator-rigor-does-not-displace-a-pin"))' \
+    .devflow-conformance-v2.json >"$vendored_tmp/small.json"
+refuses_vendored_reader() {
+    if check_vendored_corpus "$1" "$vendored_tmp/small.json" >"$vendored_tmp/refused.out" 2>&1; then
+        echo "FAIL: the vendored corpus check accepted a reader it must refuse: $1 ($2)" >&2
+        exit 1
+    fi
+    grep -Fq "$2" "$vendored_tmp/refused.out" || {
+        echo "FAIL: $1 was refused for another reason than: $2" >&2
+        cat "$vendored_tmp/refused.out" >&2
+        exit 1
+    }
+}
+# broken_vendored_reader NAME OLD NEW — a copy of the vendored reader with one edit.
+broken_vendored_reader() {
+    mkdir "$vendored_tmp/$1"
+    cp -R "$(dirname "$vendored_reader")/." "$vendored_tmp/$1/"
+    python3 - "$vendored_tmp/$1/devflow-policy.mjs" "$2" "$3" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+old, new = sys.argv[2:]
+text = path.read_text()
+if text.count(old) != 1:
+    raise SystemExit(f"expected exactly one occurrence of {old!r}, found {text.count(old)}")
+path.write_text(text.replace(old, new))
+PY
+}
+# A reader that carries the fix (the root one) ends the exception.
+refuses_vendored_reader scripts/devflow-policy.mjs 'remove the pending list'
+# A second difference is not hidden, neither outside the pending cases (a reader
+# that ignores an honored pin) nor inside them (one that drops the classification).
+broken_vendored_reader no-pin 'role === "implementer" && pin.status === "honored"' 'false'
+refuses_vendored_reader "$vendored_tmp/no-pin/devflow-policy.mjs" \
+    'FAIL: operator-rigor-does-not-displace-a-pin: '
+broken_vendored_reader no-issue 'resolveIssueTierInput(issueTier, ' 'resolveIssueTierInput(undefined, '
+refuses_vendored_reader "$vendored_tmp/no-issue/devflow-policy.mjs" \
+    'FAIL: derived-tier-above-run-profile: result.issue_tier.status: '
+
 jq '.cases[0].labels = ["rigor:standard"]' \
     .devflow-conformance-v2.json >"$unsupported_v2_case"
 if python3 scripts/test-devflow-conformance.py \
