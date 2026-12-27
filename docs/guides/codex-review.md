@@ -1005,7 +1005,7 @@ Adjudicate it; never disable the gate to get past a BLOCK.
   `--config model_reasoning_effort=<level>` when older versions lack it.
 
   Read the run header rather than trusting the request — it reports what the
-  run will actually use:
+  run will actually use (this example requires Codex 0.180.0 or later):
 
   ```sh
   # 2>&1 is load-bearing: codex exec writes the run header to stderr and only

@@ -782,7 +782,7 @@ fi
 
 # Keep --config until installations older than Codex 0.180.0 have caught up.
 if review_help="$(codex exec review --help 2>/dev/null)" &&
-    grep -Eq '^[[:space:]]*--effort([[:space:]]|$)' <<<"$review_help"; then
+    grep -Eq '^[[:space:]]*(-[A-Za-z],[[:space:]]+)?--effort([[:space:]=]|$)' <<<"$review_help"; then
     effort_args=(--effort "$review_reasoning")
 else
     effort_args=(--config "model_reasoning_effort=$review_reasoning")

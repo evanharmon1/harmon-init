@@ -106,6 +106,10 @@ probe_one() {
     if [ "$rc" -ne 0 ]; then
         echo "--- codex output (exit ${rc}) ---" >&2
         tail -20 "$run_log" >&2
+        if grep -Fq "unexpected argument '--effort'" "$run_log"; then
+            rm -f "$run_log"
+            fail "the probe needs Codex 0.180.0 or later for --effort"
+        fi
         rm -f "$run_log"
         fail "codex exited ${rc} for model '${model}'; the probe cannot confirm anything (logged in?)"
     fi

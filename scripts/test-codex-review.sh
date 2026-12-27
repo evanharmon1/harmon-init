@@ -55,6 +55,7 @@ printf '%s\n' "$*" >>"$STUB_ARGV"
 if [ "$*" = "exec review --help" ]; then
     case "${STUB_HELP:-modern}" in
         modern) echo '      --effort <LEVEL>' ;;
+        short) echo '  -e, --effort <LEVEL>' ;;
         legacy) echo '      --config <KEY=VALUE>' ;;
         failed) echo '      --effort <LEVEL>'; exit 1 ;;
         empty) ;;
@@ -151,13 +152,13 @@ for mode in review challenge; do
     out="$(run "$mode")" || fail "default selection failed: $out"
     grep -Fxq 'exec --sandbox read-only review --model gpt-6.2-sol --effort high -' "$stub_argv" ||
         fail "default model/reasoning changed: $out"
-    for help in modern legacy failed empty; do
+    for help in modern short legacy failed empty; do
         for level in low medium high xhigh max ultra; do
             : >"$stub_argv"
             out="$(STUB_HELP="$help" run "$mode" --base origin/develop --model gpt-6-astra --reasoning "$level" focus on rollback)" ||
                 fail "explicit selection failed: $out"
             effort="--config model_reasoning_effort=$level"
-            if [ "$help" = modern ]; then effort="--effort $level"; fi
+            if [ "$help" = modern ] || [ "$help" = short ]; then effort="--effort $level"; fi
             [ "$(cat "$stub_argv")" = "exec review --help
 exec --sandbox read-only review --model gpt-6-astra $effort -" ] ||
                 fail "wrong arguments for $help help: $(cat "$stub_argv")"
@@ -167,7 +168,7 @@ exec --sandbox read-only review --model gpt-6-astra $effort -" ] ||
 done
 
 echo "==> invalid runtime options and unknown flags fail before codex"
-selection_cases=50
+selection_cases=62
 assert_bad_selection() {
     local status=0 out
     : >"$stub_argv"
