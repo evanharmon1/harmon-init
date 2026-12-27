@@ -576,12 +576,12 @@ rewrites. On an unpinned issue with Risk and Complexity set, the reconciler
 tier label. Before that first write, add `tier:pinned` to each open issue
 whose hand-set tier label you want to keep.
 
-In execution-policy resolution the order is: an operator instruction, then the
-pinned Tier, then `rigor:*` and `tier:<role>:*`, then the derived Tier, then
-`default_rigor`. The pinned and the derived Tier set the **implementer** tier
-only; the other role tiers come from the resolved rigor profile. A
-`tier:<role>:*` label is a role override, not the issue's Tier (see
-[Labels](#labels)).
+In execution-policy resolution the implementer tier is the first of: an operator
+tier instruction, the pinned Tier, a `tier:implementer:*` label, the derived
+Tier, the resolved rigor profile's tier. Choosing a rigor never displaces the
+derived Tier. The pinned and the derived Tier set the **implementer** tier only;
+the other role tiers come from the resolved rigor profile. A `tier:<role>:*`
+label is a role override, not the issue's Tier (see [Labels](#labels)).
 
 ### The Agent queue
 
@@ -856,7 +856,8 @@ the taxonomy table below is generated from) and the starter set is created by
   rather than leaving it implicit
 - **Rigor** — the primary depth/effort/budget axis: which `[rigor.*]` profile
   in [`.devflow.toml`](../.devflow.toml) an agent works the issue under — a
-  rounds policy, five role tiers, and a breadth envelope together
+  rounds policy, a profile tier for each of the five roles, and a breadth
+  envelope together
   ([docs/guides/devflow.md](guides/devflow.md); AGENTS.md, "Rigor and
   strategy are resolved, not stated here"). An agent reads it and never
   self-applies one. It is advisory rather than an authenticated gate: nothing
@@ -881,8 +882,10 @@ the taxonomy table below is generated from) and the starter set is created by
   `tier:reviewer:<value>` / `tier:challenger:<value>` /
   `tier:integrator:<value>` is a role override — advisory, human-written, and
   inert until a consumer resolves it under its own trust model — and targets
-  exactly the role it names. Absent any override, all five roles come from the
-  resolved rigor level. All 25
+  exactly the role it names. Absent any override, the implementer's
+  tier follows the order in
+  [The Tier: derivation and pin](#the-tier-derivation-and-pin); the other four
+  roles take theirs from the resolved rigor level. All 25
   scoped values (5 roles × 5 concrete tiers) are **provisioned** like every
   other tier value, not created on demand.
 
@@ -1220,7 +1223,7 @@ deliberately leaves it alone.
 | `priority:{urgent,high,medium,low}` | humans only — an agent never sets or changes it | humans, saved views; the agent queue (an issue with no Priority is not queued) | provisioned; **advisory** — orders the agent queue; arms nothing | set by a human when ranking the work; changed as priorities move |
 | `priority-ai:{p0,p1,p2,p3,p4}` | agents or humans — the AI's suggestion, never required; a review finding filed as an issue carries its adjudicated badge (P0→p0, P1→p1, P2→p2, P3→p3; nothing from a review maps to p4) | humans, saved views; the effective priority, which is the human `priority` when set and else this suggestion; in the agent queue it only orders issues within a `priority` rung and admits nothing | provisioned; **advisory** — the AI's suggestion, overridden by the human `priority` family; arms nothing | written by an agent or human when classifying or filing the issue; changed as the AI learns more; the human `priority` overrides it without clearing it |
 | `effort:{1,2,3,5,8,13,20}` | humans only, on a human task — agent work carries Complexity instead | humans, saved views | provisioned; **advisory** — a human estimate; arms nothing | set by a human when estimating a human task; agent issues never carry it |
-| `rigor:{cursory,light,standard,thorough,deep,forensic}` | humans, at triage — **never an agent on itself** | agents, when entering the Dev Loop | provisioned; **read by agents** — selects a rounds policy, five role tiers, and a breadth envelope; arms nothing | set when the default rigor is wrong for the change; survives the work |
+| `rigor:{cursory,light,standard,thorough,deep,forensic}` | humans, at triage — **never an agent on itself** | agents, when entering the Dev Loop | provisioned; **read by agents** — selects a rounds policy, a profile tier for each of the five roles, and a breadth envelope; arms nothing | set when the default rigor is wrong for the change; survives the work |
 | `tier:{micro,economy,standard,frontier,apex}` | agents, in the write that sets Risk or Complexity, and the GitHub Actions reconciler; humans may set one, and pin it with `tier:pinned` | humans and agents — the issue's derived (or pinned) Tier, an input to the implementer tier; models are classified in `agent-registry.json` (ADR 2026-09-30) | provisioned; **read by agents** — a pin outranks the derived Tier and both rank below an operator instruction; resolved against `.devflow.toml`'s `tier_order`; arms nothing | a materialized cache — rewritten whenever Risk or Complexity changes and by the scheduled reconciler (daily on personal-account repositories, monthly on organization ones), recomputed by readers when absent; never rewritten while `tier:pinned` is present |
 | `tier:pinned` | humans only, from the GitHub UI, together with setting the Tier | agents and automation — a pinned Tier is never rewritten | provisioned; **provenance-checked** — an interactive session confirms a pin the operator has not authorized, and unattended automation honors one only after verifying who applied it (ADR 2026-09-30 D5) | added with the Tier value; removed to hand the Tier back to derivation; a human pinning a different tier replaces the existing Tier label first, since two tier values at once is a conflict for the reader to resolve, never one a writer creates |
 | `tier:adaptive` (**retired**) | nobody — retired 2026-10-01 | humans — retired, see the derived Tier (`tier:<value>`) | retired — no rung on the Tier scale (ADR 2026-09-30 D8); never provisioned | remove the label from each issue — it then resolves through its derived Tier — then use guarded `--prune` |

@@ -38,7 +38,8 @@
 # precondition; promote.sh is the only promotion path.
 # `fingerprint` recomputes the same five-surface content fingerprint with no
 # gate attached — it is the post-promotion read the caller compares against
-# `check`'s value.
+# `check`'s value. `--status-rules JSON`, the `status_rules` of that verdict,
+# makes it use the same list and read none (harmon-devkit#1787).
 #
 # Exit codes:
 #   0  pass — every condition held; fingerprint and cycle_evidence are on stdout
@@ -78,6 +79,7 @@
 #   codex-asset-freshness-unknown, finder-asset-freshness-unknown,
 #   merge-state-stale,
 #   integration-exit-indeterminate, integration-record-unbound,
+#   policy-disclosure-unproven,
 #   checker-fast-path-unavailable, usage                     (indeterminate)
 #
 # A pass's cycle_evidence names the evidence kind (integrator-result or
@@ -338,10 +340,11 @@ codex_recheck_state=
 # becoming unprovable.
 codex_repo_dir=.
 allowed_edited_roots='[]'
+status_rules_arg=
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
-    --repo | --pr | --head | --record | --integrator-result | --integration-cap | --integration-exempt-cap | --remediation-cap | --codex-recheck | --codex-repo-dir | --allow-edited-root)
+    --repo | --pr | --head | --record | --integrator-result | --integration-cap | --integration-exempt-cap | --remediation-cap | --codex-recheck | --codex-repo-dir | --allow-edited-root | --status-rules)
         [ "$#" -ge 2 ] || usage
         case "$1" in
         --repo) repo=$2 ;;
@@ -354,6 +357,11 @@ while [ "$#" -gt 0 ]; do
         --remediation-cap) remediation_cap=$2 ;;
         --codex-recheck) codex_recheck_state=$2 ;;
         --codex-repo-dir) codex_repo_dir=$2 ;;
+        --status-rules)
+            # A caller may name the list only where nothing is judged by it.
+            [ "$command_name" = fingerprint ] && [ -n "$2" ] || usage
+            status_rules_arg=$2
+            ;;
         --allow-edited-root)
             grep -Eq '^[1-9][0-9]*$' <<<"$2" ||
                 die "--allow-edited-root must be a thread root comment ID"
@@ -818,6 +826,8 @@ fetch_fingerprint_surfaces() {
         fp_pr="$(normalize_body_field <<<"$fp_pr")" ||
             indeterminate malformed-data "PR object carries an invalid body"
     fi
+    # Before the comments, so the list is never newer than what it filters.
+    [ -n "$status_rules" ] || load_status_rules
     fp_reviews="$(run_gh api --paginate --slurp repos/"$repo"/pulls/"$pr"/reviews)" ||
         indeterminate fetch-failed "cannot fetch PR reviews"
     fp_top="$(run_gh api --paginate --slurp repos/"$repo"/issues/"$pr"/comments)" ||
@@ -842,6 +852,35 @@ fetch_review_threads() {
         indeterminate fetch-failed "cannot fetch review-thread resolution"
 }
 
+# Declared bot status spans (harmon-devkit#1787), read once from the registry at
+# the PR's base commit, so the change under review cannot declare its own.
+# Anything short of a well-formed list leaves every comment counted in full.
+comment_activity="$script_dir/comment-activity.jq"
+status_rules=
+
+# The usable entries of one registry document on stdin, or `null`.
+usable_status_rules() {
+    jq -s -c --arg job rules --argjson rules '[]' -f "$comment_activity" 2>/dev/null
+}
+
+load_status_rules() {
+    local base reply loaded=
+    status_rules='[]'
+    base="$(jq -r '.base.sha // empty' <<<"$fp_pr")" && valid_sha "$base" || return 0
+    # Standard output alone: a hint or a debug line must not reach the decoder.
+    if reply="$(run_gh api "repos/$repo/contents/agent-registry.json?ref=$base" --jq .content 2>/dev/null)"; then
+        loaded="$(base64 -d <<<"$reply" 2>/dev/null | usable_status_rules)" || loaded=
+    elif jq -e -s '.[0].status == "404"' <<<"$reply" >/dev/null 2>&1; then
+        # A repository without the file declares nothing: nothing to report.
+        return 0
+    fi
+    case "$loaded" in
+    '') echo "readiness-gate: cannot read agent-registry.json at $base; every comment counts in full" >&2 ;;
+    null) echo "readiness-gate: status_comments in agent-registry.json at $base is malformed; every comment counts in full" >&2 ;;
+    *) status_rules=$loaded ;;
+    esac
+}
+
 compute_fingerprint() {
     c1="$(jq -cS '{title,body}' <<<"$fp_pr")" ||
         indeterminate malformed-data "PR object is not hashable"
@@ -849,8 +888,7 @@ compute_fingerprint() {
                                   t:.submitted_at}) | sort_by(.id)' \
         <<<"$fp_reviews")" ||
         indeterminate malformed-data "reviews payload is not hashable"
-    c3="$(jq -c 'add // [] | map({id, u:.user.login, b:.body, t:.updated_at})
-                 | sort_by(.id)' <<<"$fp_top")" ||
+    c3="$(jq -c --arg job activity --argjson rules "$status_rules" -f "$comment_activity" <<<"$fp_top")" ||
         indeterminate malformed-data "top-level comments are not hashable"
     c4="$(jq -c 'add // [] | map({id, u:.user.login, b:.body, t:.updated_at})
                  | sort_by(.id)' <<<"$fp_inline")" ||
@@ -994,6 +1032,10 @@ if [ "$command_name" = behind ]; then
 fi
 
 if [ "$command_name" = fingerprint ]; then
+    if [ -n "$status_rules_arg" ]; then
+        status_rules="$(jq -cn --argjson list "$status_rules_arg" '{status_comments:$list}' 2>/dev/null |
+            usable_status_rules)" && [ "$status_rules" != null ] || usage
+    fi
     fetch_fingerprint_surfaces
     compute_fingerprint
     jq -cn --arg fingerprint "$fingerprint" \
@@ -2542,6 +2584,20 @@ if ! record_semantic_err="$(node "$validate_result_schemas" run "$run_json" \
     indeterminate malformed-data "run.json fails its own semantic validation against the record's adjudication set — its evidence chain, markers, or settlements cannot be trusted: $(printf '%s' "$record_semantic_err" | head -1)"
 fi
 
+# 9g. Render the run's policy disclosure for step 13 now: nothing slow may
+# follow step 12's last network read. A failure is held, so that step 13 reports
+# it after every older condition.
+disclosure= disclosure_error=
+if ! command -v gitleaks >/dev/null 2>&1; then
+    disclosure_error="gitleaks is not installed on this host — render-dev-flow.sh needs it to render the run's policy disclosure"
+elif disclosure_log="$(mktemp "${TMPDIR:-/tmp}/readiness-gate-render.XXXXXX")"; then
+    disclosure="$("$render_dev_flow" policy-disclosure --record "$record_dir" 2>"$disclosure_log")" ||
+        disclosure_error="cannot render the run's policy disclosure: $(cat "$disclosure_log")"
+    rm -f "$disclosure_log" || :
+else
+    disclosure_error="cannot create a temporary file to render the run's policy disclosure"
+fi
+
 # 10. Freeze the evaluated fingerprint, then re-fetch every surface FRESH
 # and require equality before any pass. The evaluated fingerprint hashes the
 # exact bytes the conditions above judged (the gated body, the classified
@@ -2720,6 +2776,37 @@ UNKNOWN | "")
     ;;
 esac
 
+# 13. The run's rendered policy disclosure (harmon-devkit#1474), checked last.
+# The block carries no run id or digest, so only a fresh rendering of --record
+# proves it is this run's and current. Markers are counted as `publish` counts
+# them: one raw begin and one raw end, in that order. CR LF is a line end.
+[ -z "$disclosure_error" ] || indeterminate policy-disclosure-unproven "$disclosure_error"
+disclosure_begin='<!-- dev-flow:begin:policy-disclosure -->'
+disclosure_end='<!-- dev-flow:end:policy-disclosure -->'
+disclosure_state="$(jq -r --arg open "$disclosure_begin" --arg close "$disclosure_end" --arg block "$disclosure" '
+  (.body | gsub("\r\n"; "\n")) as $body
+  | ($body | indices($open)) as $b | ($body | indices($close)) as $e
+  | if ($b | length) == 0 and ($e | length) == 0 then "missing"
+    elif ($b | length) != 1 or ($e | length) != 1 or $b[0] > $e[0] then "unpaired"
+    elif $body | contains($open + "\n" + $block + "\n" + $close) then "current"
+    else "different" end' <<<"$final")" ||
+    indeterminate malformed-data "cannot read the policy disclosure in the PR body"
+if [ "$disclosure_state" != current ]; then
+    if [ "$require_draft" = 1 ]; then
+        disclosure_remedy="run $render_dev_flow publish --record $record_dir --repo $repo --pr $pr --head $head --sections policy-disclosure"
+        # publish refuses a body whose markers are repeated or unpaired.
+        [ "$disclosure_state" != unpaired ] || disclosure_remedy="then $disclosure_remedy"
+    else
+        disclosure_remedy="publish refuses a promoted PR, so use gh pr edit to leave exactly one section in the body: a '$disclosure_begin' line, then the output of $render_dev_flow policy-disclosure --record $record_dir, then a '$disclosure_end' line"
+    fi
+    case "$disclosure_state" in
+    missing) disclosure_detail="the PR body has no rendered policy-disclosure section" ;;
+    unpaired) disclosure_detail="the PR body has more than one policy-disclosure section, or a marker without its pair; with gh pr edit, remove every such marker and the text of each old section" ;;
+    *) disclosure_detail="the PR body's policy-disclosure section is not the run's current one" ;;
+    esac
+    indeterminate policy-disclosure-unproven "$disclosure_detail; $disclosure_remedy"
+fi
+
 if [ "$require_draft" = 1 ]; then
     verdict_condition=ready
     verdict_detail="every mechanically checkable readiness condition holds"
@@ -2741,11 +2828,12 @@ jq -cn \
     --arg checker_state "$codex_recheck_state" \
     --arg integrator_result "$integrator_result" \
     --argjson cycle "$codex_cycle" \
+    --argjson status_rules "$status_rules" \
     --slurpfile checks_sf <(printf '%s' "$checks_summary") \
     '{reportable_checks:{failing:($checks_sf[0].optional_failing | .[0:20]),
                          total:($checks_sf[0].optional_failing | length)},
       status:"pass",condition:$condition,head:$head,fingerprint:$fingerprint,
-      detail:$detail}
+      status_rules:$status_rules,detail:$detail}
      + {cycle_evidence:(if $integrator_result != "" then
           {kind:"integrator-result",path:$integrator_result}
         else {kind:"checker-state",path:$checker_state,cycle:$cycle.cycle} end)}'

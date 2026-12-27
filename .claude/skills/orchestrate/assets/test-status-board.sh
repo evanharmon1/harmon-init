@@ -38,7 +38,7 @@ node --input-type=module - "$tool_root" "$FIXTURES_DIR" "$tmp" "$SOURCE_ROOT" <<
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const [tools, fixturesDir, temporary, sourceRoot] = process.argv.slice(2)
@@ -50,6 +50,7 @@ const schemaFixtures = join(tools, 'ai/schemas/fixtures')
 const { chainDigest } = await import(join(assets, '../../dev-flow-support/assets/run-record.mjs'))
 const { buildBriefValues } = await import(join(assets, 'lane-brief-values.mjs'))
 const {
+  CARD_LOOKS,
   GLYPHS,
   LANE_TABLE_COLUMNS,
   PART_ORDER,
@@ -71,6 +72,33 @@ const snapshotTree = dir => readdirSync(dir, { withFileTypes: true })
     : [[join(dir, entry.name), readFileSync(join(dir, entry.name), 'base64')]])
 
 const pass = name => console.log(`  PASS: ${name}`)
+const partsOf = board => board.split(/\n\n(?=\| Lane|```|Links:|Needs you:)/)
+// The cards of a board, read off the drawing: every line is 76 columns wide and begins and ends as the look of its most
+// urgent condition says, nothing in it is wider or narrower than one column, no quote or backslash disturbs a colour that
+// depends on them, and the step is the one in the lane's Next cell.
+const cardsOnBoard = board => [...board.matchAll(/```(\w+)\n([^\n]{1,2}╭[\s\S]*?╯[^\n]*)\n```/g)].map(([, fence, body]) => {
+  const drawn = body.split('\n')
+  const look = Object.values(CARD_LOOKS).find(entry => /╭─ (.*)/.exec(drawn[0])[1].startsWith(entry.title))
+  const lines = drawn.map(line => {
+    assert.equal([...line].length, 76, line)
+    assert.ok(line.startsWith(look.start) && line.endsWith(look.end), line)
+    return line.slice(look.start.length, line.length - look.end.length)
+  })
+  const head = /^╭─ (.*?) ─+(?: ([^─]+) ─)?╮$/.exec(lines[0])
+  assert.ok(head, lines[0])
+  const [, title, model = null] = head
+  for (const line of lines) {
+    if (fence === 'json') assert.doesNotMatch(line, /["\\]/)
+    assert.doesNotMatch(line, /[`\p{Extended_Pictographic}\p{Regional_Indicator}\p{M}\p{C}\p{Script=Han}\p{Script=Hiragana}\p{Script=Hangul}\p{Script=Arabic}]|&#?\w+;/u)
+  }
+  assert.equal(fence, look.fence)
+  assert.match(lines.at(-1), /^╰─+╯$/)
+  const text = lines.slice(1, -1).map(line => { assert.match(line, /^│ .* │$/); return line.slice(2, -2).trimEnd() })
+  const [said, step] = text.join(' ').split(/ next: (?!.* next: )/)
+  const ref = /(?:[\w.-]+\/[\w.-]+)?#\d+/.exec(`${title} ${text[0]}`)[0]
+  assert.equal(board.split('\n').find(line => line.startsWith(`| ${ref} `)).split(' | ').at(-1).slice(0, -2).replaceAll('\\', ''), step, `Next of ${ref}`)
+  return { fence, title, model, said, step, lines }
+})
 const EMOJI_RE = /\p{Extended_Pictographic}|\uFE0F|\u200D/u
 
 const runTemplate = readJson(join(schemaFixtures, 'run.schema/valid/fresh-kickoff.json'))
@@ -168,7 +196,7 @@ function seedRun({
       save(join(runDir, 'adjudications', `${adjStage}-r${r}.json`), {
         schema: 2, run_id: lane.run_id, stage: adjStage, round: r, reviewed_head: baseHead,
         adjudications: (findings[`${adjStage}-r${r}`] ?? []).map(([priority, disposition], index) => ({
-          finding_id: `${adjStage}-r${r}-codex-adversarial-${index + 1}`, reviewer_priority: priority, adjudicated_priority: priority,
+          finding_id: `${adjStage}-r${r}-codex-adversarial-${index + 1}`, reviewer_priority: adjStage === 'integration' ? null : priority, adjudicated_priority: priority,
           disposition, reason: 'fixture reason', evidence: 'fixture evidence', override: null,
         })),
       })
@@ -224,7 +252,12 @@ function seedRun({
 // ---------------------------------------------------------------------------
 // 1. Structural contracts: projection-only source, invariants, rejected flags
 // ---------------------------------------------------------------------------
-assert.deepEqual(PART_ORDER, ['slate-bar', 'lane-table', 'links', 'needs-you'])
+assert.deepEqual(PART_ORDER, ['slate-bar', 'lane-table', 'attention-cards', 'links', 'needs-you'])
+// Every kind of card that the projection can give has a look, and no other.
+const [, givenKinds] = /const CARD_KINDS = \[(.*)\]/.exec(readFileSync(join(assets, 'resume-slate.mjs'), 'utf8'))
+assert.deepEqual(Object.keys(CARD_LOOKS), givenKinds.split(', ').map(kind => kind.slice(1, -1)))
+assert.deepEqual(Object.values(CARD_LOOKS).map(({ title, fence, start, end }) => [title, fence, start, end]), [['BLOCKED', 'diff', '- ', ''], ['QUESTION', 'json', '"', '":'], ['OPEN AT CAP', 'diff', '- ', ''],
+  ['PAST DEADLINE', 'diff', '- ', ''], ['STALLED', 'glsl', '# ', ''], ['USAGE PAUSED', 'glsl', '# ', '']])
 assert.deepEqual(LANE_TABLE_COLUMNS, ['Lane', 'Model', 'Stage', 'Track', 'PR', 'CI', 'Review', 'Findings', 'Next'])
 assert.equal(SESSION_DEFAULTS.cadence_min, 30)
 assert.equal(GLYPHS.stages.challenge, '⚔️')
@@ -243,7 +276,7 @@ pass('constants, projection-only source, single reliability predicate, and --sty
 //    ended run, title ref, read-only, golden snapshot
 // ---------------------------------------------------------------------------
 const mainRepo = createRepo('main-slate', [
-  'main', 'feat/101-challenge', 'feat/102-integ', 'feat/103-promoted', 'feat/104-capped', 'feat/105-queued', 'feat/106-parked',
+  'main', 'feat/101-challenge', 'feat/102-integ', 'feat/103-promoted', 'feat/104-capped', 'feat/105-queued', 'feat/106-parked', 'feat/108-late',
 ])
 // Lane 102's branch moved on after its integrator pass.
 mainRepo.git('checkout', '-q', 'feat/102-integ')
@@ -261,12 +294,14 @@ const mainIssues = [
   { number: 105, title: 'Queued next task', url: 'https://github.com/acme/demo/issues/105', verdict: 'valid', candidate_files: ['f.js'], blocked_by: [] },
   { number: 106, title: 'Parked behind the head', url: 'https://github.com/acme/demo/issues/106', verdict: 'handed-off', pr: 306, candidate_files: ['g.js'], blocked_by: [] },
   { number: 107, title: 'Delivery without a lane', url: 'https://github.com/acme/demo/issues/107', verdict: 'valid', pr: 307, candidate_files: ['h.js'], blocked_by: [] },
+  { number: 108, title: '(orchestrate): Move the lock file next to the plan it belongs to', url: 'https://github.com/acme/demo/issues/108', verdict: 'valid', candidate_files: ['i.js'], blocked_by: [] },
 ]
 const mainLanes = [
   { lane: 'lane-101', issue: 101, branch: 'feat/101-challenge', run_id: 'run-101', fence: ['b.js'], expansions: [] },
   { lane: 'lane-102', issue: 102, branch: 'feat/102-integ', run_id: 'run-102', fence: ['c.js'], expansions: [] },
   { lane: 'lane-104', issue: 104, branch: 'feat/104-capped', run_id: 'run-104', fence: ['e.js'], expansions: [] },
   { lane: 'lane-105', issue: 105, branch: 'feat/105-queued', run_id: 'run-105', fence: ['f.js'], expansions: [] },
+  { lane: 'lane-108', issue: 108, branch: 'feat/108-late', run_id: 'run-108', fence: ['i.js'], expansions: [] },
 ]
 const mainPlanDoc = makePlanDoc({
   slateId: mainSlateId, at: '2026-12-20T09:00:00Z', baseSha: mainRepo.baseHead, repo: 'acme/demo',
@@ -308,6 +343,12 @@ seedRun({
   repoCtx: mainRepo, slateId: mainSlateId, plan: mainPlan, lane: mainLanes[2],
   stage: 'challenge', adjudicated: { challenge: 5 }, outcome: 'capped',
 })
+// Two conditions at once: a P1 open at the cap, and past its deadline.
+seedRun({
+  repoCtx: mainRepo, slateId: mainSlateId, plan: mainPlan, lane: mainLanes[4],
+  stage: 'challenge', adjudicated: { challenge: 5 }, findings: { 'challenge-r5': [['P1', 'fix'], ['P1', 'fix']] }, model: 'claude-opus-5-6', startedAt: '2026-12-20T02:00:00Z',
+  status: { state: 'working', stage: 'challenge', round: 5 },
+})
 
 const beforeSnapshot = snapshotTree(mainRepo.root)
 const mainProj = loadSlateProjection({ slateId: mainSlateId, repoRoot: mainRepo.repo, now: mainNow })
@@ -315,28 +356,34 @@ assert.deepEqual(mainProj.blockers, [], `main fixture should have zero blockers:
 const mainBoard = renderStatusBoard({ slateId: mainSlateId, repoRoot: mainRepo.repo, now: mainNow })
 assert.deepEqual(snapshotTree(mainRepo.root), beforeSnapshot, 'status-board.mjs must be strictly read-only')
 
-const blocks = mainBoard.split('\n\n')
-assert.equal(blocks.length, 4)
+const blocks = partsOf(mainBoard)
+assert.equal(blocks.length, 6, 'the bar, the table, two cards, the links and what needs you')
+assert.deepEqual(cardsOnBoard(mainBoard).map(({ fence, title, model, said, step }) => [fence, title, model, said, step]), [
+  ['json', 'QUESTION · #101 Add board follow-up to #42', 'claude-opus-5-6', 'DR-101-push: fixture decision-request in challenge round 2, since 10:00 UTC', 'answer DR-101-push (live check)'],
+  ['diff', 'OPEN AT CAP · PAST DEADLINE · #108 Move the lock…', 'claude-opus-5-6', '2 P1 open in challenge, cap reached at 5 of 5 rounds deadline 10:00 UTC passed (limit 480m)', 'decide: more rounds, split, or stop'],
+])
 assert.match(blocks[0], /^```text\n[\s\S]+\n```$/)
 assert.ok(!EMOJI_RE.test(blocks[0]))
 // The total holds the ledger (1+1) and the counters each other run's last pass receipted; no run is left out.
-assert.match(blocks[0], /1\/8 done · lanes 2\/4 recorded · in-flight 5\/4 recorded · 1h30m · Codex 3 \(\+1 exempt\)/)
-assert.doesNotMatch(blocks[0], /merged|watcher/i)
+assert.match(blocks[0], /1\/9 done · lanes 3\/4 recorded · in-flight 6\/4 recorded · 1h30m · Codex 3 \(\+1 exempt\)/)
+assert.doesNotMatch(blocks[0], /merged/i)
+assert.match(blocks[0], / · watcher unknown\n/, 'no watcher file is not a healthy watcher')
 assert.match(blocks[1], /^\| Lane \| Model \| Stage \| Track \| PR \| CI \| Review \| Findings \| Next \|/)
 assert.match(blocks[1], /\| #101 Add board follow-up to #42 \| claude-opus-5-6 \| ⚔️ challenge · 2\/5 adjudicated \| ●●◉○○○ \| none \| unknown \| unknown \| 🔴 1 P1 · 1 P2 \| answer DR-101-push \(live check\) \|/)
 assert.match(blocks[1], /\| #102 Verify integration state \| gpt-6\.2-sol \| 🧩 integration · 1\/[1-9] cycles \| ●●●●●◉ \| #302 \| stale \| stale \| none \| await lane \(live check\) \|/)
-assert.match(blocks[1], /\| #103 Ship promoted PR \| unknown \| 🏁 promoted \| ●●●●●● \| #303 \| ✅ pass \| ✅ clean \| none \| live check promoted PR \|/)
-assert.match(blocks[1], /\| #104 Capped challenge run \| unknown \| ⛔ ended \(capped\) \| ●●◉○○○ \| none \| unknown \| unknown \| none \| check ended run \(capped\) \|/)
+assert.match(blocks[1], /\| #103 Ship promoted PR \| unknown \| 🏁 promoted \| ●●●●●● \| #303 \| ✅ pass \| ✅ clean \| none \| waits for the maintainer's merge \(live check\) \|/)
+assert.match(blocks[1], /\| #104 Capped challenge run \| unknown \| ⛔ ended \(capped\) \| ●●●○○○ \| none \| unknown \| unknown \| none \| check ended run \(capped\) \|/)
 assert.match(blocks[1], /\| #105 Queued next task \| - \| ⏳ queued \| ○○○○○○ \| none \| - \| - \| - \| check the ready set \|/)
 assert.match(blocks[1], /\| #106 Parked behind the head \| unknown \| 📦 parked \| ●●●●●◉ \| #306 \| ✅ pass \| ✅ clean ♻️ \| none \| wait in the merge queue \|/)
 assert.match(blocks[1], /\| #107 Delivery without a lane \| unknown \| no lane entry \| unknown \| #307 \| unknown \| unknown \| unknown \| check the delivery \(live check\) \|/)
 for (const row of blocks[1].split('\n')) assert.equal(row.replaceAll('\\|', '').split('|').length, LANE_TABLE_COLUMNS.length + 2, row)
-assert.doesNotMatch(mainBoard, /wall-clock|deadline/i, 'a parked lane is never past its deadline')
+assert.doesNotMatch(mainBoard, /wall-clock/i)
+assert.ok(!mainProj.checkpoint.cards.some(card => card.lane === 'lane-106'), 'a parked lane is never past its deadline')
 assert.doesNotMatch(mainBoard, /\bdispatch\b/i, 'board must never say dispatch (r2-7)')
-assert.match(blocks[2], /Issue #42: https:\/\/github\.com\/acme\/demo\/issues\/42/)
-assert.match(blocks[2], /PR #303: https:\/\/github\.com\/acme\/demo\/pull\/303/)
-assert.doesNotMatch(blocks[3], /\bmerge\b/i)
-assert.match(blocks[3], /promoted PR #303 \(#103\): live check required — https:\/\/github\.com\/acme\/demo\/pull\/303/)
+assert.match(blocks[4], /Issue #42: https:\/\/github\.com\/acme\/demo\/issues\/42/)
+assert.match(blocks[4], /PR #303: https:\/\/github\.com\/acme\/demo\/pull\/303/)
+assert.doesNotMatch(blocks[5], /\bmerge\b/i)
+assert.match(blocks[5], /promoted PR #303 \(#103\): live check required — https:\/\/github\.com\/acme\/demo\/pull\/303/)
 
 const snapFile = join(fixturesDir, 'reduced-board.snap.txt')
 if (process.env.UPDATE_SNAPSHOTS === '1') save(snapFile, `${mainBoard}\n`)
@@ -402,19 +449,21 @@ seedRun({
 seedRun({
   repoCtx: driftRepo, slateId: driftSlateId, plan: driftPlan, lane: driftLanes[2],
   stage: 'challenge', statusHead: driftRepo.baseHead,
-  status: { state: 'decision-request', request_id: 'DR-203-suppressed', stage: 'challenge', round: 0 },
+  status: { state: 'decision-request', request_id: 'DR-203-asked', stage: 'challenge', round: 0 },
   mutateBrief: envelope => { envelope.caps = { ...envelope.caps, challenge: 9 } },
 })
 const driftBoard = renderStatusBoard({ slateId: driftSlateId, repoRoot: driftRepo.repo, now: '2026-12-20T10:30:00Z' })
 // An unreliable status makes Stage and Track unknown; Findings keeps its own source and stays stated.
 assert.match(driftBoard, /\| #201 Stale head lane \| unknown \| unknown \| unknown \| none \| unknown \| unknown \| none \| verify live state \|/)
 assert.match(driftBoard, /\| #202 Conflicting stage lane \| unknown \| unknown \| unknown \| none \| unknown \| unknown \| none \| verify live state \|/)
-assert.match(driftBoard, /\| #203 Scope changed caps lane \| unknown \| unknown \| unknown \| none \| unknown \| unknown \| none \| verify live state \|/)
+assert.match(driftBoard, /\| #203 Scope changed caps lane \| unknown \| unknown \| unknown \| none \| unknown \| unknown \| none \| answer DR-203-asked \(live check\) \|/)
 assert.match(driftBoard, /live check required \(#201\): stale-head/)
 assert.match(driftBoard, /live check required \(#202\): status-stage-mismatch/)
 assert.match(driftBoard, /live check required \(#203\): scope-changed \(caps\)/)
-assert.doesNotMatch(driftBoard, /DR-202-answered|DR-203-suppressed|stale blocked summary|question \(#202\)|blocked \(#201\)/)
-pass('unreliable lane invariant suppresses pending decisions/summaries and marks disputed cells unknown (r2-2, r2-9)')
+assert.doesNotMatch(driftBoard, /DR-202-answered|stale blocked summary|question \(#20|blocked \(#201\)/)
+// The status of lane 203 names the current head and stage, so its question holds although its brief is out of date (#2526).
+assert.deepEqual(cardsOnBoard(driftBoard).map(({ title, said, step }) => [title, said, step]), [['QUESTION · #203 Scope changed caps lane', 'DR-203-asked: fixture decision-request in challenge, since 10:00 UTC', 'answer DR-203-asked (live check)']])
+pass('unreliable lane invariant suppresses doubtful decisions/summaries and marks disputed cells unknown (r2-2, r2-9)')
 
 // ---------------------------------------------------------------------------
 // 5. Plan with no repo field & empty Needs you
@@ -435,7 +484,11 @@ seedRun({
 const noRepoBoard = renderStatusBoard({ slateId: noRepoPlanDoc.slate_id, repoRoot: noRepoCtx.repo, now: '2026-08-29T10:00:00Z' })
 assert.match(noRepoBoard, /\| #935 /)
 assert.match(noRepoBoard, /\| #936 .* \| waits: wave 2 not released \|/)
-assert.match(noRepoBoard, /Needs you: none$/)
+// A lane works and no watcher is known to run: that nothing is stalled is then not known either. Beside a healthy one, none is none.
+assert.match(noRepoBoard, /Needs you:\n- stalled, usage and pane-prompt cards are not known: no watcher is known to run, arm it$/)
+const quiet = loadSlateProjection({ slateId: noRepoPlanDoc.slate_id, repoRoot: noRepoCtx.repo, now: '2026-08-29T10:00:00Z' })
+quiet.checkpoint.watcher_health = { state: 'healthy', age_seconds: 60 }
+assert.match(renderBoardFromProjection(quiet), /Needs you: none$/)
 pass('plan with no repo field renders cleanly and emits Needs you: none when quiet')
 
 // ---------------------------------------------------------------------------
@@ -518,9 +571,9 @@ const planPrLane = capZeroProj.lanes.find(entry => entry.lane === 'lane-403')
 assert.equal(planPrLane.pr, null)
 assert.deepEqual(planPrLane.plan_pr, { number: 505, url: 'https://github.com/acme/capzero/pull/505' })
 const capZeroBoard = renderStatusBoard({ slateId: capZeroSlateId, repoRoot: capZeroRepo.repo, now: '2026-12-20T10:00:00Z' })
-assert.match(capZeroBoard, /\| #401 Zero cap verify lane \| unknown \| 🧪 verify \| ●◉○○○○ \| none \|/)
-assert.match(capZeroBoard, /\| #402 Zero cap integration lane \| unknown \| 🧩 integration · 0\/0 cycles \| ●●○●●◉ \| none \|/)
-assert.match(capZeroBoard, /\| #403 Security stage with plan PR \| unknown \| 🛡️ security \| ●●○●◉○ \| #505 \| unknown \| unknown \| none \| run integration \(live check\) \|/)
+assert.match(capZeroBoard, /\| #401 Zero cap verify lane \| unknown \| 🧪 verify \| ●◉–○○○ \| none \|/)
+assert.match(capZeroBoard, /\| #402 Zero cap integration lane \| unknown \| 🧩 integration · 0\/0 cycles \| ●●–●●◉ \| none \|/)
+assert.match(capZeroBoard, /\| #403 Security stage with plan PR \| unknown \| 🛡️ security \| ●●–●◉○ \| #505 \| unknown \| unknown \| none \| run integration \(live check\) \|/)
 assert.match(capZeroBoard, /PR #505: https:\/\/github\.com\/acme\/capzero\/pull\/505/)
 pass('Track always shows full fixed 6-stage list (r2-8) and PR cell uses plan_pr when run.pr is null (r2-5)')
 
@@ -579,9 +632,9 @@ assert.doesNotMatch(multiBoard, /Issue org\/beta#77:/)
 // r2-12: truncated title prints no partial #77890, while Links holds full #77890
 assert.doesNotMatch(multiBoard, /#7789?…/)
 assert.match(multiBoard, /Issue org\/alpha#77890: https:\/\/github\.com\/org\/alpha\/issues\/77890/)
-// r2-11: untrusted Markdown & angle brackets escaped in titles and summaries
-assert.doesNotMatch(multiBoard, /<b>|<img src=x>|\[a\]\(|\[bad\]\(/)
-assert.match(multiBoard, /blocked \(org\/beta#10\): See &lt;img src=x&gt; \\\[bad\\\]\\\(https:\/\/evil\.example\\\) and org\/alpha#10 — https:\/\/github\.com\/org\/beta\/pull\/5/)
+// r2-11: untrusted Markdown & angle brackets escaped in titles; a summary stands in the card's fence, where they are plain text
+assert.doesNotMatch(multiBoard.replace(/```\w+\n[\s\S]*?\n```/g, ''), /<b>|<img src=x>|\[a\]\(|\[bad\]\(/)
+assert.deepEqual(cardsOnBoard(multiBoard).map(({ title, said }) => [title, said]), [['BLOCKED · org/beta#10 [a](x) ![i](y) <b>z</b> | *em*', 'See <img src=x> [bad](https://evil.example) and org/alpha#10 in integration, since 10:00 UTC']])
 pass('multi-repo qualification (r2-10), bare-ref row-repo invariant (r2-4), untruncated links with no partial ref (r2-12), and untrusted escaping (r2-11)')
 
 // ---------------------------------------------------------------------------
@@ -593,7 +646,13 @@ const statusBoardSection = skillText.split('### Status board')[1]?.split('\n\nRe
 assert.match(statusBoardSection, /assets\/status-board\.mjs/)
 assert.match(statusBoardSection, /dev-flow-monitor\.sh resume/)
 assert.match(statusBoardSection, /status_board_cadence_minutes/)
-assert.doesNotMatch(statusBoardSection, /--style|cards-only|table-only|attention cards/i)
+assert.doesNotMatch(statusBoardSection, /--style|cards-only|table-only/i)
+assert.match(statusBoardSection, /Attention cards — one drawn box for each lane/)
+// The texts that two criteria of harmon-devkit#2527 ask for: how the board is posted on time, where the teardown report
+// of a retired lane goes, and that the guide names the board as a reader of the cadence setting.
+assert.match(statusBoardSection, /cadence is shorter than\s+the watcher's `--heartbeat-minutes`/)
+assert.match(skillText.split('## Lane teardown')[1] ?? '', /teardown report as the orchestrator's own message/)
+assert.match(readFileSync(join(sourceRoot, 'docs/guides/devflow.md'), 'utf8'), /`\/orchestrate` skill also reads\s+`status_board_cadence_minutes` for the cadence of its status board/)
 pass('projection parity and orchestrate SKILL.md contract verified')
 
 // ---------------------------------------------------------------------------
@@ -614,7 +673,7 @@ assert.doesNotMatch(endedBoard, /promoted PR #303/, 'a merged pull request needs
 assert.match(endedBoard, /\| #106 .* \| #306 closed \| .* \| maintainer decides on the closed PR \|/)
 assert.match(endedBoard, /\| #107 .* \| #307 closed \| .* \| maintainer decides on the closed PR \|/)
 for (const [number, issue] of [[306, 106], [307, 107]]) assert.match(endedBoard, new RegExp(`closed PR #${number} \\(#${issue}\\): closed without a merge.* — https://github\\.com/acme/demo/pull/${number}`))
-assert.match(endedBoard, /in-flight 2\/4 recorded/, 'only the two working lanes are still in flight')
+assert.match(endedBoard, /in-flight 3\/4 recorded/, 'only the three working lanes are still in flight')
 // The undecided count is itself a fact: when it cannot be read, the cell does not read as none.
 save(join(mainRepo.root, 'runs/run-102/passes/integration-r1-integrator.json'), '{cut')
 // A fix request waits for a promoted lane whose last run is long over.
@@ -628,6 +687,10 @@ save(join(mainRepo.root, 'slates', mainSlateId, 'plan.json'), requested)
 endedRows()
 const fixBoard = boardNow()
 assert.match(fixBoard, /\| #102 .* \| none · unknown undecided \|/)
+// The open findings cannot be read, but a received one nobody decided is known: the cell says both.
+const unreadFindings = structuredClone(mainProj)
+Object.assign(unreadFindings.lanes.find(lane => lane.lane === 'lane-102').facts, { findings: { status: 'missing', source: 'fixture', reason: 'fixture' }, undecided: { count: 2, source: 'fixture' } })
+assert.match(renderBoardFromProjection(unreadFindings), /\| #102 .* \| unknown · 2 undecided \|/)
 assert.match(fixBoard, /\| #103 Ship promoted PR \| unknown \| 🔧 fix pending \| .* \| #303 \| .* \| reactivate for the fix \|/)
 assert.match(fixBoard, /\| #106 .* \| 📦 parked \| .* \| wait in the merge queue \|/)
 for (const board of [mainBoard, fixBoard]) assert.doesNotMatch(board, /first in the queue/, 'another pull request is out of draft')
@@ -654,7 +717,7 @@ const queueStatus = join(mainRepo.root, 'runs/run-106/lane-status-a1.json')
 save(queueStatus, { ...readJson(queueStatus), state: 'decision-request', request_id: 'DR-6' })
 const reservedBoard = boardNow()
 assert.match(reservedBoard, /\| #106 .* \| 📦 parked \| .* \| answer DR-6 \(live check\) \|/)
-assert.match(reservedBoard, /question \(#106\): DR-6/)
+assert.match(cardsOnBoard(reservedBoard).find(card => card.title.startsWith('QUESTION · #106 ')).said, /^DR-6: fixture handoff in integration, since /)
 assert.doesNotMatch(reservedBoard, /first in the queue|then promote/)
 assert.match(reservedBoard, /\| #103 .* \| 🔧 fix pending \| .* \| reconcile reservation \(live check\) \|/)
 assert.match(reservedBoard, /unreconciled reservation \(#103\): push-9/)
@@ -667,6 +730,7 @@ altered.lanes.find(lane => lane.lane === 'lane-102').facts.findings.reported_onl
 const cancelled = altered.lanes.find(lane => lane.lane === 'lane-101').checkpoint
 cancelled.next.action = 'close-abandoned'
 cancelled.conditions = [{ kind: 'workflow-cancelled', directive: 1 }]
+cancelled.status_reliable = false
 const alteredBoard = renderBoardFromProjection(altered)
 assert.match(alteredBoard, /\| #102 .* \| 🔴 1 P1 reported \|/)
 assert.match(alteredBoard, /\| #101 .* \| close the run as abandoned \|/)
@@ -675,6 +739,619 @@ assert.match(mainBoard, /ended \(capped\) \(#104\): check outcome/)
 assert.doesNotMatch(alteredBoard, /ended \(capped\) \(#104\): check outcome/)
 assert.match(alteredBoard, /\| #102 .* \| 🧩 integration · 1\/0 cycles \|/)
 pass('ended pull requests, a fix request on a promoted lane, and an undecided round say what comes next')
+
+// ---------------------------------------------------------------------------
+// 11. Attention cards and watcher health (harmon-devkit#2526). The watcher's rows are written by the real
+//     lane-watch.sh, with herdr, gh and the clock stubbed; every other record by the builders above.
+// ---------------------------------------------------------------------------
+const cardLanes = Object.fromEntries([
+  ['stalled', 701], ['prompted', 702], ['asking', 703], ['blocked', 704], ['capped', 705], ['late', 706], ['paused', 707], ['parked', 708], ['promoted', 709],
+  ['otherBranch', 710], ['earlierRun', 711], ['quiet', 712], ['cycles', 713], ['failedRound', 714],
+].map(([name, issue]) => [name, { lane: `lane-${issue}`, issue, branch: `feat/${issue}`, run_id: `run-${issue}`, fence: [`${issue}.js`], expansions: [] }]))
+const cardRepo = createRepo('card-slate', ['main', ...Object.values(cardLanes).map(lane => lane.branch)])
+const cardSlateId = 'slate-cards'
+const retainedCards = ['parked', 'promoted']
+const deliveredCards = { parked: 808, promoted: 809, cycles: 813 }
+// The slate with these lanes only. Each projection reads every lane it carries, so the cases below keep to those they need.
+const planCards = names => {
+  const doc = makePlanDoc({
+    slateId: cardSlateId, at: '2026-12-20T09:00:00Z', baseSha: cardRepo.baseHead, repo: 'acme/cards', caps: { challenge: 2, integration: 1 },
+    issues: names.map(name => ({ number: cardLanes[name].issue, title: `Card ${name}`, url: `https://github.com/acme/cards/issues/${cardLanes[name].issue}`,
+      verdict: retainedCards.includes(name) ? 'handed-off' : 'valid', candidate_files: cardLanes[name].fence, blocked_by: [], ...(deliveredCards[name] ? { pr: deliveredCards[name] } : {}) })),
+    lanes: names.filter(name => !retainedCards.includes(name)).map(name => cardLanes[name]),
+    mergeQueue: names.filter(name => retainedCards.includes(name)).map(name => ({ issue: cardLanes[name].issue, pr: deliveredCards[name] })),
+    retainedLanes: names.filter(name => retainedCards.includes(name)).map(name => ({ lane: cardLanes[name], state: 'idle' })),
+  })
+  const [revision] = doc.revisions
+  for (const entry of revision.plan.retained_lanes ?? []) entry.policy = revision.plan.policy
+  revision.digest = chainDigest({ seq: revision.seq, at: revision.at, reason: revision.reason, plan: revision.plan }, 'genesis')
+  save(join(cardRepo.root, 'slates', cardSlateId, 'plan.json'), doc)
+  return revision.plan
+}
+const cardPlan = planCards(Object.keys(cardLanes))
+const hostile = 'needs a hand with #42 ``` \u{1F6A8}\u{1F1E9}\u{1F1EA} 1\u{FE0F}\u{20E3} \u{202E}\u{7}~~~ ' + 'and more '.repeat(30)
+const working = { state: 'working', stage: 'implement', round: 0 }
+const seedCard = (name, options = {}) => seedRun({ repoCtx: cardRepo, slateId: cardSlateId, plan: cardPlan, lane: cardLanes[name], stage: 'implement', status: working,
+  ...(deliveredCards[name] ? { stage: 'integration', status: { state: 'handoff', stage: 'integration', round: 0 }, pr: { number: deliveredCards[name], url: `https://github.com/acme/cards/pull/${deliveredCards[name]}` } } : {}), ...options })
+for (const name of ['stalled', 'prompted', 'paused', 'parked', 'otherBranch', 'earlierRun', 'quiet']) seedCard(name)
+// Its brief is older than the plan's caps, which does not make its question go away.
+seedCard('asking', { status: { state: 'decision-request', request_id: 'DR-703', stage: 'implement', round: 0, summary: 'Push "it" \\ ``` #43 or\u{7} wait?' }, mutateBrief: envelope => { envelope.caps = { ...envelope.caps, challenge: 9 } } })
+seedCard('blocked', { status: { state: 'blocked', stage: 'implement', round: 0, summary: hostile } })
+seedCard('capped', { stage: 'challenge', status: { state: 'working', stage: 'challenge', round: 2 }, adjudicated: { challenge: 2 }, findings: { 'challenge-r2': [['P1', 'fix'], ['P2', 'fix']] } })
+seedCard('late', { startedAt: '2026-10-20T09:00:00Z' })
+seedCard('cycles', { spend: { charged: 1, exempt: 0 }, adjudicated: { integration: 1 }, findings: { 'integration-r1': [['P0', 'fix']] }, status: { state: 'working', stage: 'integration', round: 1 } })
+const failedRound = seedCard('failedRound', { stage: 'challenge', status: { state: 'working', stage: 'challenge', round: 2 }, adjudicated: { challenge: 1 }, findings: { 'challenge-r1': [['P1', 'fix']] } })
+save(join(failedRound.runDir, 'policy.json'), { stages: { challenge: { finders: ['codex-adversarial'] } } })
+save(join(failedRound.runDir, 'run.json'), { ...readJson(join(failedRound.runDir, 'run.json')), slot_failures: [{ stage: 'challenge', round: 2, slot: 'codex-adversarial', reason: 'finder_unavailable' }] })
+// Promoted, and its pointer retired as `promote` does.
+const promotedCard = seedCard('promoted', { outcome: 'ready-for-review', promotion: { head: cardRepo.baseHead, promoted_at: '2026-12-20T09:35:00Z', gate_fingerprint: 'fp-809' } })
+rmSync(promotedCard.pointer)
+
+const cardBin = join(temporary, 'card-bin')
+const cardPanes = join(temporary, 'card-panes')
+const executable = (name, body) => { save(join(cardBin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(cardBin, name), 0o755) }
+executable('date', `[ "$*" = '-u +%s' ] && exec cat '${cardPanes}/clock'\nexec '${execFileSync('sh', ['-c', 'command -v date'], { encoding: 'utf8' }).trim()}' "$@"`)
+// Pull request 809 is open and complete to read; whether it is a draft is for each case to say.
+const readable = json => `echo '${JSON.stringify(json)}'`
+executable('gh', `case "$*" in 'pr list '* | 'api --paginate'*) echo '[]' ;;
+  'pr view 809 '*baseRefName*) ${readable({ baseRefName: 'main', headRefOid: cardRepo.baseHead })} ;;
+  'pr view 809 '*) echo '{"number":809,"state":"OPEN","headRefOid":"${cardRepo.baseHead}","isDraft":'"$(cat '${cardPanes}/draft')"'}' ;;
+  'api graphql '*) ${readable([{ data: { repository: { pullRequest: { headRefOid: cardRepo.baseHead, reviewThreads: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: null } }] } } } } }])} ;;
+  *'/compare/'*) ${readable({ base_commit: { sha: cardRepo.baseHead }, behind_by: 0 })} ;;
+  *) exit 1 ;; esac`)
+executable('herdr', `case "$1 $2" in
+  'agent list') cat '${cardPanes}/list' ;;
+  'agent explain') echo '{"fallback_reason":null}' ;;
+  'agent read') cat '${cardPanes}'/"$3" ;;
+esac`)
+// The agent is never named like its lane; both rows of another run use the same agent and nonce as the lane's own.
+const agentOf = name => `herdr-${name.toLowerCase()}`
+const specOf = (name, branch = cardLanes[name].branch) => `${agentOf(name)}:${branch}:a1:acme/cards:/nonexistent/report.md:${cardLanes[name].lane}`
+const cardSpecs = Object.keys(cardLanes).filter(name => name !== 'promoted').map(name => specOf(name, name === 'otherBranch' ? 'feat/710-before' : undefined))
+const stateFile = join(cardRepo.root, 'slates', cardSlateId, 'lane-watch.state')
+// The board is posted while the watcher runs: the state as it is between two polls is kept, and what the end leaves beside it.
+executable('sleep', `cp '${stateFile}' '${cardPanes}/running'`)
+let endedState
+const watchAt = (time, { panes = {}, status = {}, options = [], specs = cardSpecs } = {}) => {
+  save(join(cardPanes, 'clock'), `${Date.parse(time) / 1000}\n`)
+  for (const [name, text] of Object.entries(panes)) save(join(cardPanes, agentOf(name)), `${text}\n`)
+  save(join(cardPanes, 'list'), { result: { agents: Object.keys(cardLanes).filter(name => status[name] !== null).map(name => ({ name: agentOf(name), agent_status: status[name] ?? 'working' })) } })
+  const ran = spawnSync('bash', [join(assets, 'lane-watch.sh'), '--iterations', '2', '--state-file', stateFile, '--registry', join(cardRepo.repo, 'agent-registry.json'), ...options, '2099-01-01T00:00:00Z', ...specs],
+    { cwd: tools, encoding: 'utf8', env: { ...process.env, PATH: `${cardBin}:${process.env.PATH}` } })
+  assert.equal(ran.status, 0, ran.stderr)
+  endedState = readFileSync(stateFile, 'utf8')
+  save(stateFile, readFileSync(join(cardPanes, 'running'), 'utf8'))
+  return ran.stdout
+}
+const cardsAt = now => {
+  const projection = loadSlateProjection({ slateId: cardSlateId, repoRoot: cardRepo.repo, now })
+  assert.deepEqual(projection.blockers.map(entry => `${entry.lane}: ${entry.reason}`), [])
+  return { projection, board: renderBoardFromProjection(projection), kinds: projection.checkpoint.cards.map(card => `${card.kind} ${card.lane}`) }
+}
+const allNames = Object.keys(cardLanes)
+// An earlier run had the same agent, branch and nonce as this lane's: its pane last changed before this run started at 09:00.
+watchAt('2026-12-20T08:55:00Z', { panes: { earlierRun: 'earlierRun at work' }, specs: [specOf('earlierRun')] })
+assert.match(watchAt('2026-12-20T10:00:00Z', { status: { prompted: 'blocked' }, panes: { ...Object.fromEntries(allNames.map(name => [name, `${name} at work`])), prompted: 'Do you want to proceed?' } }), /STALL herdr-earlierrun: no pane change for 65m/)
+// Everybody whose pane may stall keeps it unchanged, three of them because they wait for an answer; the others move on.
+const still = ['stalled', 'parked', 'otherBranch', 'asking', 'blocked', 'prompted']
+const events = watchAt('2026-12-20T10:11:00Z', { status: { prompted: 'blocked' }, panes: { ...Object.fromEntries(allNames.filter(name => ![...still, 'earlierRun'].includes(name)).map(name => [name, `${name} moved on`])), paused: 'Usage limit reached' } })
+for (const name of still) assert.ok(events.includes(`STALL ${agentOf(name)}: no pane change for 11m`), `the watcher flagged ${name}`)
+const beforeCards = snapshotTree(cardRepo.root)
+const { projection: cardProjection, board: cardBoard, kinds: cardKinds } = cardsAt('2026-12-20T10:12:00Z')
+assert.deepEqual(snapshotTree(cardRepo.root), beforeCards, 'the cards are read-only')
+// One card for each condition and for nothing else: not for a parked or a promoted lane, not for the rows of another
+// run, and no stall beside a question or a block.
+assert.deepEqual(cardKinds, ['blocked lane-704', 'question lane-702', 'question lane-703', 'findings-at-cap lane-705', 'findings-at-cap lane-713', 'findings-at-cap lane-714',
+  'past-deadline lane-706', 'stalled lane-701', 'usage-paused lane-707'])
+for (const card of cardProjection.checkpoint.cards) assert.ok(card.source, `${card.kind} names no source`)
+const paneOf = (projection, name) => projection.lanes.find(entry => entry.lane === cardLanes[name].lane).facts.pane
+assert.deepEqual([paneOf(cardProjection, 'parked').agent, paneOf(cardProjection, 'parked').stalled.threshold_minutes], ['herdr-parked', 10], 'the flag of the parked lane is raised')
+assert.match(paneOf(cardProjection, 'otherBranch').reason, /observes 0 panes for this attempt/)
+assert.match(paneOf(cardProjection, 'earlierRun').reason, /before this run started/)
+const cardParts = partsOf(cardBoard)
+assert.match(cardParts[0], / · watcher healthy \(last heartbeat 12m ago\)\n/)
+// One box for a lane, in its own fence between the table and the links, by urgency; what each says and asks for.
+assert.deepEqual(cardParts.map(part => part.includes('╭─') ? 'card' : part.slice(0, 5)), ['```te', '| Lan', ...Array(9).fill('card'), 'Links', 'Needs'])
+const toMore = 'decide: more rounds, split, or stop'
+assert.deepEqual(cardsOnBoard(cardBoard).map(({ fence, title, said, step }) => [fence, title, said, step]), [
+  // The whole reason, wrapped: 30 times "and more", however long it is.
+  ['diff', 'BLOCKED · #704 Card blocked', `needs a hand with #42 1 ~~~${' and more'.repeat(30)} in implement, since 10:00 UTC`, 'answer the lane (live check)'],
+  ['json', 'QUESTION · #702 Card prompted', 'its pane waits for input since 10:00 UTC', 'answer the prompt in its pane'],
+  ['json', 'QUESTION · #703 Card asking', "DR-703: Push 'it' / #43 or wait? in implement, since 10:00 UTC", 'answer DR-703 (live check)'],
+  ['diff', 'OPEN AT CAP · #705 Card capped', '1 P1 open in challenge, cap reached at 2 of 2 rounds', toMore],
+  ['diff', 'OPEN AT CAP · #713 Card cycles', '1 P0 open in integration, cap reached at 1 of 1 cycles', toMore],
+  ['diff', 'OPEN AT CAP · #714 Card failedRound', '1 P1 open in challenge, cap reached at 2 of 2 rounds', toMore],
+  ['diff', 'PAST DEADLINE · #706 Card late', `deadline 2026-10-20 17:00 UTC passed (limit ${cardPlan.policy.caps.wall_clock_min}m)`, 'decide: more time, or stop'],
+  ['glsl', 'STALLED · #701 Card stalled', 'no pane change for 12m (limit 10m)', 'one nudge, then relaunch from the brief'],
+  ['glsl', 'USAGE PAUSED · #707 Card paused', 'the usage limit of its model is reached', 'wait for the limit to reset, or decide on another model'],
+])
+// Needs you points to each card once, with the URL, and says nothing of it again.
+const cardRest = cardParts.at(-1)
+assert.doesNotMatch(cardRest, /DR-703|question \(|blocked \(|needs a hand|wall-clock-expired|budget-exhausted|not known/)
+for (const issue of [701, 702, 703, 704, 705, 706, 707, 713, 714]) assert.equal(cardRest.split('\n').filter(line => new RegExp(`^- see the card \\(#${issue}\\) — https://github\\.com/acme/cards/(issues/${issue}|pull/8${issue % 100})$`).test(line)).length, 1, `${issue}`)
+// The edge holds whatever stands in a title, a model or a reason, and with every condition a lane can have at once.
+const drawnWith = change => {
+  const altered = structuredClone(cardProjection)
+  change(altered.lanes.find(entry => entry.lane === 'lane-704'), altered.checkpoint)
+  return cardsOnBoard(renderBoardFromProjection(altered)).find(card => card.said.includes('needs a hand') || card.title.includes('704'))
+}
+const titled = (title, model) => drawnWith(lane => { lane.issue.title = title; lane.facts.model = { model } })
+assert.deepEqual([titled('漢字 テスト for the docs', 'claude-opus-5-6')].map(({ title, model }) => [title, model]), [['BLOCKED · #704 ?? ??? for the docs', 'claude-opus-5-6']])
+assert.deepEqual([titled(`(a scope): ${'long words '.repeat(20)}`, 'claude-opus-5-6')].map(({ title, model }) => [title, model]), [['BLOCKED · #704 long words long words long words…', 'claude-opus-5-6']])
+assert.equal(titled('Cafe\u{301} \u{FF21}\u{FF22} &copy; &#27 \u{1F6A8} \u{5D0}', 'gpt-6').title, 'BLOCKED · #704 Café AB & copy; & #27 ?')
+assert.equal(titled('x'.repeat(200), undefined).model, null)
+assert.deepEqual([titled('Short', 'm'.repeat(90))].map(({ title, model }) => [title, model]), [['BLOCKED · #704 Short', null]])
+// A quote or a backslash would end the colour of a question, so they are swapped there; the other cards keep the text as it is.
+const quoted = structuredClone(cardProjection)
+for (const name of ['lane-701', 'lane-703', 'lane-704']) quoted.lanes.find(entry => entry.lane === name).issue.title = 'The lane\'s "own" C:\\ map'
+assert.deepEqual(cardsOnBoard(renderBoardFromProjection(quoted)).map(card => card.title).filter(title => title.includes('own')), [
+  'BLOCKED · #704 The lane\'s "own" C:\\ map', "QUESTION · #703 The lane's 'own' C:/ map", 'STALLED · #701 The lane\'s "own" C:\\ map'])
+// An open reservation comes before any answer, and a stall changes nothing but waiting: the card and the cell say so.
+const boardWith = (name, action, conditions = []) => {
+  const altered = structuredClone(cardProjection)
+  const { checkpoint } = altered.lanes.find(entry => entry.lane === name)
+  checkpoint.next.action = action
+  checkpoint.conditions.push(...conditions)
+  checkpoint.status_reliable &&= action !== 'verify-live-state' && conditions.length === 0
+  return renderBoardFromProjection(altered)
+}
+const stepWith = (name, ...change) => cardsOnBoard(boardWith(name, ...change)).find(card => card.title.includes(name.slice(5))).step
+assert.equal(stepWith('lane-704', 'reconcile-reservation'), 'reconcile reservation (live check)')
+assert.equal(stepWith('lane-701', 'run-integration'), 'run integration (live check)')
+// Neither a stall nor a usage pause stands before a live check, whether the action or a condition asks for it.
+for (const name of ['lane-701', 'lane-707']) {
+  assert.equal(stepWith(name, 'verify-live-state'), 'verify live state', name)
+  assert.equal(stepWith(name, 'await-lane', [{ kind: 'scope-changed', fields: ['caps'] }]), 'verify live state', name)
+}
+// "Then promote" stands under Needs you only where the turn in the queue is the lane's next step.
+assert.equal(stepWith('lane-702', 'take-queue-turn'), 'answer the prompt in its pane')
+assert.doesNotMatch(boardWith('lane-702', 'take-queue-turn'), /first in the queue|then promote/)
+assert.match(boardWith('lane-701', 'take-queue-turn'), /first in the queue PR .*\(#701\): .*then promote/)
+const every = drawnWith((lane, checkpoint) => {
+  lane.issue.repo = 'an-owner-with-a-name/a-repository-with-one-too'
+  checkpoint.cards = [...checkpoint.cards.filter(card => ['lane-704', 'lane-702'].includes(card.lane)), ...['findings-at-cap', 'past-deadline', 'usage-paused'].map(kind => checkpoint.cards.find(card => card.kind === kind))]
+    .map(card => ({ ...card, run_id: 'run-704' }))
+})
+assert.equal(every.title, 'BLOCKED · QUESTION · OPEN AT CAP · PAST DEADLINE · USAGE PAUSED')
+assert.match(every.said, /^an-owner-with-a-name\/a-repository-with-one-too#704 Card blocked needs a hand /)
+assert.match(cardBoard, /- Issue #43: https:\/\/github\.com\/acme\/cards\/issues\/43/)
+// A spent budget that no card names keeps its line: of another stage, or of the agent runs.
+const spent = structuredClone(cardProjection)
+spent.lanes.find(entry => entry.lane === 'lane-705').checkpoint.conditions = [{ kind: 'budget-exhausted', stage: 'challenge' }, { kind: 'budget-exhausted', stage: 'agent-runs' }]
+assert.match(renderBoardFromProjection(spent), /budget spent \(#705\): agent-runs — /)
+assert.match(cardRest, /live check required \(#703\): scope-changed \(caps\)/)
+assert.match(cardBoard, /- Issue #42: https:\/\/github\.com\/acme\/cards\/issues\/42/)
+assert.match(cardBoard, /\| #709 .* \| 🏁 promoted \| ●●●●●● \| #809 \| .* \| waits for the maintainer's merge \(live check\) \|/)
+assert.match(cardRest, /promoted PR #809 \(#709\): live check required — /)
+assert.ok(cardProjection.watcher.argv.includes('lane-709:809:retained:acme/cards:pr'), 'the promoted pull request stays watched')
+assert.deepEqual(cardProjection.unwatched, [])
+// A lane status has no bound, so a text beyond any reason says where its rest is; a word longer than a line is cut in pieces.
+const endless = structuredClone(cardProjection)
+endless.checkpoint.cards = [{ ...endless.checkpoint.cards[0], summary: `${'x'.repeat(250)} ${'on and '.repeat(400)}` }]
+const [endlessCard] = cardsOnBoard(renderBoardFromProjection(endless))
+assert.ok(endlessCard.said.startsWith(`${`${'x'.repeat(70)} `.repeat(3)}${'x'.repeat(40)} on and `), endlessCard.said.slice(0, 260))
+assert.match(endlessCard.said, / (on|and)… \(the rest is in the lane status file\) in implement, since /)
+
+// Health: two intervals without a heartbeat, a heartbeat of the future, none, an ended watcher, and no file at all.
+planCards(['stalled', 'asking', 'paused'])
+const statusCards = ['question lane-703']
+const everyCard = [...statusCards, 'stalled lane-701', 'usage-paused lane-707']
+const written = readFileSync(stateFile, 'utf8')
+const healthOf = (now, state = written) => {
+  if (state === null) rmSync(stateFile)
+  else save(stateFile, state)
+  const { board, kinds } = cardsAt(now)
+  save(stateFile, written)
+  const [, word, age] = / · watcher (\w+)(?: \(last heartbeat (\w+) ago\))?\n/.exec(board)
+  assert.equal(board.includes('pane-prompt cards are not known'), word !== 'healthy')
+  return [`${word}${age ? ` (${age})` : ''}`, kinds]
+}
+const without = kind => written.split('\n').filter(line => !line.startsWith(`${kind}\t`)).join('\n')
+assert.deepEqual(healthOf('2026-12-20T10:29:59Z'), ['healthy (29m)', everyCard])
+assert.deepEqual(healthOf('2026-12-20T10:30:00Z'), ['stale (30m)', statusCards])
+assert.deepEqual(healthOf('2026-12-20T10:12:00Z', without('HEARTBEAT')), ['unknown', statusCards])
+assert.deepEqual(healthOf('2026-12-20T10:12:00Z', endedState), ['unknown (12m)', statusCards])
+assert.deepEqual(healthOf('2026-12-20T10:12:00Z', without('ATTEMPT')), ['healthy (12m)', statusCards])
+assert.deepEqual(healthOf('2026-12-20T10:12:00Z', null), ['unknown', statusCards])
+assert.deepEqual(healthOf('2026-12-20T09:59:59Z')[0], 'unknown')
+// A file that was cut gives fewer cards, and never another one.
+for (const row of [`PROGRESS\t${agentOf('stalled')}`, 'CADENCE\trun']) {
+  const end = written.indexOf('\n', written.indexOf(row))
+  assert.ok(written.includes(row))
+  for (const cut of [end, end - 1]) assert.deepEqual(healthOf('2026-12-20T10:12:00Z', written.slice(0, cut))[1], statusCards, `${row} cut at ${cut}`)
+}
+
+// Another threshold on the next arm: the card keeps the one that raised the flag. A request beside a prompt is one card.
+watchAt('2026-12-20T10:13:00Z', { status: { prompted: 'blocked', asking: 'blocked' }, panes: { paused: 'at work again', asking: 'Do you want to proceed?' }, options: ['--stall-minutes', '60', '--heartbeat-minutes', '0'] })
+const rearmed = cardsAt('2026-12-20T10:13:00Z')
+assert.deepEqual(rearmed.kinds, everyCard.slice(0, -1))
+// A heartbeat with every poll counts as one of a minute.
+assert.match(rearmed.board, / · watcher healthy \(last heartbeat 0m ago\)\n/)
+assert.deepEqual(healthOf('2026-12-20T10:15:00Z', readFileSync(stateFile, 'utf8')), ['stale (2m)', statusCards])
+assert.deepEqual(cardsOnBoard(rearmed.board).map(card => card.said), ["DR-703: Push 'it' / #43 or wait? in implement, since 10:00 UTC its pane waits for input as well", 'no pane change for 13m (limit 10m)'])
+// The pane is gone, or only GitHub is watched from now on: what the watcher saw in it before is no state of the lane.
+watchAt('2026-12-20T10:14:00Z', { status: { stalled: null } })
+assert.match(paneOf(cardsAt('2026-12-20T10:14:00Z').projection, 'stalled').reason, /agent herdr-stalled is gone/)
+const cloudSpecs = ['stalled', 'asking', 'paused'].map(name => `${cardLanes[name].lane}:${cardLanes[name].branch}:a1:acme/cards:cloud`)
+watchAt('2026-12-20T10:15:00Z', { specs: cloudSpecs })
+const unobserved = cardsAt('2026-12-20T10:15:00Z')
+assert.deepEqual(unobserved.kinds, statusCards)
+assert.match(paneOf(unobserved.projection, 'asking').reason, /observes 0 panes for this attempt/)
+// Its pane is watched again, still unchanged: the stall that was flagged before is back, with the limit of this arm.
+assert.doesNotMatch(watchAt('2026-12-20T10:16:00Z', { options: ['--stall-minutes', '15'] }), /STALL herdr-stalled/)
+const observed = cardsAt('2026-12-20T10:16:00Z')
+assert.deepEqual(observed.kinds, [...statusCards, 'stalled lane-701'])
+assert.equal(cardsOnBoard(observed.board).at(-1).said, 'no pane change for 16m (limit 15m)')
+// An ended pull request leaves one thing to do, and Next says it.
+planCards(['cycles'])
+save(stateFile, `TERMINAL\tacme/cards#813\tCLOSED:${cardRepo.baseHead}\t\n`)
+assert.deepEqual(cardsAt('2026-12-20T10:15:00Z').kinds, [])
+// No other lane names a registry revision: the promoted pull request is listed as unwatched, on the board as well.
+planCards(['promoted'])
+const unwatched = cardsAt('2026-12-20T10:15:00Z')
+assert.deepEqual([unwatched.projection.watcher, unwatched.projection.unwatched.map(entry => [entry.lane, entry.pr.number]), unwatched.kinds], [null, [['lane-709', 809]], []])
+assert.match(unwatched.board, /Needs you:\n- promoted PR #809 \(#709\): live check required, in no watcher command — /)
+// The watcher read it as a draft, after its promotion at 09:35: it went back, and nobody waits for a merge.
+const promotedSpec = ['lane-709:809:retained:acme/cards:pr']
+save(join(cardPanes, 'draft'), 'true')
+assert.match(watchAt('2026-12-20T10:20:00Z', { specs: promotedSpec }), /PR-WATCHING lane-709: acme\/cards#809 head=[0-9a-f]{8} draft=true/)
+const redrafted = cardsAt('2026-12-20T10:20:00Z')
+assert.match(redrafted.board, /\| #709 .* \| back in draft \| ●●●●●● \| #809 \| .* \| back in draft \(live check\) \|/)
+assert.match(redrafted.board, /Needs you:\n- back in draft PR #809 \(#709\): live check required, in no watcher command — /)
+assert.doesNotMatch(redrafted.board, /🏁|promoted PR|merge/)
+// Read before the promotion, or in the two minutes after it, when `gh pr ready` may not have run yet: it is promoted,
+// and holds up the first lane of the merge queue. One answer for both: they never stand on one board.
+const draftRead = readFileSync(stateFile, 'utf8')
+const seenAt = time => draftRead.replace(/^(BEHIND-POLL\t[^\t]+\t)[0-9]+/m, (_, row) => `${row}${Date.parse(time) / 1000}`)
+planCards(['parked', 'promoted'])
+const [itsTurn, waiting] = ['its turn in the merge queue (live handoff check)', 'wait in the merge queue']
+for (const [time, stage, next] of [['09:30:00', '🏁 promoted', waiting], ['09:35:06', '🏁 promoted', waiting], ['09:37:00', '🏁 promoted', waiting], ['09:37:01', 'back in draft', itsTurn]]) {
+  save(stateFile, seenAt(`2026-12-20T${time}Z`))
+  const rows = cardsAt('2026-12-20T10:20:00Z').board.split('\n')
+  assert.deepEqual([rows.find(row => row.startsWith('| #709 ')).split(' | ')[2], rows.find(row => row.startsWith('| #708 ')).split(' | ').at(-1)], [stage, `${next} |`], time)
+}
+planCards(['promoted'])
+save(join(cardPanes, 'draft'), 'false')
+watchAt('2026-12-20T10:26:00Z', { specs: promotedSpec })
+assert.match(cardsAt('2026-12-20T10:26:00Z').board, /\| 🏁 promoted \|/)
+// Beside a blocked lane there is no watcher command either, although that lane names a registry revision.
+planCards(['promoted', 'stalled'])
+save(join(cardRepo.root, 'runs/run-701/lane-status-a1.json'), '{cut')
+const withheld = loadSlateProjection({ slateId: cardSlateId, repoRoot: cardRepo.repo, now: '2026-12-20T10:26:00Z' })
+assert.deepEqual([withheld.blockers.length, withheld.watcher, withheld.unwatched.map(entry => [entry.lane, entry.reason])], [1, null, [['lane-709', 'the watcher command is withheld while a lane is blocked']]])
+// One that was seen merged needs nobody to follow it.
+save(stateFile, `TERMINAL\tacme/cards#809\tMERGED:${cardRepo.baseHead}\t\n`)
+assert.deepEqual(loadSlateProjection({ slateId: cardSlateId, repoRoot: cardRepo.repo, now: '2026-12-20T10:26:00Z' }).unwatched, [])
+pass('attention cards and watcher health come from stated sources, for the current attempt only')
+
+// ---------------------------------------------------------------------------
+// 12. The findings deferred from the board's challenge stage: bindings, links, text and a spent budget
+// ---------------------------------------------------------------------------
+const textRepo = createRepo('text-slate', ['main', ...[901, 902, 903, 904, 905, 906, 907, 908, 909].map(number => `feat/${number}`)])
+const textSlateId = 'slate-text'
+const control = [7, 27, 0x200b].map(code => String.fromCharCode(code))
+const textIssues = [
+  [901, 'Follows #951 and Acme/Text#952'], [902, `Bell${control[0]} esc${control[1]}[31m zero${control[2]}width`, { pr: 961 }], [903, 'Bound to another repository'],
+  [904, 'Disputed issue number'], [905, 'Asks at the challenge cap', { pr: 952 }], [906, 'Ended with the binding of the plan only', { pr: 966 }], [907, 'Ended with an address of another number'],
+  [908, 'Never dispatched, bound in the plan', { pr: 968 }], [909, 'Promoted with an address that is none'],
+].map(([number, title, more]) => ({ number, title, url: `https://github.com/acme/text/issues/${number}`, verdict: 'valid', candidate_files: [`${number}.js`], blocked_by: [], ...more }))
+const textLanes = textIssues.map(({ number }) => ({ lane: `lane-${number}`, issue: number, branch: `feat/${number}`, run_id: `run-${number}`, fence: [`${number}.js`], expansions: [] }))
+const textPlanDoc = makePlanDoc({ slateId: textSlateId, at: '2026-12-20T09:00:00Z', baseSha: textRepo.baseHead, repo: 'acme/text', caps: { challenge: 1 }, issues: textIssues, lanes: textLanes, parallelCap: 8, maxInFlight: 8 })
+save(join(textRepo.root, 'slates', textSlateId, 'plan.json'), textPlanDoc)
+const seedText = (index, more) => seedRun({ repoCtx: textRepo, slateId: textSlateId, plan: textPlanDoc.revisions[0].plan, lane: textLanes[index], stage: 'integration',
+  status: { state: 'working', stage: 'integration', round: 1 }, ...more })
+seedText(0, { pr: { number: 950, url: 'https://github.com/acme/text/pull/950' } })
+seedText(1, { pr: { number: 951, url: 'https://github.com/acme/text/pull/951' }, pass: { fixture: 'verdict-clean', head: textRepo.baseHead } })
+// A whole pull request address of the lane's repository and number, but on another host than the lane's issue.
+seedText(2, { pr: { number: 953, url: 'https://evil.example/acme/text/pull/953' } })
+// The watcher saw the run's pull request of lane 902 merged; the plan binds another one.
+save(join(textRepo.root, 'slates', textSlateId, 'lane-watch.state'), `TERMINAL\tacme/text#951\tMERGED:${textRepo.baseHead}\t\n`)
+seedText(3, { stage: 'verify', status: { state: 'working', stage: 'verify', round: 0 }, mutateBrief: envelope => { envelope.issue = { ...envelope.issue, number: 999 } } })
+seedText(4, { stage: 'challenge', adjudicated: { challenge: 1 }, status: { state: 'decision-request', request_id: 'DR-905', stage: 'challenge', round: 1 } })
+// Two runs that ended capped: one whose draft only the plan binds, one whose run binds #967 with the address of #999.
+seedText(5, { stage: 'claim', outcome: 'capped' })
+seedText(6, { outcome: 'capped', pr: { number: 967, url: 'https://github.com/acme/text/pull/999' } })
+// A promoted run whose binding is the address of a page of its pull request.
+seedText(8, { outcome: 'ready-for-review', pr: { number: 970, url: 'https://github.com/acme/text/pull/970/files' },
+  promotion: { head: textRepo.baseHead, promoted_at: '2026-12-20T09:35:00Z', gate_fingerprint: 'fp-970' } })
+const textProj = loadSlateProjection({ slateId: textSlateId, repoRoot: textRepo.repo, now: '2026-12-20T10:00:00Z' })
+assert.deepEqual(textProj.blockers, [])
+const textBoard = renderBoardFromProjection(textProj)
+const [, , textLinks] = /^([\s\S]*)\n\n(Links:[\s\S]*)\n\nNeeds you:/.exec(textBoard)
+const rowOf = (board, number) => board.split('\n').find(line => line.startsWith(`| #${number} `) || line.startsWith(`| lane-${number} `))
+// Item 12: no control or format character reaches the board, in the table as on a card.
+assert.doesNotMatch(textBoard.replaceAll('\n', ''), /[\p{Cc}\p{Cf}]/u)
+assert.match(rowOf(textBoard, 902), /^\| #902 Bell esc \\\[31m zero width \|/)
+// Item 4: the plan binds #961 and the run #951. Neither wins: both in the cell and in Links, and a live check.
+assert.deepEqual(textProj.lanes[1].checkpoint.conflicts.filter(entry => entry.field === 'pr').map(entry => [entry.plan.number, entry.run.number]), [[961, 951]])
+assert.match(rowOf(textBoard, 902), /\| unknown \| unknown \| #951 \(run\) · #961 \(plan\) \|/)
+// The run has a clean pass with green checks, but a pass names no pull request: with two bindings its results are those of neither.
+assert.match(rowOf(textBoard, 902), /#961 \(plan\) \| unknown \| unknown \| /)
+assert.deepEqual(['ci', 'review'].map(name => textProj.lanes[1].facts[name].reason), Array(2).fill('the plan and the run bind different pull requests'))
+for (const number of [951, 961]) assert.ok(textLinks.split('\n').includes(`- PR #${number}: https://github.com/acme/text/pull/${number}`), `PR ${number} in Links`)
+assert.match(textBoard, /- pull request bindings differ \(#902\): run #951, plan #961, live check required — https:\/\/github\.com\/acme\/text\/pull\/951\n/)
+assert.equal(textBoard.split('\n').filter(line => line.includes('(#902)')).length, 1, 'one line under Needs you for the differing bindings')
+// While they differ the state of neither decides anything: the merge that the watcher saw is no next step, the lane's
+// status is not printed, and the issue stays in flight.
+const differing = textProj.lanes[1]
+assert.match(differing.facts.pr_state.reason, /the plan and the run bind different pull requests/)
+assert.deepEqual([differing.checkpoint.next.action, differing.checkpoint.status_reliable], ['verify-live-state', false])
+assert.match(rowOf(textBoard, 902), /\| verify live state \|$/)
+assert.doesNotMatch(textBoard, /merged|record the merge/)
+// A binding is usable only as a whole pull request address of its own number: the one of lane 907 has no state and
+// becomes no spec, which the watcher would refuse for every lane.
+assert.ok(!textProj.watcher.argv.some(arg => /[:=](953|967|999|970)(:|$)/.test(arg)), textProj.watcher.argv.join(' '))
+for (const lane of ['lane-903', 'lane-907', 'lane-909']) assert.match(textProj.lanes.find(entry => entry.lane === lane).facts.pr_state.reason, /no pull request address of its number/, lane)
+// Beside a watcher command an ended run whose pull request got no spec is followed by nobody: it is named with that
+// reason, and the board says so on its line, for a capped run as for a promoted one.
+assert.deepEqual(textProj.unwatched.map(entry => [entry.lane, entry.pr.number, entry.reason]), [['lane-907', 967], ['lane-909', 970]].map(entry => [...entry, "its address is no pull request address of its number in the lane's repository"]))
+assert.match(textBoard, /- ended \(capped\) \(#907\): check outcome, in no watcher command — unknown\n/)
+assert.match(textBoard, /- promoted PR #970 \(#909\): live check required, in no watcher command — unknown\n/)
+// The same test compares the repository: alone on its slate, an ended run bound to another repository has no spec either.
+const away = { lane: 'lane-911', issue: 901, branch: 'feat/903', run_id: 'run-911', fence: ['901.js'], expansions: [] }
+const awayPlan = makePlanDoc({ slateId: 'slate-away', at: '2026-12-20T09:00:00Z', baseSha: textRepo.baseHead, repo: 'acme/text', issues: [textIssues[0]], lanes: [away] })
+const awayProj = () => { save(join(textRepo.root, 'slates/slate-away/plan.json'), awayPlan); seedRun({ repoCtx: textRepo, slateId: 'slate-away', plan: awayPlan.revisions[0].plan, lane: away, stage: 'integration', outcome: 'capped', pr: { number: 971, url: 'https://github.com/acme/other/pull/971' } }); return loadSlateProjection({ slateId: 'slate-away', repoRoot: textRepo.repo, now: '2026-12-20T10:00:00Z' }) }
+// The run of lane 906 ended before its implementation began: the stage was not started, so it is not drawn as done.
+assert.match(rowOf(textBoard, 906), /\| ⛔ ended \(capped\) \| ○○○○○○ \| #966 \| /)
+// A lane that was never dispatched and whose pull request the plan binds: in flight while that pull request is open,
+// and once the watcher saw it merged, Next says so and it is in flight no more.
+assert.match(rowOf(textBoard, 908), /\| ⏳ queued \| ○○○○○○ \| #968 \| .* \| check the ready set \|$/)
+assert.deepEqual([textProj.undispatched.map(entry => [entry.lane, entry.reactivated, 'next' in entry]), textProj.checkpoint.recorded_counts.in_flight], [[['lane-908', false, false]], 9])
+save(join(textRepo.root, 'slates', textSlateId, 'lane-watch.state'), ['951', '968'].map(number => `TERMINAL\tacme/text#${number}\tMERGED:${textRepo.baseHead}\t\n`).join(''))
+const mergedProj = loadSlateProjection({ slateId: textSlateId, repoRoot: textRepo.repo, now: '2026-12-20T10:00:00Z' })
+assert.match(rowOf(renderBoardFromProjection(mergedProj), 908), /\| ⏳ queued \| ○○○○○○ \| #968 merged \| .* \| record the merge in the plan \|$/)
+assert.equal(mergedProj.checkpoint.recorded_counts.in_flight, 8)
+// A lane name with a dot fits no watcher spec. The watcher would refuse the whole command for it, so its ended run with
+// a bound pull request is a blocker, as a lane that goes on with such a name is.
+const dotted = { lane: 'lane.909', issue: 901, branch: 'feat/901', run_id: 'run-909', fence: ['901.js'], expansions: [] }
+const dottedPlan = makePlanDoc({ slateId: 'slate-dot', at: '2026-12-20T09:00:00Z', baseSha: textRepo.baseHead, repo: 'acme/text', issues: [textIssues[0]], lanes: [dotted] })
+save(join(textRepo.root, 'slates/slate-dot/plan.json'), dottedPlan)
+seedRun({ repoCtx: textRepo, slateId: 'slate-dot', plan: dottedPlan.revisions[0].plan, lane: dotted, stage: 'integration', outcome: 'capped', pr: { number: 969, url: 'https://github.com/acme/text/pull/969' } })
+const dottedProj = loadSlateProjection({ slateId: 'slate-dot', repoRoot: textRepo.repo, now: '2026-12-20T10:00:00Z' })
+assert.deepEqual([dottedProj.blockers.map(entry => `${entry.lane}: ${entry.reason}`), dottedProj.watcher], [['lane.909: lane cannot be represented by watcher spec'], null])
+const awaySeen = awayProj()
+assert.deepEqual([awaySeen.blockers, awaySeen.watcher, awaySeen.unwatched.map(entry => [entry.lane, entry.pr.number, entry.reason])], [[], null, [['lane-911', 971, "its address is no pull request address of its number in the lane's repository"]]])
+// Items 10 and 14: a bare number and a reference in another case both find the pull request that is known, and
+// the case of a name does not make the slate one of two repositories.
+assert.doesNotMatch(textLinks, /Issue [^\n]*#95[12]:|Acme\/Text|acme\/text#/)
+assert.match(textLinks, /^- Issue #901: https:\/\/github\.com\/acme\/text\/issues\/901$/m)
+// Item 5: an address of another repository than the row's is not printed, and decides nothing else: a bare reference
+// of that row stays in the row's repository. The PR cell names the other repository, as it did before.
+const elsewhere = structuredClone(textProj)
+Object.assign(elsewhere.lanes[2], { pr: { number: 953, url: 'https://github.com/acme/other/pull/953' }, issue: { ...elsewhere.lanes[2].issue, title: 'Bound elsewhere, see PR #954' } })
+const elsewhereBoard = renderBoardFromProjection(elsewhere)
+assert.match(elsewhereBoard, /^\| acme\/text#903 Bound elsewhere, see PR #954 \| .* \| acme\/other#953 \| /m)
+assert.match(elsewhereBoard, /^- PR acme\/other#953: unknown$/m)
+assert.match(elsewhereBoard, /^- PR acme\/text#954: https:\/\/github\.com\/acme\/text\/pull\/954$/m)
+assert.doesNotMatch(elsewhereBoard, /github\.com\/acme\/other/)
+// A reference is read from the text as it is printed: a format character between two digits parts them in both.
+const parted = structuredClone(textProj)
+parted.lanes[2].issue.title = `After #85${control[2]}3`
+assert.match(renderBoardFromProjection(parted), /^\| #903 After #85 3 \|[\s\S]*^- Issue #85: https:\/\/github\.com\/acme\/text\/issues\/85$/m)
+assert.doesNotMatch(renderBoardFromProjection(parted), /#853/)
+// Item 7: a disputed issue number supplies no target.
+assert.match(textBoard, /- live check required \(lane-904\): scope-changed \(issue\) — unknown\n/)
+// Item 13: at the cap of its stage the lane keeps its Stage, its Track and its question.
+const atCap = textProj.lanes[4]
+assert.deepEqual([atCap.checkpoint.conditions.map(entry => entry.kind), atCap.checkpoint.status_reliable], [['budget-exhausted'], true])
+assert.match(rowOf(textBoard, 905), /\| ⚔️ challenge · 1\/1 adjudicated \| ●●◉○○○ \| #952 \| .* \| answer DR-905 \(live check\) \|$/)
+assert.deepEqual(cardsOnBoard(textBoard).map(card => card.title), ['QUESTION · #905 Asks at the challenge cap'])
+assert.match(textBoard, /- see the card \(#905\) — [^\n]*\n- budget spent \(#905\): challenge — /)
+// Item 5: whatever stands in a binding, each address on the board is a whole one of the slate's repository, or `unknown`.
+for (const url of ['https://github.com/acme/text/pull/950\n- Issue #1: https://evil.example', 'javascript:alert(1)', 'https://github.com/acme/text/pull/950) [x](https://evil.example',
+  'https://github.com/acme/text/pull/950?x=1', 'https://evil.example/acme/text/pull/950/../../x', ' https://github.com/acme/text/pull/950', null, 7,
+  // A whole address, but not this binding's: another number, another kind, another host than the issue's.
+  'https://github.com/acme/text/pull/999', 'https://github.com/acme/text/issues/950', 'https://evil.example/acme/text/pull/950']) {
+  const hostile = structuredClone(textProj)
+  hostile.lanes[0].pr.url = url
+  hostile.lanes[0].checkpoint.status_reliable = false
+  const board = renderBoardFromProjection(hostile)
+  const tail = board.slice(board.indexOf('\n\nLinks:') + 2).split('\n')
+  assert.ok(tail.includes('- PR #950: unknown'), JSON.stringify(url))
+  for (const line of tail) assert.match(line, /^(Links:|Needs you:|- (Issue|PR) #\d+: (https:\/\/github\.com\/acme\/text\/(issues|pull)\/\d+|unknown)|- [^\n]*(— (https:\/\/github\.com\/acme\/text\/(issues|pull)\/\d+|unknown)|arm it))$|^$/, `${JSON.stringify(url)}: ${line}`)
+}
+assert.ok(renderBoardFromProjection((clone => { clone.lanes[0].pr.url += '/'; return clone })(structuredClone(textProj))).includes('- PR #950: https://github.com/acme/text/pull/950\n'), 'a closing slash is no other address')
+// Item 17: a title is cut before an address or a reference, never inside one: at the limit, one before it and one after it.
+const labelOf = title => {
+  const titled = structuredClone(textProj)
+  titled.lanes[0].issue.title = title
+  return rowOf(renderBoardFromProjection(titled), 901).split(' | ')[0].slice('| #901 '.length)
+}
+for (const token of ['https://github.com/acme/text/issues/9000001', 'acme/text#9000001', '#9000001']) {
+  for (const length of [47, 48, 49, 50]) {
+    const lead = `${'w'.repeat(length - token.length - 1)} `
+    assert.equal(labelOf(`${lead}${token}`), length <= 48 ? `${lead}${token}` : `${lead.trimEnd()}…`, `${token} ending at ${length}`)
+    assert.equal(labelOf(`${lead}${token} and more words after it`), length <= 47 ? `${lead}${token}…` : `${lead.trimEnd()}…`, `${token} inside, ending at ${length}`)
+  }
+  assert.equal(labelOf(`${token}${'9'.repeat(48)} first`), '…', `${token} as a first word that is too long`)
+}
+assert.equal(labelOf(`${'w'.repeat(60)} tail`), `${'w'.repeat(47)}…`, 'a plain word is still cut')
+// A projection of the earlier kind states neither the stage list nor the reliability: nothing is drawn from a guess.
+const earlier = structuredClone(mainProj)
+for (const lane of earlier.lanes) {
+  lane.stages_visited = lane.stages.list.map(({ stage }) => ({ stage, exited: true }))
+  delete lane.stages
+  delete lane.checkpoint.status_reliable
+}
+const earlierBoard = renderBoardFromProjection(earlier)
+assert.match(rowOf(earlierBoard, 101), /\| unknown \| unknown \| none \|/)
+assert.match(rowOf(earlierBoard, 103), /\| 🏁 promoted \| unknown \| #303 \|/)
+assert.match(earlierBoard, /- live check required \(#101\): verify-live-state — /)
+pass('bindings that differ, addresses, references, control characters, cut titles and a spent budget are stated, never guessed')
+
+// ---------------------------------------------------------------------------
+// 13. One slate whose records the writers produce: plan-revise.mjs, run-record.mjs and dev-flow-monitor.sh
+// ---------------------------------------------------------------------------
+const support = join(assets, '../../dev-flow-support/assets')
+const writerRepo = createRepo('writer-slate', ['main', ...[1, 2, 3, 4].map(number => `issue-${number}`)])
+writerRepo.git('remote', 'add', 'origin', 'https://github.com/acme/built')
+writerRepo.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+writerRepo.git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+// The repository's own registry, so that the watcher would take the command that resume builds from it.
+writeFileSync(join(writerRepo.repo, 'agent-registry.json'), readFileSync(join(sourceRoot, 'agent-registry.json')))
+writerRepo.git('add', 'agent-registry.json')
+writerRepo.commit('registry of the writers')
+writerRepo.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+const builtHead = writerRepo.git('rev-parse', 'HEAD')
+for (const number of [1, 2, 3, 4]) writerRepo.git('branch', '-f', `issue-${number}`, builtHead)
+// GitHub and the readiness gate answer as in the writers' own tests; the claim of a reactivation is written nowhere.
+const stubs = join(temporary, 'writer-bin')
+const stub = (file, body) => { save(file, `#!/usr/bin/env bash\n${body}\n`); chmodSync(file, 0o755) }
+stub(join(stubs, 'gh'), `case "$1:$2" in label:list|pr:list) echo '[]' ;; api:*) case "$*" in *comments*|*timeline*) echo '[]' ;; *) echo '{"state":"open","labels":[],"assignees":[]}' ;; esac ;;
+  *) echo '{"state":"OPEN","isDraft":true,"headRefOid":"${builtHead}","labels":[],"assignees":[],"closedByPullRequestsReferences":[]}' ;; esac`)
+stub(join(stubs, 'gate'), `echo '{"status":"fingerprint","fingerprint":"fp"}'`)
+stub(join(tools, 'ai/skills/universal/claim/assets/claim-transaction.sh'), 'exit 0')
+save(join(stubs, 'claim.md'), 'Claiming — starting implementation on branch issue-1 (session fixture).\n')
+save(join(stubs, 'registry.json'), '{"families":[{"slug":"gpt"}]}\n')
+save(join(stubs, 'gate.json'), { status: 'pass', condition: 'ready', head: builtHead, fingerprint: 'fp' })
+const builtEnv = { ...process.env, PATH: `${stubs}:${process.env.PATH}`, PLAN_REVISE_READINESS_GATE: join(stubs, 'gate') }
+delete builtEnv.RUN_RECORD_OWNER_TOKEN
+const call = (command, argv) => execFileSync(command, argv, { cwd: writerRepo.repo, env: builtEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+const builtSlate = 'built'
+const ownerToken = call('node', [join(support, 'run-record.mjs'), 'lock', 'acquire', '--slate', builtSlate, '--session', 'p', '--issues', '1,2,3,4,5'])
+let builtClock = 0
+const stamped = () => ['--slate', builtSlate, '--session', 'p', '--owner-token', ownerToken, '--at', `2026-12-20T09:${String(10 + Math.floor((builtClock += 1) / 60)).padStart(2, '0')}:${String(builtClock % 60).padStart(2, '0')}Z`]
+const record = (...argv) => call('node', [join(support, 'run-record.mjs'), ...argv, ...stamped()])
+const revise = (...argv) => call('node', [join(support, 'plan-revise.mjs'), ...argv, ...stamped()])
+const builtPolicy = caps => ({ rigor: 'deep', rigor_source: 'fixture', caps: { challenge: 0, review: 0, integration: 1, remediation: 2, min_rounds: 0, wall_clock_min: 600, ...caps },
+  breadth: { max_agent_runs: 20, max_parallel_agents: 6, max_in_flight: 8 }, strategy: 'plan', strategy_source: 'fixture',
+  role_tiers: { orchestrator: 'apex', implementer: 'frontier', challenger: 'apex', reviewer: 'frontier', integrator: 'economy' }, operator_pins: [] })
+const builtTitles = ['Promoted in the normal way', 'Parked behind the head', 'Capped with a pull request', 'Loops through its challenge']
+const builtLanes = [1, 2, 3, 4].map(number => ({ issue: number, lane: `l${number}`, branch: `issue-${number}`, run_id: `run-${number}`, fence: [{ path: `f/${number}.txt` }], expansions: [] }))
+save(join(stubs, 'plan.json'), { repo: 'acme/built', base_sha: builtHead, policy: builtPolicy(), dispatcher: { kind: 'interactive', parallel_cap: 6, foreman_max_parallel: null }, overlaps: [],
+  issues: builtTitles.map((title, index) => ({ number: index + 1, title, url: `https://github.com/acme/built/issues/${index + 1}`, candidate_files: [`f/${index + 1}.txt`], verdict: 'valid', blocked_by: [] }))
+    // An issue without a lane whose pull request the plan binds: `genesis` takes it.
+    .concat({ number: 5, title: 'Delivery without a lane', url: 'https://github.com/acme/built/issues/5', candidate_files: ['f/5.txt'], verdict: 'valid', blocked_by: [], pr: 105 }),
+  lanes: builtLanes, lane_profiles: builtLanes.map(({ lane }) => ({ lane, policy: builtPolicy(lane === 'l4' ? { challenge: 1 } : {}) })) })
+revise('genesis', '--input', join(stubs, 'plan.json'), '--reason', 'fixture')
+const { resolvePolicy } = await import(join(support, 'devflow-policy.mjs'))
+const { parseToml } = await import(join(support, 'lib/toml-lite.mjs'))
+const pointerOf = number => call('bash', [join(assets, 'dev-flow-monitor.sh'), 'active-path', '--branch', `issue-${number}`, '--repo-root', writerRepo.repo])
+const through = (number, ...stages) => { for (const stage of stages) record('transition', '--run-id', `run-${number}`, '--stage', stage, ...(stage === 'claim' ? [] : ['--exit', `left for ${stage}`])) }
+const bound = number => record('bind-pr', '--run-id', `run-${number}`, '--number', `${100 + number}`, '--url', `https://github.com/acme/built/pull/${100 + number}`)
+for (const { lane, issue: number } of builtLanes) {
+  const profile = builtPolicy(lane === 'l4' ? { challenge: 1 } : {})
+  const full = resolvePolicy(parseToml(readFileSync(join(tools, '.devflow.toml'), 'utf8')), { rigor: 'deep' })
+  Object.assign(full, { rigor: { ...full.rigor, level: profile.rigor, source: profile.rigor_source }, rounds: { ...full.rounds, full_gate_runs: null, ...profile.caps, integration_exempt: profile.caps.integration }, breadth: { ...full.breadth, ...profile.breadth } })
+  full.strategy.name = profile.strategy
+  for (const [role, tier] of Object.entries(profile.role_tiers)) full.roles[role].tier = tier
+  save(join(stubs, `policy-${number}.json`), full)
+  record('lane-init', '--lane', lane, '--policy', join(stubs, `policy-${number}.json`))
+  call('bash', [join(assets, 'dev-flow-monitor.sh'), 'activate', '--active-state', pointerOf(number), '--run-id', `run-${number}`, '--branch', `issue-${number}`, '--expected-predecessor', 'absent',
+    '--expected-generation', '0', '--registry-revision', builtHead, '--writer', 'feature-owner', '--repo-root', writerRepo.repo])
+  // A run that was just started stands in its implementation, although `lane-init` gave its kickoff an exit already.
+  if (number === 4) {
+    assert.deepEqual(loadSlateProjection({ slateId: builtSlate, repoRoot: writerRepo.repo, now: '2026-12-20T11:00:00Z' }).lanes.find(entry => entry.lane === lane).stages.list.map(entry => entry.state),
+      ['current', 'pending', 'pending', 'skipped', 'pending', 'pending'])
+  }
+  through(number, 'claim', 'implement', 'verify', ...(number === 4 ? ['challenge', 'implement', 'verify', 'challenge', 'implement', 'verify', 'challenge'] : ['security', 'integration']))
+  if (number !== 4) bound(number)
+}
+const handedOff = number => revise('handoff', '--issue', `${number}`, '--pr', `${100 + number}`, '--check-result', join(stubs, 'gate.json'), '--reason', 'handed off')
+handedOff(1)
+record('promote', '--run-id', 'run-1', '--head', builtHead, '--fingerprint', 'fp', '--gate', join(stubs, 'gate.json'))
+handedOff(2)
+record('close', '--run-id', 'run-3', '--outcome', 'capped', '--exit', 'cap reached')
+// The briefs of the runs that go on, from the builder that provisioning uses.
+const builtRoot = join(writerRepo.repo, '.git/dev-flow-v2')
+const builtPlan = () => readJson(join(builtRoot, 'slates', builtSlate, 'plan.json')).revisions.at(-1).plan
+for (const lane of [builtPlan().lanes.find(entry => entry.lane === 'l4'), builtPlan().retained_lanes.find(entry => entry.lane.lane === 'l2').lane]) {
+  const { envelope } = buildBriefValues({ plan: builtPlan(), lane, nonce: 'a1', at: readJson(join(builtRoot, 'runs', lane.run_id, 'run.json')).started_at, generation: 1, active: pointerOf(lane.issue), runDir: join(builtRoot, 'runs', lane.run_id), defaultBranch: 'main',
+    facts: { harness: 'other', repo_tier: 'standard', unit_kind: 'implementation', worktree_path: writerRepo.repo, claim_handoff: { ...baseBriefFacts.claim_handoff, branch: lane.branch },
+      ...Object.fromEntries(['harness_text', 'effort', 'codex_model_id', 'codex_launch_flags', 'scratch_dir', 'gate_bounds_override', 'gate_commands', 'git_sandbox_note', 'known_environmental_failure', 'pr_title', 'verified_facts_and_rulings'].map(key => [key, 'fixture'])) } })
+  save(join(builtRoot, 'runs', lane.run_id, 'lane-brief-a1.md'), briefTemplate.replace(/```json\n[\s\S]*?\n```/, '```json\n' + JSON.stringify(envelope) + '\n```'))
+}
+const built = () => {
+  const projection = loadSlateProjection({ slateId: builtSlate, repoRoot: writerRepo.repo, now: '2026-12-20T11:00:00Z' })
+  return { projection, board: renderBoardFromProjection(projection), blockers: projection.blockers.map(entry => `${entry.lane}: ${entry.reason}`) }
+}
+const first = built()
+assert.deepEqual(first.blockers, [])
+// Items 1 and 8: `promote` retired the pointer. Promoted, nothing blocked, and the two stages with a cap of 0 are skipped.
+assert.ok(!existsSync(pointerOf(1)) && !existsSync(pointerOf(3)), 'promote and close retire the pointer')
+assert.match(rowOf(first.board, 1), /\| 🏁 promoted \| ●●––●● \| #101 \| .* \| waits for the maintainer's merge \(live check\) \|$/)
+assert.match(first.board, /- promoted PR #101 \(#1\): live check required — https:\/\/github\.com\/acme\/built\/pull\/101\n/)
+assert.doesNotMatch(first.board, /blocked|ended \(ready-for-review\)/)
+// Item 2: handed off and not ended is parked, in its words as in its count.
+assert.match(rowOf(first.board, 2), /\| 📦 parked \| ●●––●◉ \| #102 \| .* \| (wait in the merge queue|its turn in the merge queue \(live handoff check\)) \|$/)
+// Items 11 and 18: a run that `close` ended with its pull request bound blocks nothing, has no current stage, and its
+// Next names the run. Its pull request is watched under the revision that the other lanes name.
+assert.match(rowOf(first.board, 3), /\| ⛔ ended \(capped\) \| ●●––●● \| #103 \| .* \| check ended run \(capped\) \|$/)
+assert.match(first.board, /- ended \(capped\) \(#3\): check outcome — https:\/\/github\.com\/acme\/built\/pull\/103\n/)
+assert.ok(['l1:101:retained:acme/built:pr', 'l3:103:retained:acme/built:pr'].every(spec => first.projection.watcher.argv.includes(spec)), 'ended runs stay watched')
+assert.deepEqual(first.projection.unwatched, [])
+// Item 9: three visits of each stage, and the list still names each stage once.
+const looping = first.projection.lanes.find(entry => entry.lane === 'l4')
+assert.equal(readJson(join(builtRoot, 'runs/run-4/run.json')).stage_transitions.length, 11)
+assert.deepEqual([looping.stages.list.map(({ stage, state }) => `${stage} ${state}`), 'stages_visited' in looping],
+  [['implement done', 'verify done', 'challenge current', 'review skipped', 'security pending', 'integration pending'], false])
+assert.match(rowOf(first.board, 4), /\| ●●◉–○○ \|/)
+assert.match(first.board, / · lanes 1\/6 recorded · in-flight 5\/8 recorded · /)
+
+// Item 16: promoted by a takeover after its run was capped. Item 6: reactivated with a fresh run that is not dispatched yet.
+const taken = ['--run-id', 'run-3', '--number', '103', '--url', 'https://github.com/acme/built/pull/103']
+record('takeover', ...taken, '--actor', 'orchestrator-p', '--reason', 'cap reached')
+record('takeover-promote', ...taken, '--head', builtHead, '--fingerprint', 'fp', '--gate', join(stubs, 'gate.json'))
+revise('fix-request', '--issue', '1', '--reason', 'late finding')
+revise('reactivate', '--issue', '1', '--run-id', 'run-1b', '--reason', 'fix it', '--claim-record-file', join(stubs, 'claim.md'), '--claim-label', 'claim:gpt', '--family', 'gpt', '--registry-snapshot', join(stubs, 'registry.json'), '--model-label', 'none')
+const second = built()
+assert.deepEqual(second.blockers, [])
+assert.match(rowOf(second.board, 3), /\| 🏁 promoted \| ●●––●● \| #103 \| .* \| waits for the maintainer's merge \(live check\) \|$/)
+assert.match(second.board, /- promoted PR #103 \(#3\): live check required — https:\/\/github\.com\/acme\/built\/pull\/103\n/)
+assert.deepEqual(second.projection.undispatched.map(entry => [entry.lane, entry.run_id, entry.plan_pr.number, entry.retained_state]), [['l1', 'run-1b', 101, 'working']])
+assert.match(rowOf(second.board, 1), /\| ⏳ queued \| ○○○○○○ \| #101 \| /)
+assert.match(second.board, /- PR #101: https:\/\/github\.com\/acme\/built\/pull\/101\n/)
+assert.match(second.board, / · lanes 2\/6 recorded · in-flight 5\/8 recorded · /)
+// Its pull request keeps a spec in the command while the fresh run is not started, and starting that run is its next step.
+assert.ok(second.projection.watcher.argv.includes('l1:101:retained:acme/built:pr'))
+assert.deepEqual(second.projection.unwatched, [])
+assert.match(rowOf(second.board, 1), /\| start its fresh run \|$/)
+// Rule 3 for a live lane: the capped run of lane 3 gets a fresh run id while its draft is bound in the plan. Beside it the
+// run of lane 2 now binds its number with an address that is none: that binding becomes no spec, which would end the
+// watcher for every lane, and it differs from the plan's, so both are named. The watcher saw #101 merged.
+revise('bind-pr', '--issue', '3', '--pr', '103', '--reason', 'draft bound')
+save(join(stubs, 'claim-3.md'), 'Claiming — starting implementation on branch issue-3 (session fixture).\n')
+revise('reactivate', '--issue', '3', '--run-id', 'run-3b', '--reason', 'fix it', '--claim-record-file', join(stubs, 'claim-3.md'), '--claim-label', 'claim:gpt', '--family', 'gpt', '--registry-snapshot', join(stubs, 'registry.json'), '--model-label', 'none')
+record('bind-pr', '--run-id', 'run-2', '--number', '102', '--url', 'https://github.com/acme/built/pull/102\n- Issue #1: https://evil.example')
+save(join(builtRoot, 'slates', builtSlate, 'lane-watch.state'), `TERMINAL\tacme/built#101\tMERGED:${builtHead}\t\n`)
+// Lane 2 also asks a question. Its differing bindings decide the next step of nothing else: the question stays.
+call('node', [join(support, 'lane-status.mjs'), 'set', '--file', join(builtRoot, 'runs/run-2/lane-status-a1.json'), '--state', 'decision-request', '--request-id', 'DR-2', '--stage', 'integration',
+  '--round', '1', '--head', builtHead, '--summary', 'Push or wait?'])
+const third = built()
+assert.deepEqual(cardsOnBoard(third.board).map(card => [card.title, card.step]), [['QUESTION · #2 Parked behind the head', 'answer DR-2 (live check)']])
+assert.match(third.board, /- see the card \(#2\) — /)
+assert.deepEqual(third.blockers, [])
+assert.deepEqual(third.projection.undispatched.map(entry => [entry.lane, entry.reactivated, entry.retained_state, entry.next.action]), [['l3', true, null, 'start-fresh-run'], ['l1', true, 'working', 'record-merge']])
+assert.match(rowOf(third.board, 3), /\| ⏳ queued \| ○○○○○○ \| #103 \| .* \| start its fresh run \|$/)
+assert.match(rowOf(third.board, 1), /\| ⏳ queued \| ○○○○○○ \| #101 merged \| .* \| record the merge in the plan \|$/)
+assert.match(third.board, / · lanes 3\/6 recorded · in-flight 5\/8 recorded · /)
+assert.ok(third.projection.watcher.argv.includes('l3:103:retained:acme/built:pr') && !third.projection.watcher.argv.some(arg => /evil|[:=]102(:|$)/.test(arg)), third.projection.watcher.argv.join(' '))
+assert.equal(third.board.split('\n').filter(line => line.startsWith('- ') && line.includes('(#2)')).length, 2, 'the card and one line for the differing bindings')
+assert.match(rowOf(third.board, 2), /\| #102 \(run\) · #102 \(plan\) \| .* \| answer DR-2 \(live check\) \|$/)
+assert.match(third.board, /^- PR #102: https:\/\/github\.com\/acme\/built\/pull\/102$/m)
+assert.doesNotMatch(third.board, /evil/)
+rmSync(join(builtRoot, 'slates', builtSlate, 'lane-watch.state'))
+// A stage that ran and that a directive then ended is done, also once the lane stands before it again.
+record('directive', '--run-id', 'run-4', '--kind', 'stop-stage', '--actor', '12345', '--instruction', 'stop the challenge', '--source', 'fixture', '--head', builtHead, '--end', 'challenge', '--to-stage', 'implement')
+through(4, 'implement')
+assert.deepEqual(built().projection.lanes.find(entry => entry.lane === 'l4').stages.list.map(entry => entry.state), ['current', 'pending', 'done', 'skipped', 'pending', 'pending'])
+// The other side of each rule. Something names the fresh run id: it was dispatched, and its lost record is a blocker.
+save(join(builtRoot, 'slates', builtSlate, 'orchestrator/run-1b/a1/lane-brief.md'), 'an attempt record\n')
+assert.deepEqual(built().blockers, ['l1: missing run record with surviving dispatch evidence'])
+rmSync(join(builtRoot, 'slates', builtSlate, 'orchestrator'), { recursive: true })
+// A run that was handed off and left nothing behind was dispatched all the same; a run that goes on needs its pointer.
+// Without a watcher command the pull request of the ended run is named.
+rmSync(join(builtRoot, 'runs/run-2'), { recursive: true })
+rmSync(pointerOf(2))
+rmSync(pointerOf(4))
+const lost = built()
+assert.deepEqual(lost.blockers, ['l4: live run lacks a matching active generation', 'l2: missing run record with surviving dispatch evidence'])
+// Without a command the pull requests of the two reactivated lanes, which had a spec, are named.
+assert.deepEqual([lost.projection.watcher, lost.projection.unwatched.map(entry => `${entry.lane} #${entry.pr.number}: ${entry.reason}`).sort()],
+  [null, ['l1 #101: the watcher command is withheld while a lane is blocked', 'l3 #103: the watcher command is withheld while a lane is blocked']])
+for (const number of [1, 3]) assert.match(lost.board, new RegExp(`^- reactivated PR #10${number} \\(#${number}\\): in no watcher command — https://github\\.com/acme/built/pull/10${number}$`, 'm'))
+assert.doesNotMatch(third.board, /in no watcher command/)
+pass('a slate that the writers built: promoted, parked, ended with its pull request, taken over, reactivated, and the stage list')
 
 console.log('=== All status-board tests passed ===')
 NODE

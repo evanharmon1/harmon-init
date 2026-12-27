@@ -188,7 +188,7 @@ import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { canonicalTier, validateResolvedPolicy } from './devflow-policy.mjs'
-import { RECOVERY_PREFIX, loadRunDir, recoveredRemediations, validatedIntegrationPasses } from './dev-flow-exit.mjs'
+import { LEDGER_DIFF, RECOVERY_PREFIX, ledgerDiffEnv, loadRunDir, recoveredRemediations, validatedIntegrationPasses } from './dev-flow-exit.mjs'
 import { classifyIntegrationFinders } from './lib/integration-finder-requirements.mjs'
 import { authenticateCheckerCycle, authenticateIntegratorReceipt, authenticatePreCycleRemediation, integratorReceiptObservationErrors } from './lib/integrator-receipt-auth.mjs'
 import {
@@ -2686,6 +2686,9 @@ function finderSelection(policy) {
 
 // The pins planPolicy derives from a resolution's gate-budget disclosures.
 export const GATE_PIN = /^gate (?:full_gate_runs|max_concurrent_full_gates)=/
+const gatePins = (policy) => (Array.isArray(policy?.disclosures) ? policy.disclosures : [])
+  .filter((entry) => entry?.code === 'gate-budget-override')
+  .map((entry) => `gate ${entry.setting}=${entry.value} (baseline ${entry.baseline}; source ${entry.source})`)
 
 export function lanePolicyProjection(plan, lane, policyFile) {
   if (typeof policyFile !== 'string' || !policyFile) throw new UsageError('--policy is required (resolved-policy JSON)')
@@ -2710,6 +2713,16 @@ export function lanePolicyProjection(plan, lane, policyFile) {
   }
   if (canonicalJson(projected) !== canonicalJson(expected)) {
     throw new Refusal('--policy does not match the lane profile in the last validated plan revision')
+  }
+  // The projection above starts from the profile's own pins, so it cannot see a
+  // gate disclosure that was taken out of the file after resolution. The file
+  // itself has to state every gate pin the profile holds for its current
+  // values (harmon-devkit#2541). A pin for a value the profile no longer has is
+  // one an earlier resolution left behind.
+  const current = [`gate full_gate_runs=${expected.caps.full_gate_runs} (`, `gate max_concurrent_full_gates=${expected.gates?.max_concurrent_full_gates} (`]
+  const recorded = profile.operator_pins.filter((pin) => current.some((start) => pin.startsWith(start)))
+  if (canonicalJson([...recorded].sort()) !== canonicalJson(gatePins(policy).sort())) {
+    throw new Refusal('--policy does not state the gate disclosures of the lane profile in the last validated plan revision')
   }
   // The rendered policy-disclosure section reads disclosures[], so the lane's operator pins go
   // there. A gate-budget pin does not: the resolution states the current budget in it already,
@@ -2909,9 +2922,7 @@ export function planPolicy(policy, { strategySource = policy?.strategy?.chosen_b
         max_concurrent_full_gates: policy.gates.max_concurrent_full_gates ?? null,
       }
     : undefined
-  const gateOverridePins = (Array.isArray(policy?.disclosures) ? policy.disclosures : [])
-    .filter((entry) => entry?.code === 'gate-budget-override')
-    .map((entry) => `gate ${entry.setting}=${entry.value} (baseline ${entry.baseline}; source ${entry.source})`)
+  const gateOverridePins = gatePins(policy)
   const mergedPins = [...operatorPins]
   for (const pin of gateOverridePins) {
     if (!mergedPins.includes(pin)) mergedPins.push(pin)
@@ -3701,9 +3712,10 @@ function duplicateWakeup(record, envelope, runDir) {
 // Paths come only from `--name-status -z` (raw bytes, NUL-separated, never
 // quoted or prefixed), and each file's hunk headers from a diff limited to
 // that pathspec, so no presentation header is ever parsed for a path.
-function ledgerEntries(round, from, to, repoRoot) {
-  const diffArgs = ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-color', '--no-textconv', '-M']
-  const fields = git([...diffArgs, '--name-status', '-z', from, to], repoRoot).split('\0').filter((field) => field !== '')
+export function ledgerEntries(round, from, to, repoRoot) {
+  const diff = (args) => git([...LEDGER_DIFF, '-M', ...args], repoRoot, (file, argv, options) =>
+    execFileSync(file, argv, { ...options, env: { ...options.env, ...ledgerDiffEnv(from) } }))
+  const fields = diff(['--name-status', '-z', from, to]).split('\0').filter((field) => field !== '')
   const entries = []
   for (let index = 0; index < fields.length; ) {
     const status = fields[index]
@@ -3715,8 +3727,8 @@ function ledgerEntries(round, from, to, repoRoot) {
     if (status === 'D') continue
     const entry = { round, path, added_lines: [], deleted_lines: [], renamed_from: status.startsWith('R') ? source : null }
     const pathspec = (value) => `:(literal)${value}`
-    const hunks = git([...diffArgs, '--unified=0', '--src-prefix=a/', '--dst-prefix=b/', from, to, '--',
-      ...(renamed ? [pathspec(source)] : []), pathspec(path)], repoRoot)
+    const hunks = diff(['--unified=0', '--src-prefix=a/', '--dst-prefix=b/', from, to, '--',
+      ...(renamed ? [pathspec(source)] : []), pathspec(path)])
     for (const line of hunks.split('\n').filter((text) => text.startsWith('@@ '))) {
       const hunk = /^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@/.exec(line)
       if (!hunk) throw new Refusal(`unparseable hunk header ${JSON.stringify(line)} between ${from} and ${to}`)
