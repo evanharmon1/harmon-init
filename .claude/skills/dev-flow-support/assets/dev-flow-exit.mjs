@@ -23,14 +23,15 @@
 //     [--merge-base-policy <file> | --merge-base-policy-absent] \
 //     [--current-head <sha>] [--history <file> | --repo-root <dir>] \
 //     [--heads <file>] [--closure <dir>] [--validator <path>]
+//     [--registry <file>] [--merge-base-registry <file>]
 //     [--verification-only] [--receipts-partial] [--json]
 //
-// No --registry / --merge-base-registry / --task-targets here on purpose:
-// exit computation reads the RESOLVED policy shape (rounds, convergence,
-// stages), which never depends on registry/Taskfile cross-validation to be
-// structurally complete — that check belongs entirely to `devflow-policy.mjs
-// resolve`, run once, before a caller ever invokes this script (see
-// ai/schemas/README.md).
+// dev-flow-capability: selection-registry-v1
+// The registry judges the finders this run ADDED, by flag or in run.json
+// (harmon-devkit#831); under a merge base only --merge-base-registry counts.
+// An added finder without one is indeterminate, "finder-selection-unchecked".
+// CONFIGURED finders and gate targets stay `devflow-policy.mjs resolve`'s job,
+// run once, before a caller ever invokes this script.
 //
 // --merge-base-policy-absent (harmon-devkit#1345) says the merge base has no
 // .devflow.toml at all — a branch that adds it — so the built-in fallback
@@ -117,7 +118,7 @@
 // inconclusive rather than a "no", and falls through to --repo-root when given;
 // only an explicit root (`parent: null`) or a cycle is a definitive "no".
 
-import { readFileSync, readdirSync, existsSync, writeFileSync, mkdtempSync, rmSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, existsSync, writeFileSync, mkdtempSync, rmSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import os from "node:os";
@@ -1034,8 +1035,20 @@ function isSafeRepoPath(filePath) {
   return filePath.split("/").every((seg) => seg !== "" && seg !== "." && seg !== "..");
 }
 
-function gitPlumbing(repoRoot, argv, { binary = false, input = undefined } = {}) {
-  const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" };
+// The settings of every `git diff` that writes a change-ledger row or decides an
+// origin, here, in run-record.mjs and in recover-retained-round.mjs. A setting
+// that hides a submodule, or an attribute that takes the text diff from a file,
+// would hide what a fix changed (harmon-devkit#2578), and one that adds context
+// would count unchanged lines; GIT_DIFF_OPTS even overrides --unified=0.
+// Attributes come from the empty tree, which Git knows without a stored object;
+// its id depends on the repository's hash. A Git before 2.41 ignores the variable.
+const LEDGER_DIFF = ["-c", "core.quotePath=false", "-c", "core.attributesFile=/dev/null", "diff", "--no-ext-diff", "--no-color", "--no-textconv",
+  "--ignore-submodules=none", "--submodule=short", "--inter-hunk-context=0"];
+const EMPTY_TREES = { 40: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", 64: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321" };
+const ledgerDiffEnv = (oid) => ({ GIT_ATTR_SOURCE: EMPTY_TREES[oid.length], GIT_ATTR_NOSYSTEM: "1", GIT_DIFF_OPTS: "" });
+
+function gitPlumbing(repoRoot, argv, { binary = false, input = undefined, extraEnv = {} } = {}) {
+  const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", ...extraEnv };
   for (const key of Object.keys(env)) {
     if (GIT_OVERRIDE_ENV_RE.test(key)) delete env[key];
   }
@@ -1223,10 +1236,9 @@ function checkPairNotRename(ctx, fromSha, toSha, sourcePath, destPath, sharesLin
   const key = `${fromSha}\0${toSha}\0${sourcePath}\0${destPath}`;
   if (ctx.renamePairChecks.has(key)) return ctx.renamePairChecks.get(key);
   const res = gitPlumbing(ctx.repoRoot, [
-    "-c", "core.quotePath=false",
-    "diff", "--no-ext-diff", "--no-color", "--no-textconv", "-M", "--name-status", "-z",
+    ...LEDGER_DIFF, "-M", "--name-status", "-z",
     fromSha, toSha, "--", `:(literal)${sourcePath}`, `:(literal)${destPath}`,
-  ]);
+  ], { extraEnv: ledgerDiffEnv(fromSha) });
   if (!res.ok || res.stderr !== "") {
     const failed = { status: "error" };
     ctx.renamePairChecks.set(key, failed);
@@ -1355,10 +1367,9 @@ function readStepNameStatus(ctx, fromSha, toSha) {
     return empty;
   }
   const res = gitPlumbing(ctx.repoRoot, [
-    "-c", "core.quotePath=false",
-    "diff", "--no-ext-diff", "--no-color", "--no-textconv", "--ignore-submodules=none", "-M", "--name-status", "-z",
+    ...LEDGER_DIFF, "-M", "--name-status", "-z",
     fromSha, toSha,
-  ]);
+  ], { extraEnv: ledgerDiffEnv(fromSha) });
   if (!res.ok) {
     const failed = { ok: false, reason: "could not read Git diff" };
     ctx.stepNameStatus.set(key, failed);
@@ -1427,14 +1438,10 @@ function readBlobDiffHunks(ctx, fromOid, toOid, algorithm = null) {
   if (fromOid === toOid) return [];
   const key = `${fromOid}\0${toOid}\0${algorithm ?? "default"}`;
   if (ctx.diffHunks.has(key)) return ctx.diffHunks.get(key);
-  const argv = [
-    "-c", "core.quotePath=false",
-    "diff", "--no-ext-diff", "--no-color", "--no-textconv", "--unified=0",
-    "--src-prefix=a/", "--dst-prefix=b/",
-  ];
+  const argv = [...LEDGER_DIFF, "--unified=0", "--src-prefix=a/", "--dst-prefix=b/"];
   if (algorithm) argv.push(`--diff-algorithm=${algorithm}`);
   argv.push(fromOid, toOid);
-  const res = gitPlumbing(ctx.repoRoot, argv);
+  const res = gitPlumbing(ctx.repoRoot, argv, { extraEnv: ledgerDiffEnv(fromOid) });
   const hunks = res.ok ? parseDiffHunks(res.stdout) : null;
   ctx.diffHunks.set(key, hunks);
   return hunks;
@@ -3726,6 +3733,37 @@ const CLOSURE_READER_PATHS = [
   ["scripts", "dev-flow-exit.mjs"],
 ];
 
+// probeClosure DIR LAYOUTS — the reader to start, at the first layout that is
+// there, or null; throws when it could run a file from outside DIR (harmon-devkit#1113).
+// Node loads a linked reader or lib/ from the link's target, so any link in the
+// reader's whole directory tree refuses. A dangling link in the reader's place
+// counts as there; one earlier in the path means that layout is not there. A
+// directory link on the way may stay inside DIR: it is resolved once, as Node
+// does it, and that one path is checked and started. Both entrypoints carry this
+// same text, since the engine may import nothing before it delegates;
+// run-exit-fixtures.mjs compares the two.
+function probeClosure(closureDir, layouts) {
+  const refuse = (what) => { throw new Error(`${what}; a closure-resident path must be a regular file`); };
+  const present = (file) => {
+    try { return lstatSync(file); } catch (err) { if (err.code !== "ENOENT" && err.code !== "ENOTDIR") throw err; }
+  };
+  const reader = layouts.map((rel) => path.join(closureDir, ...rel)).find(present);
+  if (!reader) return null;
+  const dirs = [realpathSync(path.dirname(reader))];
+  const script = path.join(dirs[0], path.basename(reader));
+  const inside = path.relative(realpathSync.native(closureDir), dirs[0]);
+  if (path.isAbsolute(inside) || inside.split(path.sep)[0] === "..") refuse(`${reader} resolves outside ${closureDir}`);
+  for (const dir of dirs) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) refuse(`${file} is a symlink`);
+      if (entry.isDirectory()) dirs.push(file);
+    }
+  }
+  if (!present(script)?.isFile()) refuse(`${script} is not a regular file`);
+  return script;
+}
+
 // Same self-modification boundary as devflow-policy.mjs's own --closure
 // (see its tryDelegateToClosure for the full rationale): this script's own
 // exit computation is exactly as gate-able as the policy it resolves, so a
@@ -3739,8 +3777,13 @@ function tryDelegateToClosure(argv) {
     console.error("dev-flow-exit: --closure requires a directory argument");
     return 1;
   }
-  const candidates = CLOSURE_READER_PATHS.map((rel) => path.join(closureDir, ...rel));
-  const trustedScript = candidates.find((candidate) => existsSync(candidate));
+  let trustedScript;
+  try {
+    trustedScript = probeClosure(closureDir, CLOSURE_READER_PATHS);
+  } catch (err) {
+    console.error(`dev-flow-exit: ${err.message}`);
+    return 1;
+  }
   if (!trustedScript) {
     // Same reasoning as devflow-policy.mjs's tryDelegateToClosure: a merge
     // base that predates this reader's own existence has no trusted copy to
@@ -3777,6 +3820,7 @@ function tryDelegateToClosure(argv) {
     }
     return trustedSource;
   };
+  let selected = wantsSelection;
   if (wantsSelection) {
     const src = readTrustedSource();
     if (!src) return 1;
@@ -3796,13 +3840,14 @@ function tryDelegateToClosure(argv) {
   // above covers the flags but not the persisted field, and main()'s
   // disagreement check never runs because delegation exits first.
   {
-    const runIdx = passthrough.indexOf("--run");
+    const runIdx = passthrough.lastIndexOf("--run"); // the one parseArgs keeps
     if (runIdx !== -1 && passthrough[runIdx + 1]) {
       const runJsonPath = path.join(passthrough[runIdx + 1], "run.json");
       try {
         if (existsSync(runJsonPath)) {
           const runDoc = JSON.parse(readFileSync(runJsonPath, "utf8"));
           if (Array.isArray(runDoc.finder_selection) && runDoc.finder_selection.length > 0) {
+            selected = true;
             const src = readTrustedSource();
             if (!src) return 1;
             if (!src.includes("finder_selection")) {
@@ -3817,6 +3862,16 @@ function tryDelegateToClosure(argv) {
         // run.json parse failures are handled properly in main() after
         // delegation — don't duplicate the error path here.
       }
+    }
+  }
+  // An older engine ignores the registry flags. Look for the marker line: its
+  // text already names --merge-base-registry, to say that it takes none.
+  if (selected) {
+    const src = readTrustedSource();
+    if (!src) return 1;
+    if (!/^\/\/ dev-flow-capability: selection-registry-v1$/m.test(src)) {
+      console.error(`dev-flow-exit: the --closure reader (${trustedScript}) does not check added finders against the registry — refusing`);
+      return 1;
     }
   }
   // Same hazard as devflow-policy.mjs's own --closure guard: a trusted copy
@@ -3857,6 +3912,34 @@ function mergeBaseUsageError(args) {
   return null;
 }
 
+// selectionErrors: the reader's validateSelectedFinders over every finder that
+// the flags' disclosures or run.json added. `resolved`, before any selection,
+// says what is configured, never the record. The registry is read only when a
+// finder was added; readRegistry returns undefined when there is none.
+export function selectionErrors(validate, resolved, runRecord, disclosures, readRegistry) {
+  const recorded = Array.isArray(runRecord.finder_selection) ? runRecord.finder_selection : [];
+  const added = [...recorded, ...disclosures].flatMap((entry) => {
+    const configured = resolved.stages?.[entry?.stage]?.finders ?? [];
+    const effective = Array.isArray(entry?.effective) ? entry.effective : [];
+    if (effective.every((slug) => configured.includes(slug))) return [];
+    return [{ stage: entry.stage, configured, requested: effective, effective }];
+  });
+  if (added.length === 0) return [];
+  const registryDoc = readRegistry();
+  return validate(resolved, registryDoc, added, { registrySupplied: registryDoc !== undefined });
+}
+
+// registryAt: for the callers, the commit's agent-registry.json written to
+// `file`. False when the commit has none; throws when it cannot be read.
+export function registryAt(repoRoot, commit, file) {
+  const listed = gitPlumbing(repoRoot, ["ls-tree", "--full-tree", commit, "--", "agent-registry.json"]);
+  if (listed.ok && listed.stdout === "") return false;
+  const blob = gitPlumbing(repoRoot, ["cat-file", "blob", `${commit}:agent-registry.json`]);
+  if (!listed.ok || !blob.ok) throw new Error(`agent-registry.json at ${commit} cannot be read: ${listed.stderr || blob.stderr}`);
+  writeFileSync(file, blob.stdout);
+  return true;
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   // `--key=value` is refused, ahead of --closure delegation too, and so are
@@ -3889,7 +3972,7 @@ async function main() {
   // top-level imports, above. Resolves relative to THIS file, same as a
   // static import would; the only difference that matters is WHEN it runs.
   const { parseToml, TomlError } = await import("./lib/toml-lite.mjs");
-  const { resolveStagePolicy, PolicyIndeterminate, crossValidate, PolicyError, applyFinderSelection, readBranchPolicy } =
+  const { resolveStagePolicy, PolicyIndeterminate, crossValidate, PolicyError, applyFinderSelection, validateSelectedFinders, readBranchPolicy } =
     await import("./devflow-policy.mjs");
   // The over-cap authorization predicate (harmon-devkit#1239), deferred for
   // the same reason as the two modules above.
@@ -3949,7 +4032,7 @@ async function main() {
     throw err;
   }
 
-  // No --registry/--task-targets here on purpose (see this file's header
+  // No registry or task targets here on purpose (see this file's header
   // comment) — but the registry/task-target-INDEPENDENT half of
   // cross-validation (breadth sufficiency, a confidence stage with a
   // nonzero cap but no configured finders) still has to run here too.
@@ -4005,6 +4088,33 @@ async function main() {
     }
     return offRoute && verdict.action === "dispatch" ? indeterminate(args, offRouteReason(offRoute, args.stage), "stage-off-route") : null;
   };
+
+  // Before any stage computes, and on a copy, so that no verdict moves.
+  const flagged = applyFinderSelection(structuredClone(resolved), addFinders.values, selectFinders.values);
+  if (flagged.error) {
+    console.error(`dev-flow-exit: ${flagged.error}`);
+    return 1;
+  }
+  let problems;
+  try {
+    problems = selectionErrors(validateSelectedFinders, resolved, runDir.runRecord, flagged.disclosures, () => {
+      const file = args[mergeBasePolicyGiven || mergeBasePolicyAbsent ? "merge-base-registry" : "registry"];
+      return file === undefined ? undefined : JSON.parse(readFileSync(file, "utf8"));
+    });
+  } catch (err) {
+    console.error(`dev-flow-exit: could not read/parse the registry: ${err.message}`);
+    return 1;
+  }
+  const refused = problems.find((e) => !e.startsWith("indeterminate:"));
+  if (refused) {
+    console.error(`dev-flow-exit: policy fails cross-validation: ${refused}`);
+    return 1;
+  }
+  if (problems.length > 0) {
+    const unused = args.registry !== undefined && args["merge-base-registry"] === undefined && (mergeBasePolicyGiven || mergeBasePolicyAbsent);
+    const hint = unused ? "; --registry does not count under a merge base, pass --merge-base-registry" : "";
+    return indeterminate(args, problems[0].replace("indeterminate: ", "") + hint, "finder-selection-unchecked");
+  }
 
   // The integration stage has its own self-contained computation (see
   // computeIntegrationExit). It branches off here, before any of the
@@ -4812,6 +4922,8 @@ if (isMain) {
 }
 
 export {
+  LEDGER_DIFF,
+  ledgerDiffEnv,
   RECOVERY_PREFIX,
   recoveredRemediations,
   validatedIntegrationPasses,
