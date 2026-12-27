@@ -3970,10 +3970,11 @@ if grep -Eq '^include_terraform:[[:space:]]+(true|yes)$' .copier-answers.yml; th
 #!/usr/bin/env bash
 echo "$*" >>"$TF_TEST_LOG"
 [ -z "${GIT_DIR+x}${GIT_WORK_TREE+x}${GIT_INDEX_FILE+x}" ] || exit 1
-if [ "${TF_TEST_FAIL:-}" = 1 ]; then
-    [ "$2" != validate ] || echo "invalid resource reference" >&2
+if [ "$2" = validate ] && [ -n "${TF_TEST_FAIL:-}" ]; then
+    echo "invalid resource reference" >&2
     exit 1
 fi
+[ "${TF_TEST_FAIL:-}" != init ] || exit 1
 case "$2" in
     validate) [ -d terraform/.terraform ] ;;
     init) mkdir -p terraform/.terraform ;;
@@ -3991,14 +3992,23 @@ EOF
             done
             [ "$(cat "$tf_bin/fresh")" = "$(printf '%s\n' "$tf_validate" "$tf_init" "$tf_validate")" ] ||
                 err "fresh validation must install locked providers without backend access"
-            [ "$(cat "$tf_bin/offline")" = "$(printf '%s\n' "$tf_validate" "$tf_validate")" ] ||
-                err "working Terraform checkout must validate without init"
+            [ "$(cat "$tf_bin/offline")" = "$tf_validate" ] ||
+                err "working Terraform checkout must validate once without init"
             rmdir terraform/.terraform
-            if PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/failed" TF_TEST_FAIL=1 task validate >"$tf_bin/output" 2>&1; then
+            if PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/failed" TF_TEST_FAIL=init task validate >"$tf_bin/output" 2>&1; then
                 err "task validate ignored a failed init"
             fi
             grep -qxF -- "$tf_init" "$tf_bin/failed" || err "missing failed init attempt"
             grep -qF 'invalid resource reference' "$tf_bin/output" || err "init hid the validation error"
+            if PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/invalid" TF_TEST_FAIL=validate task validate >"$tf_bin/output" 2>&1; then
+                err "task validate ignored invalid configuration after successful init"
+            fi
+            [ "$(cat "$tf_bin/invalid")" = "$(printf '%s\n' "$tf_validate" "$tf_init" "$tf_validate")" ] ||
+                err "task validate must recheck the configuration after init"
+            grep -qF 'invalid resource reference' "$tf_bin/output" || err "missing validation error after init"
+            PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/install" TF_TEST_FAIL=validate ./scripts/terraform-init.sh ||
+                err "installation must succeed when init accepts the configuration"
+            rmdir terraform/.terraform
             tf_install="$(task --color=false --dry install 2>&1)" || err "cannot inspect task install"
             grep -qF -- "./scripts/terraform-init.sh" <<<"$tf_install" || err "task install must initialize Terraform"
         fi

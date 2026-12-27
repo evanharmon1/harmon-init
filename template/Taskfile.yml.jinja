@@ -486,9 +486,8 @@ tasks:
 
   lint:terraform:validate:
     desc: Terraform validate
-    deps: [terraform:init]
     cmds:
-      - env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE terraform -chdir=terraform validate -no-color
+      - ./scripts/terraform-init.sh validate
 [% endif %]
 [% if include_ansible %]
 

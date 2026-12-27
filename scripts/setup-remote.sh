@@ -13,7 +13,8 @@
 #                           checkout (its PARENT directory), then fetched forward
 #                           by the same scripts the devcontainer uses
 #   3. frozen dependencies  pnpm-lock.yaml -> pnpm, uv.lock -> uv,
-#                           terraform/.terraform.lock.hcl -> terraform
+#                           terraform/.terraform.lock.hcl -> terraform providers
+#                           (modules are not locked)
 #
 # Never prompts (git: GIT_TERMINAL_PROMPT=0 and, unless GIT_SSH_COMMAND is already set,
 # ssh BatchMode; pnpm: CI=true). A step whose tool is missing is reported as skipped; the exit
