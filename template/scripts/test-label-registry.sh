@@ -653,7 +653,7 @@ effort:5|C5DEF5|Effort: 5 on the modified Fibonacci ladder (human tasks only)
 effort:8|C5DEF5|Effort: 8 on the modified Fibonacci ladder (human tasks only)
 effort:13|C5DEF5|Effort: 13 on the modified Fibonacci ladder (human tasks only)
 effort:20|C5DEF5|Effort: 20, the largest step on the modified Fibonacci ladder (human tasks only)
-rigor:cursory|D4C5F9|Rigor: one quick adversarial glance, economy elsewhere — near-zero-risk changes
+rigor:cursory|D4C5F9|Rigor: one quick adversarial glance, economy reviewer — near-zero-risk changes
 rigor:light|D4C5F9|Rigor: light rounds, frontier orchestrator/challenger, standard reviewer
 rigor:standard|D4C5F9|Rigor: standard rounds and breadth, frontier challenger, standard reviewer — the default
 rigor:thorough|D4C5F9|Rigor: thorough rounds, apex orchestrator/challenger, frontier reviewer

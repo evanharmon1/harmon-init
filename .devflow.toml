@@ -106,7 +106,7 @@ challenger_tier   = "standard"
 reviewer_tier     = "economy"
 integrator_tier   = "economy"
 tier_escalation   = false
-description       = "Rigor: one quick adversarial glance, economy elsewhere — near-zero-risk changes"
+description       = "Rigor: one quick adversarial glance, economy reviewer — near-zero-risk changes"
 
 [rigor.light]
 rounds            = "light"
