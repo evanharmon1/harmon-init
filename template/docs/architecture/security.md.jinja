@@ -904,6 +904,16 @@ even the in-org radius small:
 [% endif %]
 | `AGENT_GH_TOKEN` (the agent PAT) | the **agent** devcontainer's `gh`/git operations (stored as gh's login at create); never the bot or dev profile | host environment → `init-env.sh --profile agent` → `.devcontainer/agent/devcontainer.env` | manual; ≤180-day expiry, one per resource owner ([guides/bot-account.md](../guides/bot-account.md)) |
 [% endif %]| `SNYK_TOKEN` | optional Snyk CLI scans[% if snyk_scan_schedule != 'off' %] + `snyk-scheduled.yml`[% endif %] | local env / 1Password by default[% if snyk_scan_schedule != 'off' %]; Actions secret for the generated schedule[% endif %] | manual |
+[% if notification_channel == 'slack' %]
+| `SLACK_WEBHOOK_URL` | `report-failed-runs.yml`, only the step that sends the message | repo Actions secret, or an organization one (not for a private repo on GitHub Free) | manual ([guides/notifications.md](../guides/notifications.md)) |
+[% elif notification_channel == 'telegram' %]
+| `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` | `report-failed-runs.yml`, only the step that sends the message | repo Actions secret, or an organization one (not for a private repo on GitHub Free) | manual ([guides/notifications.md](../guides/notifications.md)) |
+[% elif notification_channel == 'discord' %]
+| `DISCORD_WEBHOOK_URL` | `report-failed-runs.yml`, only the step that sends the message | repo Actions secret, or an organization one (not for a private repo on GitHub Free) | manual ([guides/notifications.md](../guides/notifications.md)) |
+[% endif %]
+[% if use_pushover %]
+| `PUSHOVER_APP_TOKEN` + `PUSHOVER_USER_KEY` | `report-failed-runs.yml`, only the step that sends the message, for an urgent workflow | repo Actions secret, or an organization one (not for a private repo on GitHub Free) | manual ([guides/notifications.md](../guides/notifications.md)) |
+[% endif %]
 | TODO | TODO | TODO | TODO |
 
 The optional `CLAUDE_CODE_OAUTH_TOKEN_2` enables one zero-usage failure fallback in Claude workflows; the fallback is skipped when absent.

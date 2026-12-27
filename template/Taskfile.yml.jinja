@@ -183,6 +183,9 @@ tasks:
       - task: test:claim-release-merged
 [% endif %]
       - task: test:report-failed-runs
+[% if notification_channel != 'none' or use_pushover %]
+      - task: test:send-notification
+[% endif %]
       - task: test:setup-github
 [% if project_management == 'github' %]
       - task: test:setup-github-project
@@ -1056,6 +1059,13 @@ tasks:
     desc: Test the failed-run report, and that it watches every scheduled workflow and the build (offline, stubbed gh)
     cmds:
       - ./scripts/test-report-failed-runs.sh
+[% if notification_channel != 'none' or use_pushover %]
+
+  test:send-notification:
+    desc: Test the message sender for Slack, Telegram, Discord and Pushover (offline, stubbed curl)
+    cmds:
+      - ./scripts/test-send-notification.sh
+[% endif %]
 
   test:setup-github:
     desc: Unit-test repository-setting outcomes and failure propagation (stubbed gh, no network)

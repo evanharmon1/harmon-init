@@ -3,18 +3,18 @@
 Flat lookup — **grep it, don't read it.** Every input harmon-init's template
 consumes, plus the deliberate answer set each harmon-platform repo targets.
 
-**Verified against:** `a2c797ea` with the preset pilot metadata update,
-2026-11-23. Counts below come from [Regeneration recipes](#regeneration-recipes).
+**Verified against:** `19952672` with the notification answers (#2395),
+2026-12-27. Counts below come from [Regeneration recipes](#regeneration-recipes).
 
 | Kind | Count |
 |---|---|
-| Questions in `copier.yml` (asked + hidden) | **75** |
-| — asked | **64** |
+| Questions in `copier.yml` (asked + hidden) | **77** |
+| — asked | **66** |
 | — conditionally asked | **22** |
 | — hidden (`when: false`) | **11** |
-| Security-sensitive questions | **40** |
+| Security-sensitive questions | **42** |
 | Template-level `_`-prefixed keys | **9** |
-| Distinct Jinja path-gate conditions under `template/` | **33** (over 118 gated paths, 9 of them directories) |
+| Distinct Jinja path-gate conditions under `template/` | **34** (over 124 gated paths, 9 of them directories) |
 
 > The historical snapshots in
 > [#544](https://github.com/evanharmon1/harmon-init/issues/544) read
@@ -22,11 +22,12 @@ consumes, plus the deliberate answer set each harmon-platform repo targets.
 > *every* top-level question key, asked and hidden alike. **Asked = total −
 > hidden.** The drift so far: 54/21 (v4.14.3) → 55/20 (v4.17.1) → 56/20
 > (v4.25.1) → 57/20 (#850) → 58/20 → 59/20 (#1042) → 60/20 → 61/20 → … →
-> 69/20 (#1908) → 72/20 (#1787) → 73/20 (#1733) → 73/11 (#659).
+> 69/20 (#1908) → 72/20 (#1787) → 73/20 (#1733) → 73/11 (#659) →
+> 75/11 → 77/11 (#2395).
 
 ---
 
-## Asked questions (64)
+## Asked questions (66)
 
 In prompt order, as defined in `copier.yml`. "Asked when" is the question's
 `when:`; when the condition is false the key is **absent** from the repo's
@@ -51,6 +52,8 @@ In prompt order, as defined in `copier.yml`. "Asked when" is the question's
 | 7 | `project_type` | choice `general`/`web-astro`/`web-app`/`iac`/`docs` | `general` | always | Taskfile, CI jobs, devcontainer tooling; **seeds 6 asked answers** (+ hidden `use_node`/`use_python`, and it gates `deploy_cloudflare_workers`'s `when:`) |
 | 7a | `use_renovate_preset` | bool | **no** | `web-astro` or `web-app` | **Security-sensitive**: opts into the [Renovate preset pilot](guides/renovate-preset-publication.md#node-pilot), which fetches policy from a public release |
 | 8 | `snyk_scan_schedule` | choice `off`/`weekly`/`daily` | `off` | always | `snyk-scheduled.yml` + its cron (`weekly` = Sunday `23 6 * * 0`) |
+| 8a | `notification_channel` | choice `none`/`slack`/`telegram`/`discord` | `none` | always | **Security-sensitive**: the second step, the start by hand and the secrets in `report-failed-runs.yml`; `send-notification.sh` + its test and the guide. Limits and prices: see [Services for notifications](#services-for-notifications) |
+| 8b | `use_pushover` | bool | no | always | **Security-sensitive**, **paid** after a trial: emergency messages for the workflows marked `# urgent`, with any channel or none; one can also name workflows without the mark that started to fail at the same time; renders the same files as 8a |
 | 9 | `include_terraform` | bool | `project_type == 'iac'` | always | `terraform/`, `.tflint.hcl`, `terraform.yml`, 4 terraform scripts |
 | 10 | `include_ansible` | bool | `project_type == 'iac'` | always | `ansible/`, `.ansible-lint`; seeds `use_python` |
 | 11 | `ci_runner` | choice `ubuntu-latest`/`self-hosted` | `ubuntu-latest` | always | Render-time `runs-on`; self-hosted also enables repository-variable setup |
@@ -198,7 +201,7 @@ analysis; do not restate it here.
 
 ## Derived file/dir switches
 
-**33 distinct conditions** gate 114 paths under `template/`, 9 of which are
+**34 distinct conditions** gate 124 paths under `template/`, 9 of which are
 directories: `terraform`, `ansible`, `taskfiles`, `.gemini`, `.greptile`, the main
 `.devcontainer`, the separately gated `.devcontainer` tree containing the
 status-line marker, and `sprites`. The condition lives in the *filename*, so a
@@ -228,6 +231,7 @@ false condition renders the name empty and copier drops the path.
 | `use_release_please and project_management == 'github'` | `close-milestone-on-release.yml` |
 | `project_management == 'github' or use_foreman` | `setup-github-labels.sh` |
 | `use_claude_review` | `.github/workflows/claude-review.yml` |
+| `notification_channel != 'none' or use_pushover` | `send-notification.sh` + its test, `docs/guides/notifications.md` |
 | `use_coderabbit` | `.coderabbit.yaml` |
 | `use_gemini_code_assist` | `.gemini/` |
 | `use_greptile` | `.greptile/` |
@@ -354,19 +358,20 @@ nothing. (On a *public* repo rendered with `use_codeql: true` the variable is
 likewise redundant: `codeql.yml` runs because the repo is public, and the
 Semgrep step's `if:` is false either way.)
 
-### Secrets (8 consumed + 1 built-in + 1 commented example + 1 test fixture)
+### Secrets (14 consumed + 1 built-in + 1 commented example + 1 test fixture)
 
 Consumed by generated workflows: `CI_APP_PRIVATE_KEY`,
 `CLAUDE_CODE_OAUTH_TOKEN`, `SNYK_TOKEN`, `CLOUDFLARE_API_TOKEN`,
-`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, plus the built-in `GITHUB_TOKEN`
-that Actions supplies.
+`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, the six of the
+[services for notifications](#services-for-notifications), plus the built-in
+`GITHUB_TOKEN` that Actions supplies.
 
 `TF_VAR_CLOUDFLARE_API_TOKEN` is **an example, not a requirement**: its only
 occurrence is a commented-out `env:` line in
 `template/.github/workflows/…terraform.yml….jinja`, shown as the pattern for
 passing a Terraform variable through. Do not provision it unless you have
 uncommented that line. The regeneration recipe below greps text and cannot see
-that it is commented, so it reports 11 names; discount this example and the `OPENAI_API_KEY` test
+that it is commented, so it reports 17 names; discount this example and the `OPENAI_API_KEY` test
 fixture rather than provisioning them.
 
 ### Consumer-owned files
@@ -406,12 +411,30 @@ on `skill_categories`).
   50 credits/month, including private repos; Pro is $30/seat/month after a
   14-day trial. Qualifying non-commercial OSI open-source projects are free on
   application.
+- A bot, webhook or app and its Actions secrets for `notification_channel` and
+  `use_pushover`; see [Services for notifications](#services-for-notifications).
 - Accounts and plans: Snyk, Cloudflare, Google (Antigravity), and the paid
   per-token keys for the alternative Claude providers.
 - **GitHub plan** — draft PRs are paid-only on private repos, and the agent
   lifecycle opens every PR as a draft.
 - Branch/tag protection rulesets applied.
 - Foreman operator setup: bot identity and the `foreman:*` arming labels.
+
+### Services for notifications
+
+Read on 2026-12-27 from the services' own pages, which the generated
+[notifications guide](guides/notifications.md) links.
+
+| Answer | Actions secrets | Cost and limits |
+|---|---|---|
+| `slack` | `SLACK_WEBHOOK_URL` | Free plan: 10 apps, 90 days of visible messages, deletion after one year |
+| `telegram` | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | No charge for normal bot messages; 1 a second in a chat, 20 a minute in a group |
+| `discord` | `DISCORD_WEBHOOK_URL` | No price named on the pages that could be read; 15 webhooks. Messages a minute and history: not verified |
+| `use_pushover` | `PUSHOVER_APP_TOKEN`, `PUSHOVER_USER_KEY` | 30-day trial, then 4.99 USD once for each platform and person. People cannot share a license, so a company pays for each person; the team plan is 5 USD for each person and month. 10,000 messages a month are free for an account, 25,000 for a team |
+
+**Private repositories:** the names of the repository, the branch, the workflows and
+the jobs, and links to GitHub, leave GitHub. A private repository of an organization on
+GitHub Free cannot read organization secrets and needs its own.
 
 ---
 
@@ -528,7 +551,7 @@ top when you re-run these.
 
 ```sh
 # every question (asked + hidden)
-grep -cE '^[a-z][a-z_]*:' copier.yml                    # 75
+grep -cE '^[a-z][a-z_]*:' copier.yml                    # 77
 
 # hidden questions (when: false)
 grep -cE '^[[:space:]]+when: false' copier.yml          # 11
@@ -540,32 +563,32 @@ grep -cE '^_[a-z_]*:' copier.yml                        # 9
 hidden="$(mktemp)"
 awk '/^[a-z][a-z_]*:/{n=$1} /^[[:space:]]+when: false/{print n}' copier.yml \
   | sort > "$hidden"
-grep -oE '^[a-z][a-z_]*:' copier.yml | sort | comm -23 - "$hidden"     # 64 names
+grep -oE '^[a-z][a-z_]*:' copier.yml | sort | comm -23 - "$hidden"     # 66 names
 rm -f "$hidden"
 
 # conditionally asked question names and sensitive catalog size
 yq -o=json '.' copier.yml | jq -r 'to_entries[] | select(.key | startswith("_") | not) |
   select((.value | type) == "object" and (.value.when | type) == "string") | .key' # 22 names
-yq '._sensitive_questions | length' copier.yml          # 40
+yq '._sensitive_questions | length' copier.yml          # 42
 
 # distinct Jinja path-gate conditions, with a count of the paths each gates
 # (no `find -printf` — that is GNU-only; plain `find` already prints the paths
 # and the grep does not care about the `template/` prefix)
 find template -name '*[[]%*' \
-  | grep -oE '\[% if [^%]*%\]' | sort | uniq -c | sort -rn             # 33 lines
+  | grep -oE '\[% if [^%]*%\]' | sort | uniq -c | sort -rn             # 34 lines
 
 # gated paths (9 of them directories)
-find template -name '*[[]%*' | wc -l                    # 118
+find template -name '*[[]%*' | wc -l                    # 124
 find template -name '*[[]%*' -type d | wc -l            # 9
 
 # runtime inputs Copier does not own. The `0-9` in the class is load-bearing:
 # without it `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` both truncate to
 # `secrets.R` and collapse into one line, silently dropping two secrets.
 grep -rhoE 'vars\.[A-Z0-9_]+' template | sort -u        # 11
-# 11 lines = 8 consumed + built-in GITHUB_TOKEN + TF_VAR_CLOUDFLARE_API_TOKEN
+# 17 lines = 14 consumed + built-in GITHUB_TOKEN + TF_VAR_CLOUDFLARE_API_TOKEN
 # (a commented example) + OPENAI_API_KEY (a test fixture). Discount the example
 # and fixture by hand rather than provisioning unused credentials.
-grep -rhoE 'secrets\.[A-Z0-9_]+' template | sort -u     # 11
+grep -rhoE 'secrets\.[A-Z0-9_]+' template | sort -u     # 17
 
 # this doc is routed from the hub
 grep -n copier-options docs/index.md

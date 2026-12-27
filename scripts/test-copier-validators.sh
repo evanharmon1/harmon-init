@@ -67,7 +67,7 @@ marker = "[security-sensitive]"
 required = set("""
 author_git_provider_username github_org github_owner_kind code_owner
 claude_authorized_members use_renovate_preset
-snyk_scan_schedule ci_runner ci_runner_labels
+snyk_scan_schedule notification_channel use_pushover ci_runner ci_runner_labels
 use_release_please use_skills_sync use_shared_agents
 use_foreman ci_app_integration_id foreman_additional_trusted_actors
 trusted_orchestrator_actor_ids use_codeql use_codex_review use_codex_cloud_review
