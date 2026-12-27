@@ -1001,13 +1001,16 @@ Adjudicate it; never disable the gate to get past a BLOCK.
   looser, which is how a review gets
   [its read-only sandbox](#read-only-reviews).
 
+  Codex 0.180.0 introduced `--effort`, and the review script falls back to
+  `--config model_reasoning_effort=<level>` when older versions lack it.
+
   Read the run header rather than trusting the request — it reports what the
   run will actually use:
 
   ```sh
   # 2>&1 is load-bearing: codex exec writes the run header to stderr and only
   # the assistant's reply to stdout, so a stdout-only pipeline prints nothing.
-  codex exec -c 'model_reasoning_effort="xhigh"' --skip-git-repo-check \
+  codex exec --effort xhigh --skip-git-repo-check \
       'Reply with exactly: ok' 2>&1 | grep -iE '^model:|reasoning effort'
   ```
 

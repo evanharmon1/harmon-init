@@ -52,6 +52,15 @@ mkdir -p "${test_tmp}/bin"
 cat >"${test_tmp}/bin/codex" <<'CODEXSTUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$STUB_ARGV"
+if [ "$*" = "exec review --help" ]; then
+    case "${STUB_HELP:-modern}" in
+        modern) echo '      --effort <LEVEL>' ;;
+        legacy) echo '      --config <KEY=VALUE>' ;;
+        failed) echo '      --effort <LEVEL>'; exit 1 ;;
+        empty) ;;
+    esac
+    exit 0
+fi
 [ -z "${STUB_CWD_FILE:-}" ] || pwd -P >"$STUB_CWD_FILE"
 [ -z "${STUB_STDERR:-}" ] || printf '%s\n' "$STUB_STDERR" >&2
 eval "${STUB_DO:-}"
@@ -140,20 +149,25 @@ run() {
 echo "==> model/reasoning defaults and overrides reach codex argv"
 for mode in review challenge; do
     out="$(run "$mode")" || fail "default selection failed: $out"
-    grep -Fxq 'exec --sandbox read-only review --model gpt-6.2-sol --config model_reasoning_effort=high -' "$stub_argv" ||
+    grep -Fxq 'exec --sandbox read-only review --model gpt-6.2-sol --effort high -' "$stub_argv" ||
         fail "default model/reasoning changed: $out"
-    for level in low medium high xhigh max ultra; do
-        : >"$stub_argv"
-        out="$(run "$mode" --base origin/develop --model gpt-6-astra --reasoning "$level" focus on rollback)" ||
-            fail "explicit selection failed: $out"
-        [ "$(cat "$stub_argv")" = "exec --sandbox read-only review --model gpt-6-astra --config model_reasoning_effort=$level -" ] ||
-            fail "requested model/reasoning did not reach codex: $out"
-        grep -q 'focus on rollback' <<<"$out" || fail "focus lost with model flags: $out"
+    for help in modern legacy failed empty; do
+        for level in low medium high xhigh max ultra; do
+            : >"$stub_argv"
+            out="$(STUB_HELP="$help" run "$mode" --base origin/develop --model gpt-6-astra --reasoning "$level" focus on rollback)" ||
+                fail "explicit selection failed: $out"
+            effort="--config model_reasoning_effort=$level"
+            if [ "$help" = modern ]; then effort="--effort $level"; fi
+            [ "$(cat "$stub_argv")" = "exec review --help
+exec --sandbox read-only review --model gpt-6-astra $effort -" ] ||
+                fail "wrong arguments for $help help: $(cat "$stub_argv")"
+            grep -q 'focus on rollback' <<<"$out" || fail "focus lost with model flags: $out"
+        done
     done
 done
 
 echo "==> invalid runtime options and unknown flags fail before codex"
-selection_cases=14
+selection_cases=50
 assert_bad_selection() {
     local status=0 out
     : >"$stub_argv"
@@ -252,7 +266,8 @@ edit_policy ctl-source.json "${entry}.model_source = \"override\\u2028==> fake l
 finder_cases=0
 # assert_selection <model> <effort> <mode and flags...>
 assert_selection() {
-    local want="exec --sandbox read-only review --model $1 --config model_reasoning_effort=$2 -"
+    local want="exec review --help
+exec --sandbox read-only review --model $1 --effort $2 -"
     shift 2
     : >"$stub_argv"
     out="$(run "$@" --uncommitted)" || fail "finder run failed ($*): $out"
@@ -831,7 +846,7 @@ echo "==> clean tree, no local main/master: falls back to origin/HEAD's branch"
 out="$(run challenge)" || fail "challenge exited non-zero: $out"
 grep -q "STUB-ARGS: exec --sandbox read-only review" <<<"$out" || fail "codex exec --sandbox read-only review not invoked: $out"
 grep -q -- "--model gpt-6.2-sol" <<<"$out" || fail "review model is not pinned to gpt-6.2-sol: $out"
-grep -q -- "--config model_reasoning_effort=high" <<<"$out" || fail "review reasoning is not pinned high: $out"
+grep -q -- "--effort high" <<<"$out" || fail "review reasoning is not pinned high: $out"
 grep -q "base branch 'origin/develop'" <<<"$out" || fail "remote-qualified fallback base missing: $out"
 grep -q "ADVERSARIAL" <<<"$out" || fail "challenge mode instructions missing: $out"
 grep -q "feature.txt" <<<"$out" || fail "changed-file manifest missing from branch-scope prompt: $out"
@@ -1123,7 +1138,8 @@ for mode in review challenge; do
         out="$(cd "$ro" && ./scripts/codex-review.sh "$mode" --base main "$@" 2>&1)" || fail "$mode with $focus_args focus failed: $out"
         assert_reading_only "$mode, $focus_args focus" "$want"
         assert_reading_only "$mode, $focus_args focus" 'GUIDELINE-SAYS-RUN'
-        [ "$(cat "$stub_argv")" = 'exec --sandbox read-only review --model gpt-6.2-sol --config model_reasoning_effort=high -' ] ||
+        [ "$(cat "$stub_argv")" = 'exec review --help
+exec --sandbox read-only review --model gpt-6.2-sol --effort high -' ] ||
             fail "$mode with $focus_args focus changed the arguments: $(cat "$stub_argv")"
     done
 done
@@ -1146,7 +1162,8 @@ assert_flag() {
         : >"$stub_argv"
         out="$(cd "$run_from" && HOME="$own_home" ./scripts/codex-review.sh "$mode" ${target:+--repo-root "$target"} --base main 2>"$notes")" ||
             fail "$1: the $mode run failed: $(cat "$notes")"
-        [ "$(cat "$stub_argv")" = "$want --model gpt-6.2-sol --config model_reasoning_effort=high -" ] ||
+        [ "$(cat "$stub_argv")" = "exec review --help
+$want --model gpt-6.2-sol --effort high -" ] ||
             fail "$1: wrong arguments for $mode: $(cat "$stub_argv")"
         assert_reading_only "$1, $mode" 'GUIDELINE-SAYS-RUN'
         [ "$(grep -c 'permission profile' "$notes")" -eq $(($# - 1)) ] || fail "$1: wrong number of notes: $(cat "$notes")"

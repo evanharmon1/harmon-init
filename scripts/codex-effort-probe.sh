@@ -22,7 +22,7 @@ set -euo pipefail
 # The probe effort must DIFFER from the shipped default, or a run that ignores
 # the override looks identical to one that honours it and the probe is vacuous.
 readonly PROBE_EFFORT="${CODEX_PROBE_EFFORT:-xhigh}"
-# A second, distinct effort. One request cannot attribute the header to `-c`:
+# A second, distinct effort. One request cannot attribute the header to `--effort`:
 # a persistent user or project config already holding PROBE_EFFORT produces the
 # same output from a CLI that ignores the flag entirely. No single stored value
 # can satisfy both of these, so honouring both is the attribution.
@@ -97,7 +97,7 @@ probe_one() {
     set +e
     "$codex_bin" exec \
         -m "$model" \
-        -c "model_reasoning_effort=\"${want}\"" \
+        --effort "$want" \
         --skip-git-repo-check \
         'Reply with exactly: ok' </dev/null >"$run_log" 2>&1
     rc=$?
