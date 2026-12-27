@@ -48,17 +48,27 @@ unclear_name() {
 }
 how_to_write="write its name in one line, without a comment behind it, without a quote, a backslash or a # in it, and not beginning with >, |, &, * or !"
 
-# urgent_complaints TREE — a mark in the watched list that would not work.
+# urgent_complaints TREE — in the watched list the word "urgent" may stand only in
+# a name or as the exact mark behind it. Anywhere else it looks like a mark and is none.
 urgent_complaints() {
     local file="$1/.github/workflows/report-failed-runs.yml" marked
-    # An entry of the list up to its comment; a name in quotes may hold a # too.
-    local entry='^ +- +("[^"]*"|'\''[^'\'']*'\''|[^"'\''[:space:]]([^[:space:]]|[[:space:]]+[^#[:space:]])*)'
-    # A comment behind a name that speaks of urgent and is not the mark itself.
-    sed -n '/^    workflows:/,/^[^ ]/p' "$file" | grep -Ei "${entry}[[:space:]]*#.*urgent" | grep -Ev "${entry}[[:space:]]+# urgent[[:space:]]*\$" |
-        sed 's/^ *- //;s/$/: write the mark exactly as # urgent/' || true
+    awk '
+        on && /^[[:space:]]*[^[:space:]#-]/ { exit }
+        /^    workflows:/ { on = 1 }
+        !on { next }
+        { rest = $0 }
+        # The name, which may hold a # too, and then the mark.
+        sub(/^ +- +("[^"]*"|\047[^\047]*\047|[^"\047#[:space:]]([^[:space:]]|[[:space:]]+[^#[:space:]])*)/, "", rest) {
+            sub(/^[[:space:]]+# urgent[[:space:]]*$/, "", rest)
+        }
+        tolower(rest) ~ /urgent/ {
+            sub(/^ +/, "")
+            print $0 ": write the mark exactly as # urgent behind a name, or take it out"
+        }
+    ' "$file"
     marked="$("$1/scripts/report-failed-runs.sh" --urgent)"
     if [ -n "$marked" ] && ! grep -Eq '^ +NOTIFICATION_PUSHOVER: "true"$' "$file"; then
-        echo "the mark # urgent does nothing without Pushover (the use_pushover answer)"
+        echo "take out the mark # urgent: it does nothing without Pushover (the use_pushover answer)"
     fi
 }
 
@@ -333,6 +343,10 @@ on:
       - 'Nightly' # trailing comment
 
       - Weekly scan # trailing comment
+  workflow_dispatch:
+    inputs:
+      urgent:
+        type: boolean
 jobs:
   other:
     steps:
@@ -352,8 +366,8 @@ list="$tree/.github/workflows/report-failed-runs.yml"
 cp "$list" "$work/list"
 mark() {
     awk -v entries="$(printf '%s\\n' "$@")" '/^      / { next } { print } /^    workflows:/ { printf "%s", entries }' \
-        <(sed '/^jobs:/,$d' "$work/list") >"$list"
-    sed -n '/^jobs:/,$p' "$work/list" >>"$list"
+        <(sed '/^  workflow_dispatch:/,$d' "$work/list") >"$list"
+    sed -n '/^  workflow_dispatch:/,$p' "$work/list" >>"$list"
 }
 
 case_name="only the mark makes a name urgent"
@@ -375,16 +389,29 @@ Scan 3" ] || fail "read: $("$tree/scripts/report-failed-runs.sh" --watched)"
 pass
 
 case_name="a mark that would not work is found"
-mark '      - "Build & Validate" # urgent' '      - Plain # a comment' '      - "Not # urgent"' "      - 'Scan # 1' # urgent" '      - Weekly scan # urgent'
+mark '      - "Build & Validate" # urgent' '      - Plain # a comment' '      - "Not # urgent"' "      - 'Scan # 1' # urgent" '      - Weekly scan # urgent' \
+    '      # a comment' '      - "Urgent deploy"' "      - 'Urgent deploy' # urgent" '      - Urgent deploy'
 [ -z "$(urgent_complaints "$tree")" ] || fail "false alarm: $(urgent_complaints "$tree")"
-for wrong in '# Urgent' '#urgent' '# urgent!' '# this is urgent' '# previously # urgent'; do
-    mark "      - \"Nightly\" $wrong"
-    [ "$(urgent_complaints "$tree")" = "\"Nightly\" $wrong: write the mark exactly as # urgent" ] || fail "found: $(urgent_complaints "$tree")"
-done
+advice="write the mark exactly as # urgent behind a name, or take it out"
+while IFS= read -r wrong; do
+    mark "      $wrong" '      - "Build & Validate"' "      $wrong"
+    [ "$(urgent_complaints "$tree")" = "$wrong: $advice
+$wrong: $advice" ] || fail "found: $(urgent_complaints "$tree")"
+done <<'EOF'
+# urgent
+- "Nightly" # Urgent
+- "Nightly" #urgent
+- "Nightly" # urgent!
+- "Nightly" # this is urgent
+- "Nightly" # previously # urgent
+- Nightly # previously # urgent
+EOF
+sed 's/^    workflows:$/& # urgent/' "$work/list" >"$list"
+[ "$(urgent_complaints "$tree")" = "workflows: # urgent: $advice" ] || fail "found: $(urgent_complaints "$tree")"
 mark '      - "Nightly" # urgent'
 grep -v NOTIFICATION_PUSHOVER "$list" >"$work/off"
 cp "$work/off" "$list"
-[ "$(urgent_complaints "$tree")" = "the mark # urgent does nothing without Pushover (the use_pushover answer)" ] || fail "found: $(urgent_complaints "$tree")"
+[ "$(urgent_complaints "$tree")" = "take out the mark # urgent: it does nothing without Pushover (the use_pushover answer)" ] || fail "found: $(urgent_complaints "$tree")"
 cp "$work/list" "$list"
 pass
 

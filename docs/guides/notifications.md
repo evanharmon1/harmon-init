@@ -8,9 +8,7 @@ details stay in the rolling GitHub issue; see
 
 This repository's channel (`notification_channel`): **telegram**. Pushover for
 emergencies (`use_pushover`): **off**. harmon-init is the template itself, so change
-`.dogfood-answers.yml` and the workflow together. After a switch, delete the old Actions
-secret and remove the old webhook or bot token at the service, because a report that was
-started before the switch still sends to the old channel.
+`.dogfood-answers.yml` and the workflow together.
 
 ## What is sent
 
@@ -77,13 +75,20 @@ shell. `gh` asks for the value when you leave out the pipe.
     printf '%s' "$value" | gh secret set SLACK_WEBHOOK_URL --org <organization> --repos <repository>,<repository>)
   ```
 
-  On GitHub Free, a private repository cannot read the secrets of its organization.
-  Give it secrets of its own, as for a personal account. A repository's own secret
-  wins over one of the organization with the same name.
+  `--repos` sets the whole list, so name all repositories each time. On GitHub Free, a
+  private repository cannot read the secrets of its organization. Give it secrets of
+  its own, as for a personal account. A repository's own secret wins over one of the
+  organization with the same name.
 
 **Everybody who can push to this repository can use these secrets**, as with every
 Actions secret: a workflow can be started by hand from any branch, and then the
 workflow file comes from that branch.
+
+**After you switch the channel or replace a value**, remove the old webhook or token at
+the service, because it may still work. But a webhook, a bot or an organization's secret
+can serve several repositories. Before you delete such a secret, or remove the webhook or
+token, make sure that no other repository still uses it: a repository without its secret
+sends nothing, and its runs stay green.
 
 ## Send a test message
 
@@ -137,9 +142,10 @@ Secrets: `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`.
 When a group becomes a supergroup, its id changes and Telegram refuses the old one.
 Read the new id and store it.
 
-**Replace the token:** write `/token` to BotFather, store the new one and send a test
-message. Telegram's page does not say whether the old token stops at once. Check it with
-the command above.
+**Replace the token:** write `/revoke` to BotFather. It ends the old token and gives a new
+one; Telegram's pages do not describe this step. Store the new one at once for every
+repository that uses the bot, and send a test message. Then give the old token to the
+command above: it must be refused, which shows as the error `Cannot iterate over null`.
 
 **Limits:** Telegram takes no money for normal messages of a bot. A bot can send one
 message a second to a chat and 20 a minute to a group.
@@ -185,9 +191,10 @@ Secrets: `PUSHOVER_APP_TOKEN` and `PUSHOVER_USER_KEY`.
    people, create a [group](https://pushover.net/groups/build) and store its key
    instead. The first person who acknowledges a message stops it for all.
 
-**Replace them:** create a new application, store its token, send a test message and
-delete the old application. Pushover's public pages do not describe how to replace a
-token or a user key.
+**Replace the application token:** create a new application, store its token, send a test
+message and delete the old application. The user or group key does not change with it, and
+Pushover's public pages describe no way to replace one, except that a new group has a new
+key.
 
 **Cost:** after 30 days of trial, 4.99 USD once for each platform (iOS, Android,
 desktop) and person. People cannot share an account or a license. For companies,
