@@ -8,6 +8,23 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.29.0](https://github.com/evanharmon1/harmon-init/compare/v5.28.0...v5.29.0) (2026-12-27)
+
+
+### Features
+
+* **ci:** send failures of unattended runs to Slack, Telegram or Discord ([#2402](https://github.com/evanharmon1/harmon-init/issues/2402)) ([af77dd1](https://github.com/evanharmon1/harmon-init/commit/af77dd1f2b8fedc8b35b96055a85829996d9585c))
+
+
+### Bug Fixes
+
+* **claude-review:** let Claude review a pull request that already carries a claim label ([#2390](https://github.com/evanharmon1/harmon-init/issues/2390)) ([1995267](https://github.com/evanharmon1/harmon-init/commit/199526723dcc3963d0a029ec5d2b523243ef58ab))
+* **claude-review:** let reviews read the pull request diff ([#2403](https://github.com/evanharmon1/harmon-init/issues/2403)) ([aab5a2d](https://github.com/evanharmon1/harmon-init/commit/aab5a2d19d9d0010f575a48baa5db8fbea9e9403))
+* **codex-review:** stop Codex from running the test suite during a review ([#2397](https://github.com/evanharmon1/harmon-init/issues/2397)) ([b8fa6dc](https://github.com/evanharmon1/harmon-init/commit/b8fa6dc55c5aabb94b8ecaa57e819421a4fb06d5))
+* **devflow:** keep the derived tier when a rigor is chosen ([#2396](https://github.com/evanharmon1/harmon-init/issues/2396)) ([c01f870](https://github.com/evanharmon1/harmon-init/commit/c01f870771c363e0cbce1faecf723671784adb45))
+* **output:** end the progress spinner when it misses its first stop signal ([#2400](https://github.com/evanharmon1/harmon-init/issues/2400)) ([7bb7c17](https://github.com/evanharmon1/harmon-init/commit/7bb7c178dcc2c930b32de3f9eae69d3f09bdff8d))
+* **tasks:** let a new Terraform repository without providers pass the provider lock check ([#2394](https://github.com/evanharmon1/harmon-init/issues/2394)) ([f707392](https://github.com/evanharmon1/harmon-init/commit/f707392714984fef12c369da40dfcbd956eeaa4e))
+
 ## [5.28.0](https://github.com/evanharmon1/harmon-init/compare/v5.27.0...v5.28.0) (2026-12-25)
 
 
