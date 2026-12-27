@@ -813,7 +813,7 @@ obsidian_directory:
 
 run_task_install:
   type: bool
-  help: "[security-sensitive] TASK INSTALL: Run 'task install' after generation (brew bundle + git hooks)?"
+  help: "[security-sensitive] TASK INSTALL: Run 'task install' after generation and on every update (Brewfile, package and Terraform dependencies, git hooks)?"
   default: no
 
 # Per-repo organization identity (LICENSE uses organization as the Licensor).

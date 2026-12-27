@@ -3976,7 +3976,7 @@ if [ "$2" = validate ] && [ -n "${TF_TEST_FAIL:-}" ]; then
 fi
 [ "${TF_TEST_FAIL:-}" != init ] || exit 1
 case "$2" in
-    validate) [ -d terraform/.terraform ] ;;
+    validate) [ -d terraform/.terraform ] && echo "Terraform validation passed" ;;
     init) mkdir -p terraform/.terraform ;;
     *) exit 1 ;;
 esac
@@ -3987,13 +3987,27 @@ EOF
             tf_init="-chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color"
             for tf_run in fresh offline; do
                 GIT_DIR=caller GIT_WORK_TREE=caller GIT_INDEX_FILE=caller \
-                    PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/$tf_run" task validate ||
+                    PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/$tf_run" task validate >"$tf_bin/output" 2>&1 ||
                     err "task validate failed on the $tf_run Terraform checkout"
             done
             [ "$(cat "$tf_bin/fresh")" = "$(printf '%s\n' "$tf_validate" "$tf_init" "$tf_validate")" ] ||
                 err "fresh validation must install locked providers without backend access"
             [ "$(cat "$tf_bin/offline")" = "$tf_validate" ] ||
                 err "working Terraform checkout must validate once without init"
+            [ "$(grep -cF 'Terraform validation passed' "$tf_bin/output")" = 1 ] ||
+                err "task validate must show successful validation once"
+
+            touch terraform/.terraform/terraform.tfstate
+            if PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/backend" TF_TEST_FAIL=validate task validate >"$tf_bin/output" 2>&1; then
+                err "task validate ignored invalid configuration with a configured backend"
+            fi
+            grep -qF 'invalid resource reference' "$tf_bin/output" || err "missing configured backend validation error"
+            grep -qF 'run `terraform -chdir=terraform init` yourself' "$tf_bin/output" || err "missing manual init hint"
+            PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/backend" TF_TEST_FAIL=validate ./scripts/terraform-init.sh ||
+                err "installation failed with a configured backend"
+            [ "$(cat "$tf_bin/backend")" = "$(printf '%s\n' "$tf_validate" "$tf_validate")" ] ||
+                err "configured backend must prevent automatic init"
+            rm terraform/.terraform/terraform.tfstate
             rmdir terraform/.terraform
             if PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/failed" TF_TEST_FAIL=init task validate >"$tf_bin/output" 2>&1; then
                 err "task validate ignored a failed init"

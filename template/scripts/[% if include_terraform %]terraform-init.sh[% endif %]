@@ -9,6 +9,12 @@ if diagnostics=$(terraform -chdir=terraform validate -no-color 2>&1); then
     [ "${1:-}" != validate ] || printf '%s\n' "$diagnostics"
     exit 0
 fi
+# Even with -backend=false, init can read state from a configured backend.
+if [ -f terraform/.terraform/terraform.tfstate ]; then
+    printf '%s\n' "$diagnostics" 'This checkout has a configured backend; run `terraform -chdir=terraform init` yourself.' >&2
+    [ "${1:-}" != validate ] || exit 1
+    exit 0
+fi
 if ! terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color; then
     printf '%s\n' "$diagnostics" >&2
     exit 1
