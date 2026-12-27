@@ -746,11 +746,11 @@
         },
         {
           "value": "light",
-          "description": "Rigor: light rounds, frontier orchestrator/challenger, economy implementer"
+          "description": "Rigor: light rounds, frontier orchestrator/challenger, standard reviewer"
         },
         {
           "value": "standard",
-          "description": "Rigor: standard rounds and breadth, frontier challenger, standard implementer — the default"
+          "description": "Rigor: standard rounds and breadth, frontier challenger, standard reviewer — the default"
         },
         {
           "value": "thorough",
@@ -758,7 +758,7 @@
         },
         {
           "value": "deep",
-          "description": "Rigor: deep rounds, apex orchestrator/challenger, frontier implementer/reviewer"
+          "description": "Rigor: deep rounds, apex orchestrator/challenger, frontier reviewer"
         },
         {
           "value": "forensic",

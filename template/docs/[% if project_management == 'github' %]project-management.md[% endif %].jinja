@@ -585,12 +585,12 @@ rewrites. On an unpinned issue with Risk and Complexity set, the reconciler
 tier label. Before that first write, add `tier:pinned` to each open issue
 whose hand-set tier label you want to keep.
 
-In execution-policy resolution the order is: an operator instruction, then the
-pinned Tier, then `rigor:*` and `tier:<role>:*`, then the derived Tier, then
-`default_rigor`. The pinned and the derived Tier set the **implementer** tier
-only; the other role tiers come from the resolved rigor profile. A
-`tier:<role>:*` label is a role override, not the issue's Tier (see
-[Labels](#labels)).
+In execution-policy resolution the implementer tier is the first of: an operator
+tier instruction, the pinned Tier, a `tier:implementer:*` label, the derived
+Tier, the resolved rigor profile's tier. Choosing a rigor never displaces the
+derived Tier. The pinned and the derived Tier set the **implementer** tier only;
+the other role tiers come from the resolved rigor profile. A `tier:<role>:*`
+label is a role override, not the issue's Tier (see [Labels](#labels)).
 
 ### The Agent queue
 
