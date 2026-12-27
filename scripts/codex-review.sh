@@ -780,6 +780,14 @@ if keeps_codex_permissions; then
     printf 'Note: %s. This review leaves the permissions of Codex as they are and does not ask for the read-only sandbox, which would replace such a profile. Codex can write files during this review where its own permissions allow it.\n' "$profile_note" >&2
 fi
 
+# Keep --config until installations older than Codex 0.180.0 have caught up.
+if review_help="$(NO_COLOR=1 codex exec review --help 2>/dev/null)" &&
+    grep -Eq '^[[:space:]]*(-[A-Za-z],[[:space:]]+)?--effort([[:space:]]|$)' <<<"$review_help"; then
+    effort_args=(--effort "$review_reasoning")
+else
+    effort_args=(--config "model_reasoning_effort=$review_reasoning")
+fi
+
 # Feed the prompt through stdin (`review -`): a single argv element is
 # capped (~128 KiB per arg on Linux), and cap_manifest bounds entry count,
 # not bytes — 200 deep paths plus instructions can exceed the argv limit.
@@ -800,5 +808,5 @@ fi
 # that sets the mode, as the devcontainer's does, silently wins over it.
 { printf '%s\n' "$instructions" | codex "${codex_args[@]}" \
     --model "$review_model" \
-    --config "model_reasoning_effort=$review_reasoning" \
+    "${effort_args[@]}" \
     - 2>&1 1>&3 3>&- | relay_stderr >&2; } 3>&1

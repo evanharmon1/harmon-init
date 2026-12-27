@@ -5,7 +5,7 @@
 // Invoked by test-dev-flow-exit.sh; see ai/schemas/README.md for the
 // fixture directory layout this reads.
 
-import { readFileSync, existsSync, readdirSync, mkdtempSync, rmSync, mkdirSync, copyFileSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync, mkdtempSync, rmSync, mkdirSync, copyFileSync, cpSync, symlinkSync, writeFileSync, chmodSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import os from "node:os";
@@ -74,8 +74,8 @@ function buildArgs(invoke, dir) {
   return args;
 }
 
-function run(script, args) {
-  const result = spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
+function run(script, args, options = {}) {
+  const result = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", ...options });
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
@@ -323,9 +323,8 @@ function runExitFixture(name, dir) {
   if (!expected) return report(name, false, "missing expected.json");
 
   if (!invoke.stage) return report(name, false, "invoke.json has no stage");
-  // dev-flow-exit.mjs deliberately takes no --registry/--task-targets — see
-  // its own header comment: exit computation reads the already-resolved
-  // policy shape, which never depends on registry/Taskfile cross-validation.
+  // The engine takes a registry only for a run's added finders, so a fixture
+  // that needs one names it in invoke.json; a registry.json alone is not passed.
   const args = [
     "--run", path.join(dir, "run"),
     "--stage", invoke.stage,
@@ -469,19 +468,22 @@ function checkExitCode(expected, actual, status) {
 // whatever devflow-policy.mjs + lib/toml-lite.mjs the
 // repository currently ships — never a copy committed under
 // ai/schemas/fixtures/, so a --closure fixture can never drift from the
-// real reader (see reader-self-modification-boundary/README.md).
-function buildTrustedClosure() {
+// real reader (see reader-self-modification-boundary/README.md). `layout` is
+// the directory the readers sit in below the closure; the default is the one
+// the two committed --closure fixtures cover on purpose.
+function buildTrustedClosure(layout = "scripts") {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "devflow-closure-"));
-  mkdirSync(path.join(tmp, "scripts", "lib"), { recursive: true });
-  copyFileSync(path.join(SCRIPTS_DIR, "devflow-policy.mjs"), path.join(tmp, "scripts", "devflow-policy.mjs"));
-  copyFileSync(path.join(SCRIPTS_DIR, "dev-flow-exit.mjs"), path.join(tmp, "scripts", "dev-flow-exit.mjs"));
-  copyFileSync(path.join(SCRIPTS_DIR, "lib", "toml-lite.mjs"), path.join(tmp, "scripts", "lib", "toml-lite.mjs"));
+  const dir = path.join(tmp, layout);
+  mkdirSync(path.join(dir, "lib"), { recursive: true });
+  copyFileSync(path.join(SCRIPTS_DIR, "devflow-policy.mjs"), path.join(dir, "devflow-policy.mjs"));
+  copyFileSync(path.join(SCRIPTS_DIR, "dev-flow-exit.mjs"), path.join(dir, "dev-flow-exit.mjs"));
+  copyFileSync(path.join(SCRIPTS_DIR, "lib", "toml-lite.mjs"), path.join(dir, "lib", "toml-lite.mjs"));
   // The exit engine's other deferred import (harmon-devkit#1239); a real
   // caller materializes the whole asset directory, so it is always there.
-  copyFileSync(path.join(SCRIPTS_DIR, "lib", "cap-authorizations.mjs"), path.join(tmp, "scripts", "lib", "cap-authorizations.mjs"));
-  copyFileSync(path.join(SCRIPTS_DIR, "lib", "integration-finder-requirements.mjs"), path.join(tmp, "scripts", "lib", "integration-finder-requirements.mjs"));
+  copyFileSync(path.join(SCRIPTS_DIR, "lib", "cap-authorizations.mjs"), path.join(dir, "lib", "cap-authorizations.mjs"));
+  copyFileSync(path.join(SCRIPTS_DIR, "lib", "integration-finder-requirements.mjs"), path.join(dir, "lib", "integration-finder-requirements.mjs"));
   // The directive replay (harmon-devkit#1008), another deferred import.
-  copyFileSync(path.join(SCRIPTS_DIR, "lib", "directives.mjs"), path.join(tmp, "scripts", "lib", "directives.mjs"));
+  copyFileSync(path.join(SCRIPTS_DIR, "lib", "directives.mjs"), path.join(dir, "lib", "directives.mjs"));
   return tmp;
 }
 
@@ -557,6 +559,454 @@ function runPolicyFixture(name, dir) {
   report(name, !problem, problem);
 }
 
+// ---------------------------------------------------------------------------
+// The --closure probe itself (harmon-devkit#1113), for both entrypoints.
+// ---------------------------------------------------------------------------
+
+// Where a reader may sit below a closure, first match first. Written out here
+// and never read from the code under test: a layout dropped from a reader's
+// own list has to fail these cases, not shorten them.
+const CLOSURE_LAYOUTS = [
+  ".",
+  "assets",
+  "ai/skills/universal/dev-flow-support/assets",
+  ".claude/skills/dev-flow-support/assets",
+  ".agents/skills/dev-flow-support/assets",
+  "scripts",
+];
+
+const PROBE_FIXTURE = path.join(FIXTURES_DIR, "reader-entry-poisoned-sibling-never-executes");
+const PROBE_POLICY = path.join(PROBE_FIXTURE, "policy.toml");
+const PROBE_ENTRYPOINTS = [
+  { script: POLICY_SCRIPT, args: ["resolve", "--policy", PROBE_POLICY, "--json"] },
+  {
+    script: EXIT_SCRIPT,
+    args: [
+      "--run", path.join(PROBE_FIXTURE, "run"), "--stage", "review", "--policy", PROBE_POLICY,
+      "--current-head", "01".repeat(20), "--json",
+      "--validator", path.join(SCRIPTS_DIR, "validate-result-schemas.mjs"),
+    ],
+  },
+];
+
+// Each case gets a scratch root of its own: `closure` is handed to the reader,
+// `outside` holds stubs that only a followed link can reach. A stub announces
+// itself on stdout, so "it did not run" is asserted, not inferred. A probe that
+// hangs ends after 20 seconds with no exit status, which fails its case.
+function probeCase(name, { script, args }, body) {
+  // Resolved, because the probe names resolved paths in its refusals.
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "devflow-probe-")));
+  const tool = path.basename(script, ".mjs");
+  const at = (rel) => path.join(root, rel);
+  const put = (rel, content) => {
+    mkdirSync(path.dirname(at(rel)), { recursive: true });
+    writeFileSync(at(rel), content);
+  };
+  const link = (rel, target) => {
+    mkdirSync(path.dirname(at(rel)), { recursive: true });
+    symlinkSync(target, at(rel));
+  };
+  const stub = (rel, label) => put(rel, `console.log("STUB ${label}");\n`);
+  const probe = (closure, ...extra) => run(script, [...args, "--closure", closure, ...extra], { timeout: 20_000 });
+  mkdirSync(at("closure"));
+  stub(`outside/${tool}.mjs`, "outside");
+  let problem;
+  try {
+    problem = body({ reader: `${tool}.mjs`, tool, args, script, at, put, link, stub, probe });
+  } catch (err) {
+    problem = err.message;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  report(`closure-probe/${tool}: ${name}`, !problem, problem);
+}
+
+const describeRun = (r) => `exit ${r.status}, stdout ${JSON.stringify(r.stdout.slice(0, 200))}, stderr ${JSON.stringify(r.stderr.slice(0, 400))}`;
+
+// A refusal exits 1, says exactly this, and ran nothing.
+function refusalProblem(tool, what, r) {
+  const wanted = `${tool}: ${what}; a closure-resident path must be a regular file\n`;
+  return r.status === 1 && r.stdout === "" && r.stderr === wanted ? null : `expected only ${JSON.stringify(wanted)}, got ${describeRun(r)}`;
+}
+
+function stubProblem(label, r) {
+  return r.status === 0 && r.stdout === `STUB ${label}\n` ? null : `expected the ${label} stub to run, got ${describeRun(r)}`;
+}
+
+function runClosureProbeCases() {
+  // The entrypoints cannot share a module: one that ran before delegation
+  // would be the branch's own code. So the two texts are compared instead.
+  const probeText = (script) => {
+    const found = /^const CLOSURE_READER_PATHS = [^]*?^\];$|^function probeClosure[^]*?^}$/gm;
+    return (readFileSync(script, "utf8").match(found) ?? []).join("\n").replaceAll(path.basename(script), "READER");
+  };
+  const [policyText, exitText] = [POLICY_SCRIPT, EXIT_SCRIPT].map(probeText);
+  report(
+    "closure-probe: both entrypoints carry the same layouts and the same probe",
+    policyText === exitText && policyText.includes("function probeClosure("),
+    "CLOSURE_READER_PATHS or probeClosure differs between devflow-policy.mjs and dev-flow-exit.mjs, or is missing",
+  );
+
+  for (const entry of PROBE_ENTRYPOINTS) {
+    probeCase("refuses a reader that is a link", entry, ({ reader, tool, at, link, probe }) => {
+      link(`closure/${reader}`, at(`outside/${reader}`));
+      return refusalProblem(tool, `${at(`closure/${reader}`)} is a symlink`, probe(at("closure")));
+    });
+    probeCase("refuses a link before it reads the candidate for a flag it supports", entry, ({ reader, tool, at, link, probe }) => {
+      link(`closure/${reader}`, at(`outside/${reader}`));
+      return refusalProblem(tool, `${at(`closure/${reader}`)} is a symlink`, probe(at("closure"), "--merge-base-policy-absent"));
+    });
+    probeCase("refuses a linked lib/ beside a regular reader", entry, ({ reader, tool, at, put, link, stub, probe }) => {
+      put(`closure/${reader}`, 'import "./lib/helper.mjs";\n');
+      stub("outside/lib/helper.mjs", "outside lib");
+      link("closure/lib", at("outside/lib"));
+      return refusalProblem(tool, `${at("closure/lib")} is a symlink`, probe(at("closure")));
+    });
+    probeCase("refuses a linked file inside lib/", entry, ({ reader, tool, at, put, link, stub, probe }) => {
+      put(`closure/${reader}`, 'import "./lib/helper.mjs";\n');
+      stub("outside/lib/helper.mjs", "outside lib");
+      link("closure/lib/helper.mjs", at("outside/lib/helper.mjs"));
+      return refusalProblem(tool, `${at("closure/lib/helper.mjs")} is a symlink`, probe(at("closure")));
+    });
+    probeCase("refuses a linked schema", entry, ({ reader, tool, at, put, link, stub, probe }) => {
+      stub(`closure/${reader}`, "closure");
+      put("outside/run.schema.json", "{}\n");
+      link("closure/schemas/run.schema.json", at("outside/run.schema.json"));
+      return refusalProblem(tool, `${at("closure/schemas/run.schema.json")} is a symlink`, probe(at("closure")));
+    });
+    if (entry.script === EXIT_SCRIPT) {
+      probeCase("refuses a linked devflow-policy.mjs beside the engine", entry, ({ reader, tool, at, put, link, stub, probe }) => {
+        put(`closure/${reader}`, 'import "./devflow-policy.mjs";\n');
+        stub("outside/devflow-policy.mjs", "outside policy reader");
+        link("closure/devflow-policy.mjs", at("outside/devflow-policy.mjs"));
+        return refusalProblem(tool, `${at("closure/devflow-policy.mjs")} is a symlink`, probe(at("closure")));
+      });
+    }
+    probeCase("refuses a linked lib/ at a layout that is not the first", entry, ({ reader, tool, at, put, link, stub, probe }) => {
+      put(`closure/scripts/${reader}`, 'import "./lib/helper.mjs";\n');
+      stub("outside/lib/helper.mjs", "outside lib");
+      link("closure/scripts/lib", at("outside/lib"));
+      return refusalProblem(tool, `${at("closure/scripts/lib")} is a symlink`, probe(at("closure")));
+    });
+    probeCase("refuses a link below the reader that stays inside the closure", entry, ({ reader, tool, at, put, link, stub, probe }) => {
+      put(`closure/${reader}`, 'import "./lib/helper.mjs";\n');
+      stub("closure/other/helper.mjs", "inside helper");
+      link("closure/lib/helper.mjs", "../other/helper.mjs");
+      return refusalProblem(tool, `${at("closure/lib/helper.mjs")} is a symlink`, probe(at("closure")));
+    });
+    probeCase("refuses links that lead back to their own directory", entry, ({ reader, tool, at, link, stub, probe }) => {
+      stub(`closure/${reader}`, "closure");
+      link("closure/loop-a", ".");
+      link("closure/loop-b", ".");
+      const r = probe(at("closure"));
+      const problems = ["loop-a", "loop-b"].map((name) => refusalProblem(tool, `${at(`closure/${name}`)} is a symlink`, r));
+      return problems.includes(null) ? null : problems[0];
+    });
+    probeCase("refuses a link to a directory it may not read", entry, ({ reader, tool, at, link, stub, probe }) => {
+      stub(`closure/${reader}`, "closure");
+      mkdirSync(at("outside/locked"));
+      link("closure/locked", at("outside/locked"));
+      chmodSync(at("outside/locked"), 0o000);
+      try {
+        return refusalProblem(tool, `${at("closure/locked")} is a symlink`, probe(at("closure")));
+      } finally {
+        chmodSync(at("outside/locked"), 0o700);
+      }
+    });
+    probeCase("refuses a fifo in the reader's place", entry, ({ reader, tool, at, probe }) => {
+      const made = spawnSync("mkfifo", [at(`closure/${reader}`)], { encoding: "utf8" });
+      if (made.status !== 0) return `mkfifo failed: ${made.error?.message ?? made.stderr}`;
+      return refusalProblem(tool, `${at(`closure/${reader}`)} is not a regular file`, probe(at("closure")));
+    });
+    probeCase("refuses a layout it cannot look at, here behind a link loop", entry, ({ reader, tool, at, link, stub, probe }) => {
+      link("closure/.claude/skills", "skills");
+      stub(`closure/scripts/${reader}`, "later layout");
+      const r = probe(at("closure"));
+      return r.status === 1 && r.stdout === "" && r.stderr.startsWith(`${tool}: ELOOP: `) ? null : `expected an ELOOP refusal, got ${describeRun(r)}`;
+    });
+    probeCase("refuses a dangling link instead of taking a later layout", entry, ({ reader, tool, at, link, stub, probe }) => {
+      link(`closure/${reader}`, at("nowhere"));
+      stub(`closure/scripts/${reader}`, "later layout");
+      return refusalProblem(tool, `${at(`closure/${reader}`)} is a symlink`, probe(at("closure")));
+    });
+    probeCase("refuses a candidate that is a directory", entry, ({ reader, tool, at, stub, probe }) => {
+      stub(`closure/${reader}/index.mjs`, "directory");
+      return refusalProblem(tool, `${at(`closure/${reader}`)} is not a regular file`, probe(at("closure")));
+    });
+    probeCase("refuses a reader reached through a directory link that leaves the closure", entry, ({ reader, tool, at, link, stub, probe }) => {
+      stub(`outside/skills/dev-flow-support/assets/${reader}`, "outside tree");
+      link("closure/.claude/skills", at("outside/skills"));
+      const found = at(`closure/.claude/skills/dev-flow-support/assets/${reader}`);
+      return refusalProblem(tool, `${found} resolves outside ${at("closure")}`, probe(at("closure")));
+    });
+    probeCase("refuses a tree outside the closure before it walks that tree", entry, ({ reader, tool, at, link, stub, probe }) => {
+      stub(`outside/skills/dev-flow-support/assets/${reader}`, "outside tree");
+      link("outside/skills/dev-flow-support/assets/another-link", at("nowhere"));
+      link("closure/.claude/skills", at("outside/skills"));
+      const found = at(`closure/.claude/skills/dev-flow-support/assets/${reader}`);
+      return refusalProblem(tool, `${found} resolves outside ${at("closure")}`, probe(at("closure")));
+    });
+    // One path, two readings. The file system follows `hop` before it goes up
+    // and arrives below x/. Node up to 24 goes up first and arrives elsewhere;
+    // Node 26 reads the path as the file system does. What is checked has to be
+    // what Node starts, so these cases ask the running Node where it arrives and
+    // take the expected result from that, never from a version number.
+    const readings = (at, rel, fileSystem, upFirst) => {
+      const native = realpathSync.native(at(rel));
+      const node = realpathSync(at(rel));
+      if (native !== at(fileSystem) || ![native, at(upFirst)].includes(node)) {
+        throw new Error(`the case is not set up: the file system arrives at ${native}, Node at ${node}`);
+      }
+      return { started: node === native ? fileSystem : upFirst, differ: node !== native };
+    };
+    // The bad file goes to the place that Node starts. Where the readings differ,
+    // a clean reader lies at the other place, for a probe that looks there.
+    const twoReadings = ({ reader, at, put, link }, clean = 'console.log("STUB the place Node does not start");\n') => {
+      const [fileSystem, upFirst] = ["closure/x", "closure/.claude"].map((dir) => `${dir}/elsewhere/dev-flow-support/assets`);
+      for (const dir of ["closure/x/y", fileSystem, upFirst]) put(`${dir}/README`, "");
+      link("closure/.claude/hop", "../x/y");
+      link("closure/.claude/skills", "hop/../elsewhere");
+      const found = readings(at, "closure/.claude/skills/dev-flow-support/assets", fileSystem, upFirst);
+      if (found.differ) put(`${fileSystem}/${reader}`, clean);
+      return found;
+    };
+    probeCase("refuses a linked reader at the place that Node starts", entry, (c) => {
+      const { started } = twoReadings(c);
+      c.link(`${started}/${c.reader}`, c.at(`outside/${c.reader}`));
+      return refusalProblem(c.tool, `${c.at(`${started}/${c.reader}`)} is a symlink`, c.probe(c.at("closure")));
+    });
+    probeCase("refuses a linked lib/ at the place that Node starts", entry, (c) => {
+      const { started } = twoReadings(c);
+      c.put(`${started}/${c.reader}`, 'import "./lib/helper.mjs";\n');
+      c.stub("outside/lib/helper.mjs", "outside lib");
+      c.link(`${started}/lib`, c.at("outside/lib"));
+      return refusalProblem(c.tool, `${c.at(`${started}/lib`)} is a symlink`, c.probe(c.at("closure")));
+    });
+    // With one reading, a missing reader is an ordinary layout that is not there.
+    probeCase("takes no later layout when only the place that Node starts has no reader", entry, (c) => {
+      const { started, differ } = twoReadings(c);
+      c.stub(`closure/scripts/${c.reader}`, "later layout");
+      const r = c.probe(c.at("closure"));
+      return differ ? refusalProblem(c.tool, `${c.at(`${started}/${c.reader}`)} is not a regular file`, r) : stubProblem("later layout", r);
+    });
+    probeCase("checks the flags a reader supports in the file that Node starts", entry, (c) => {
+      const { started } = twoReadings(c, "// merge-base-policy-absent\n");
+      c.stub(`${started}/${c.reader}`, "a reader without the flag");
+      const r = c.probe(c.at("closure"), "--merge-base-policy-absent");
+      return r.status === 1 && r.stdout === "" && r.stderr.includes("predates --merge-base-policy-absent") ? null : `expected the flag refusal, got ${describeRun(r)}`;
+    });
+    probeCase("runs the closure that the caller filled, or refuses when Node reads its path as another", entry, ({ reader, tool, at, put, link, stub, probe }) => {
+      put("x/y/README", "");
+      stub(`x/closure/scripts/${reader}`, "the closure the caller filled");
+      stub(`closure/scripts/${reader}`, "another closure");
+      link("hop", "x/y");
+      link("given", "hop/../closure");
+      const { differ } = readings(at, "given", "x/closure", "closure");
+      const r = probe(at("given"));
+      return differ ? refusalProblem(tool, `${at(`given/scripts/${reader}`)} resolves outside ${at("given")}`, r) : stubProblem("the closure the caller filled", r);
+    });
+    // Root may search any directory, so this refusal cannot be provoked there.
+    if (process.getuid?.() !== 0) {
+      probeCase("refuses a layout it may not search instead of taking a later one", entry, ({ reader, tool, at, stub, probe }) => {
+        stub(`closure/assets/${reader}`, "locked layout");
+        stub(`closure/scripts/${reader}`, "later layout");
+        chmodSync(at("closure/assets"), 0o000);
+        try {
+          const r = probe(at("closure"));
+          return r.status === 1 && r.stdout === "" && r.stderr.startsWith(`${tool}: EACCES: `) ? null : `expected an EACCES refusal, got ${describeRun(r)}`;
+        } finally {
+          chmodSync(at("closure/assets"), 0o700);
+        }
+      });
+    }
+
+    // The link's target is a directory that no layout names: skipping the link
+    // would find no reader at all.
+    probeCase("accepts a directory link that stays inside the closure", entry, ({ reader, at, link, stub, probe }) => {
+      stub(`closure/elsewhere/dev-flow-support/assets/${reader}`, "inside");
+      link("closure/.claude/skills", "../elsewhere");
+      return stubProblem("inside", probe(at("closure")));
+    });
+    probeCase("accepts an inside link to a directory whose name starts with two dots", entry, ({ reader, at, link, stub, probe }) => {
+      stub(`closure/..real/dev-flow-support/assets/${reader}`, "..real");
+      link("closure/.claude/skills", "../..real");
+      return stubProblem("..real", probe(at("closure")));
+    });
+    for (const name of ["ai", ".claude"]) {
+      probeCase(`takes a later layout when ${name} is a regular file`, entry, ({ reader, at, put, stub, probe }) => {
+        put(`closure/${name}`, "");
+        stub(`closure/scripts/${reader}`, "later layout");
+        return stubProblem("later layout", probe(at("closure")));
+      });
+    }
+    probeCase("takes a later layout when .claude/skills is a link to nothing", entry, ({ reader, at, link, stub, probe }) => {
+      link("closure/.claude/skills", at("nowhere"));
+      stub(`closure/scripts/${reader}`, "later layout");
+      return stubProblem("later layout", probe(at("closure")));
+    });
+    probeCase("accepts a closure path that is itself a link", entry, ({ reader, at, link, stub, probe }) => {
+      stub(`closure/scripts/${reader}`, "linked closure");
+      link("given", "closure");
+      return stubProblem("linked closure", probe(at("given")));
+    });
+    probeCase("accepts a closure below a linked temporary directory", entry, ({ reader, at, link, stub, probe }) => {
+      stub(`closure/scripts/${reader}`, "linked parent");
+      link("tmp-link", at("."));
+      return stubProblem("linked parent", probe(at("tmp-link/closure")));
+    });
+
+    probeCase("takes the first layout that has a reader", entry, ({ reader, at, stub, probe }) => {
+      for (const layout of CLOSURE_LAYOUTS) stub(path.join("closure", layout, reader), layout);
+      for (const layout of CLOSURE_LAYOUTS) {
+        const problem = stubProblem(layout, probe(at("closure")));
+        if (problem) return problem;
+        rmSync(at(path.join("closure", layout, reader)));
+      }
+      const none = probe(at("closure"));
+      return none.status === 1 && none.stderr.includes("the reader must land on the merge base") ? null : `with no reader left: ${describeRun(none)}`;
+    });
+
+    // The real reader answers as it does without --closure. A line put at the
+    // top of the closure's copy proves that this copy gave the answer.
+    const direct = run(entry.script, entry.args);
+    const sameAnswer = (r) => r.status === direct.status && r.stdout === direct.stdout && direct.stdout.startsWith("{");
+    for (const layout of CLOSURE_LAYOUTS) {
+      probeCase(`runs the real reader at ${layout}`, entry, ({ reader, probe }) => {
+        const closure = buildTrustedClosure(layout);
+        try {
+          const copy = path.join(closure, layout, reader);
+          writeFileSync(copy, readFileSync(copy, "utf8").replace("\n", '\nconsole.error("CLOSURE COPY RAN");\n'));
+          const r = probe(closure);
+          return sameAnswer(r) && r.stderr.includes("CLOSURE COPY RAN\n") ? null : describeRun(r);
+        } finally {
+          rmSync(closure, { recursive: true, force: true });
+        }
+      });
+    }
+    probeCase("accepts the package's own assets directory", entry, ({ probe }) => {
+      const r = probe(SCRIPTS_DIR);
+      return sameAnswer(r) ? null : describeRun(r);
+    });
+  }
+}
+
+// A run's added finders against the registry (harmon-devkit#831). Every case
+// starts from a run that converges, so an unchecked finder shows as exit 20.
+// `flag` adds the finder on the command line, `persisted` in run.json alone.
+function runSelectionCases() {
+  const root = mkdtempSync(path.join(os.tmpdir(), "devflow-selection-"));
+  const json = (name, value) => {
+    const file = path.join(root, name);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify(value));
+    return file;
+  };
+  const registry = json("registry.json", {
+    finders: [
+      { slug: "copilot-verification", surface: "local-cli", stages: ["review"] },
+      { slug: "good", surface: "local-cli", kind: "cli", role: "challenger", stages: ["challenge"] },
+      { slug: "wrong-surface", surface: "pr-cloud" },
+      { slug: "wrong-kind", surface: "local-cli", kind: "pr" },
+      { slug: "wrong-role", surface: "local-cli", kind: "cli", role: "reviewer" },
+      { slug: "wrong-stage", surface: "local-cli", stages: ["review"] },
+    ],
+  });
+  // Allows every finder the cases add, so that using it by mistake is a pass.
+  const lax = json("lax.json", {
+    finders: ["copilot-verification", "good", "ghost", "wrong-surface", "wrong-kind", "wrong-role", "wrong-stage"].map((slug) => ({ slug, surface: "local-cli" })),
+  });
+  const malformed = json("malformed.json", { finders: {} });
+  const sources = {
+    review: { dir: path.join(FIXTURES_DIR, "copilot-only-round"), configured: { challenge: "copilot-adversarial", review: "copilot-verification" } },
+    integration: { dir: path.join(FIXTURES_DIR, "integration-p2-only-pair-converges"), configured: { integration: "codex-cli" } },
+  };
+  // invocation HOW SLUG — the engine's arguments for one added finder. `entry`
+  // overrides fields of the persisted record.
+  let runs = 0;
+  const invocation = (how, slug, { at = "review", stage = at === "review" ? "challenge" : at, entry = {} } = {}) => {
+    const { dir, configured } = sources[at];
+    let runDir = path.join(dir, "run");
+    if (how === "persisted") {
+      const copy = path.join(root, `run-${++runs}`);
+      cpSync(runDir, copy, { recursive: true });
+      const record = readJsonIfExists(path.join(copy, "run.json"));
+      record.finder_selection = [{ stage, configured: [configured[stage]], requested: [slug], effective: [configured[stage], slug], ...entry }];
+      writeFileSync(path.join(copy, "run.json"), JSON.stringify(record));
+      runDir = copy;
+    }
+    const args = ["--run", runDir, "--stage", at, "--policy", path.join(dir, "policy.toml"), "--json"];
+    if (at === "review") args.push("--current-head", "0101010101010101010101010101010101010101");
+    if (how === "flag") args.push("--add-finder", `${stage}:${slug}`);
+    return args;
+  };
+  const check = (name, args, problemOf) => {
+    const r = run(EXIT_SCRIPT, args, { timeout: 20_000 });
+    const problem = problemOf(r);
+    report(`selection: ${name}`, !problem, problem && `${problem}: ${describeRun(r)}`);
+  };
+  const refusal = (text) => (r) =>
+    r.status === 1 && r.stdout === "" && r.stderr === `dev-flow-exit: policy fails cross-validation: ${text}\n` ? null : `expected the refusal ${JSON.stringify(text)}`;
+  const failure = (text) => (r) => (r.status === 1 && r.stdout === "" && r.stderr.includes(text) ? null : `expected exit 1 naming ${JSON.stringify(text)}`);
+  const converged = (r) => (r.status === 20 && JSON.parse(r.stdout).outcome === "converged" ? null : "expected a converged verdict");
+  const unusedFlag = "; --registry does not count under a merge base, pass --merge-base-registry";
+  const unchecked = (why, hint = "") => (r) => {
+    if (r.status !== 2) return "expected exit 2";
+    const body = JSON.parse(r.stdout);
+    return body.outcome === "indeterminate" && body.code === "finder-selection-unchecked" && body.reason === `${why} — per-run finder additions could not be checked${hint}` ? null : `expected an unchecked selection: ${why}`;
+  };
+
+  try {
+    for (const [slug, why] of [
+      ["ghost", 'adds unknown finder "ghost"'],
+      ["wrong-surface", "whose surface is pr-cloud, on a pre-PR stage"],
+      ["wrong-kind", 'whose kind "pr" and role'],
+      ["wrong-role", 'whose kind "cli" and role "reviewer" cannot run here'],
+      ["wrong-stage", "whose registry entry permits only stage(s) review"],
+    ]) {
+      // The reader's own words for the same request are what the engine must say.
+      const resolved = run(POLICY_SCRIPT, ["resolve", "--policy", path.join(sources.review.dir, "policy.toml"), "--registry", registry, "--add-finder", `challenge:${slug}`, "--json"]);
+      const text = resolved.status === 1 ? JSON.parse(resolved.stdout).cross_validation.errors.find((e) => e.includes(slug) && e.includes(why)) : undefined;
+      report(`selection: the reader refuses ${slug}`, text !== undefined, describeRun(resolved));
+      for (const how of ["flag", "persisted"]) check(`${how}, ${slug}`, [...invocation(how, slug), "--registry", registry], refusal(text));
+    }
+    for (const how of ["flag", "persisted"]) {
+      const added = (slug, options) => invocation(how, slug, options);
+      const governed = ["--merge-base-policy", path.join(sources.review.dir, "policy.toml")];
+      check(`${how}, a finder the registry allows`, [...added("good"), "--registry", registry], converged);
+      check(`${how}, no registry`, added("good"), unchecked("no registry was supplied"));
+      check(`${how}, a registry of the wrong shape`, [...added("good"), "--registry", malformed], unchecked("the registry is malformed"));
+      check(`${how}, a registry that cannot be read`, [...added("good"), "--registry", path.join(root, "absent.json")], failure("could not read/parse the registry"));
+      check(`${how}, only the branch's registry under a merge base`, [...added("ghost"), ...governed, "--registry", lax], unchecked("no registry was supplied", unusedFlag));
+      check(`${how}, only the branch's registry, merge base without a policy`, [...added("ghost"), "--merge-base-policy-absent", "--registry", lax], unchecked("no registry was supplied", unusedFlag));
+      check(`${how}, the merge base's registry governs`, [...added("ghost"), ...governed, "--registry", lax, "--merge-base-registry", registry], refusal('[stage.challenge] per-run selection adds unknown finder "ghost"'));
+      check(`${how}, the registries swapped`, [...added("ghost"), ...governed, "--registry", registry, "--merge-base-registry", lax], converged);
+      check(`${how}, at the integration stage`, [...added("ghost", { at: "integration" }), "--registry", registry], refusal('[stage.integration] per-run selection adds unknown finder "ghost"'));
+      check(`${how}, at the integration stage without a registry`, added("ghost", { at: "integration" }), unchecked("no registry was supplied"));
+      // Nothing was added, so a registry that is not there must not matter.
+      check(`${how}, a configured finder again`, added("copilot-adversarial", { entry: { effective: ["copilot-adversarial"] } }), converged);
+      check(`${how}, a configured finder again, the registry unread`, [...added("copilot-adversarial", { entry: { effective: ["copilot-adversarial"] } }), "--registry", path.join(root, "absent.json")], converged);
+
+      // Today's engines name the registry flag in a comment and ignore it.
+      const closure = path.join(root, `closure-${how}`);
+      mkdirSync(closure);
+      writeFileSync(path.join(closure, "dev-flow-exit.mjs"), '// --add-finder --select-finder finder_selection\n// No --registry / --merge-base-registry here.\nconsole.log("OLD ENGINE RAN");\n');
+      check(`${how}, a closure engine without the check`, [...added("ghost"), "--registry", registry, "--closure", closure], failure("does not check added finders against the registry"));
+    }
+    check("a closure engine without the check still judges a run that added nothing", [...invocation("none"), "--closure", path.join(root, "closure-flag")], (r) =>
+      r.status === 0 && r.stdout === "OLD ENGINE RAN\n" ? null : "expected the closure engine to run");
+    // A repeated --run: the guard reads the run that the engine will judge.
+    const [clean, selecting] = [invocation("none").slice(0, 2), invocation("persisted", "ghost")];
+    const oldClosure = ["--closure", path.join(root, "closure-flag")];
+    check("a repeated --run, the last one adds a finder", [...clean, ...selecting, ...oldClosure], failure("does not check added finders against the registry"));
+    check("a repeated --run, the last one adds nothing", [...selecting, ...clean, ...oldClosure], (r) => (r.status === 0 && r.stdout === "OLD ENGINE RAN\n" ? null : "expected the closure engine to run"));
+    check("the record cannot call its added finder configured", [...invocation("persisted", "ghost", { entry: { configured: ["copilot-adversarial", "ghost"] } }), "--registry", registry], refusal('[stage.challenge] per-run selection adds unknown finder "ghost"'));
+    check("the record cannot leave its added finder unrequested", invocation("persisted", "ghost", { entry: { requested: [] } }), unchecked("no registry was supplied"));
+    check("a malformed request at the integration stage", [...invocation("none", "", { at: "integration" }), "--add-finder", "nonsense"], failure('--add-finder expects <stage>:<finder-slug>, got "nonsense"'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 function main() {
   if (!existsSync(FIXTURES_DIR)) {
     console.error(`no fixtures directory at ${FIXTURES_DIR}`);
@@ -571,6 +1021,8 @@ function main() {
       runPolicyFixture(name, dir);
     }
   }
+  runClosureProbeCases();
+  runSelectionCases();
   console.log(`\n${passes} passed, ${failures} failed`);
   process.exit(failures > 0 ? 1 : 0);
 }

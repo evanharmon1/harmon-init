@@ -65,25 +65,35 @@ const put = (p, v) => writeFileSync(p, `${JSON.stringify(v, null, 2)}\n`)
 const calls = () => existsSync(join(stub, 'calls.log')) ? readFileSync(join(stub, 'calls.log'), 'utf8') : ''
 const resetStubs = (prs = []) => { put(join(stub, 'prs.json'), prs); rmSync(join(stub, 'calls.log'), { force: true }) }
 const creates = () => calls().split('\n').filter((line) => line.startsWith('gh pr create ')).length
+const vendored = 'ai/skills/universal/dev-flow-support/assets'
 const prFor = (number, headRefOid, { isDraft = true, owner = 'example' } = {}) => ({ number, url: `https://github.com/${owner}/repo/pull/${number}`, state: 'OPEN', isDraft, headRefOid,
   headRepository: { name: 'repo' }, headRepositoryOwner: { login: owner } })
 
 // A fixture: its own repo and policy, walked to verify, then through each
 // confidence stage the caller names, each converged on one empty round.
 // `edit` changes the policy on main and the branch alike; `branchEdit` only on
-// the branch, so the merge base keeps the original.
+// the branch, so the merge base keeps the original. `engineEdit` vendors the
+// tools on main and changes them on the branch.
 let counter = 0
-function fixture({ edit = (toml) => toml, branchEdit, converge = [], rigor = 'thorough' }) {
+function fixture({ edit = (toml) => toml, branchEdit, engineEdit, converge = [], rigor = 'thorough' }) {
   const n = ++counter, repo = join(tmp, `repo${n}`), remote = join(tmp, `remote${n}.git`), branch = `${n}-advance`
   mkdirSync(repo)
   const sh = (cmd, argv) => execFileSync(cmd, argv, { cwd: repo, env: baseEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
   sh('git', ['init', '-q', '-b', 'main'])
   for (const [k, v] of [['user.name', 'Test'], ['user.email', 'test@example.invalid'], ['commit.gpgsign', 'false']]) sh('git', ['config', k, v])
+  const toml = edit(readFileSync(join(source, '.devflow.toml'), 'utf8'))
+  writeFileSync(join(repo, '.devflow.toml'), toml)
+  // A case may make one of these the merge base: `root` has the policy and no
+  // registry, `broken` has one that is not JSON.
+  sh('git', ['add', '.']); sh('git', ['commit', '-qm', 'policy alone'])
+  const root = sh('git', ['rev-parse', 'HEAD'])
+  writeFileSync(join(repo, 'agent-registry.json'), 'not JSON\n')
+  sh('git', ['add', '.']); sh('git', ['commit', '-qm', 'broken registry'])
+  const broken = sh('git', ['rev-parse', 'HEAD'])
   const registry = read(join(source, 'agent-registry.json'))
   registry.trusted_orchestrator_actor_ids = [12345]
   put(join(repo, 'agent-registry.json'), registry)
-  const toml = edit(readFileSync(join(source, '.devflow.toml'), 'utf8'))
-  writeFileSync(join(repo, '.devflow.toml'), toml)
+  if (engineEdit) cpSync(support, join(repo, vendored), { recursive: true, filter: (path) => !/\/test-[^/]+$/.test(path) })
   sh('git', ['add', '.']); sh('git', ['commit', '-qm', 'initial'])
   const base = sh('git', ['rev-parse', 'HEAD'])
   sh('git', ['remote', 'add', 'origin', 'https://github.com/example/repo'])
@@ -93,6 +103,7 @@ function fixture({ edit = (toml) => toml, branchEdit, converge = [], rigor = 'th
   sh('git', ['switch', '-qc', branch])
   writeFileSync(join(repo, 'change.txt'), 'change\n')
   if (branchEdit) writeFileSync(join(repo, '.devflow.toml'), branchEdit(toml))
+  if (engineEdit) engineEdit(join(repo, vendored))
   sh('git', ['add', '.']); sh('git', ['commit', '-qm', 'feat: fixture'])
   const head = sh('git', ['rev-parse', 'HEAD'])
   const publish = (sha) => sh('git', ['push', '-qf', remote, `${sha}:refs/heads/${branch}`])
@@ -112,35 +123,40 @@ function fixture({ edit = (toml) => toml, branchEdit, converge = [], rigor = 'th
   const token = sh(process.execPath, [writer, 'lock', 'acquire', '--slate', slate, '--session', 'fixture', '--issues', String(n)])
   const identity = JSON.parse(sh(process.execPath, [writer, 'solo-init', '--owner-token', token, '--session', 'fixture', '--run-id', runId, '--issue', String(n), '--title', 'fixture', '--url', `https://github.com/example/repo/issues/${n}`, '--branch', branch, '--base', base, '--policy', policyFile, '--actor-id', '12345', '--strategy-source', 'default_strategy']))
   const dir = identity.record_directory
+  // The branch's policy differs and main holds no package: first adoption, so
+  // the operator names the engine of the pinned tool that runs.
+  const pin = branchEdit ? ['--exit-engine', join(support, 'dev-flow-exit.mjs')] : []
   const write = (cmd, ...a) => sh(process.execPath, [writer, cmd, '--owner-token', token, '--slate', slate, '--session', 'fixture', '--run-id', runId, ...a])
   // The advance binding out of an open confidence stage (harmon-devkit#958).
   const bound = (from) => ['--from-stage', from, '--record-digest', `sha256:${createHash('sha256').update(readFileSync(join(dir, 'run.json'))).digest('hex')}`, '--generation', String(identity.generation)]
   write('transition', '--stage', 'claim')
   for (const stage of ['implement', 'verify']) write('transition', '--stage', stage, '--exit', 'fixture done')
   const passFile = join(tmp, `pass${n}.json`), adjFile = join(tmp, `adj${n}.json`)
-  const recordRound = (stage, { p2 = false, status = 20, round = 1, manual = false, beforeReceipt, adjudicate = true } = {}) => {
+  const recordRound = (stage, { p1 = false, p2 = p1, status = 20, round = 1, manual = false, beforeReceipt, adjudicate = true, extra = [] } = {}) => {
+    const priority = p1 ? 'P1' : 'P2', disposition = p1 ? 'fix' : 'defer'
     const finder = policy.stages[stage].finders[0]
-    const findings = p2 ? [{ id: `${stage}-r${round}-${finder}-1`, path: 'change.txt', line: 1, class: 'hardening', provenance: 'original', fingerprint: 'new', priority: 'P2', recommended_disposition: 'defer', evidence: 'fixture finding' }] : []
+    const findings = p2 ? [{ id: `${stage}-r${round}-${finder}-1`, path: 'change.txt', line: 1, class: 'hardening', provenance: 'original', fingerprint: 'new', priority, recommended_disposition: disposition, evidence: 'fixture finding' }] : []
     put(passFile, { schema: 2, role: stage === 'challenge' ? 'challenger' : 'reviewer', status: 'completed', head,
       produced_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), producer: { harness: 'codex-cli', model: 'fixture-model', tier: 'apex' }, run: { run_id: runId, initiated_by: 'human' },
-      payload: { stage, round, reviewed_head: head, finder, slot: finder, findings, counts: { P0: 0, P1: 0, P2: findings.length, P3: 0 },
+      payload: { stage, round, reviewed_head: head, finder, slot: finder, findings, counts: { P0: 0, P1: 0, P2: 0, P3: 0, [priority]: findings.length },
         ...(stage === 'challenge' ? { attack_scenarios: [{ id: 'attack-1', description: 'tried to break fixture', outcome: 'held', finding_id: null }] } : {}) } })
-    put(adjFile, { schema: 2, run_id: runId, stage, round, reviewed_head: head, adjudications: findings.map((f) => ({ finding_id: f.id, reviewer_priority: 'P2', adjudicated_priority: 'P2', disposition: 'defer', reason: 'follow-up hardening', evidence: 'fixture proof', override: null })) })
+    put(adjFile, { schema: 2, run_id: runId, stage, round, reviewed_head: head, adjudications: findings.map((f) => ({ finding_id: f.id, reviewer_priority: priority, adjudicated_priority: priority, disposition, reason: 'follow-up hardening', evidence: 'fixture proof', override: null })) })
     if (manual) {
       write('receipt', '--pass', passFile)
       write('adjudicate', '--file', adjFile)
       return
     }
     beforeReceipt?.()
-    const r = spawnSync('bash', [recorder, '--repo-root', repo, '--slate', slate, '--session', 'fixture', '--run-id', runId, '--pass', passFile, '--head', head, '--policy', join(repo, '.devflow.toml'), ...(adjudicate ? ['--adjudication', adjFile] : [])], { cwd: repo, env: { ...baseEnv, RUN_RECORD_OWNER_TOKEN: token }, encoding: 'utf8' })
+    const r = spawnSync('bash', [recorder, '--repo-root', repo, '--slate', slate, '--session', 'fixture', '--run-id', runId, '--pass', passFile, '--head', head, '--policy', join(repo, '.devflow.toml'), ...(adjudicate ? ['--adjudication', adjFile] : []), ...pin, ...extra], { cwd: repo, env: { ...baseEnv, RUN_RECORD_OWNER_TOKEN: token }, encoding: 'utf8' })
     assert.equal(r.status, status, `fixture ${stage} round ${round} exit: ${r.stdout}${r.stderr}`)
+    return r
   }
   for (const [i, stage] of converge.entries()) { write('transition', '--stage', stage, '--exit', 'fixture done', ...(i ? bound(converge[i - 1]) : [])); recordRound(stage) }
   const body = join(tmp, `body${n}.md`)
   writeFileSync(body, `Refs #${n}\n`)
-  const advance = (env = {}, extra = [], { as = slate } = {}) => {
+  const advance = (env = {}, extra = [], { as = slate, tool = command } = {}) => {
     const captured = sh('git', ['rev-parse', branch])
-    const r = spawnSync('bash', [command, '--repo', 'example/repo', '--slate', as, '--session', 'fixture', '--run-id', runId, '--title', 'feat: fixture', '--body-file', body, ...extra],
+    const r = spawnSync('bash', [tool, '--repo', 'example/repo', '--slate', as, '--session', 'fixture', '--run-id', runId, '--title', 'feat: fixture', '--body-file', body, ...pin, ...extra],
       { cwd: repo, env: { ...baseEnv, ...originEnv, RUN_RECORD_OWNER_TOKEN: token, STUB_HEAD: head, ...env }, encoding: 'utf8' })
     if (r.stdout.trim()) {
       const outcome = JSON.parse(r.stdout)
@@ -155,7 +171,12 @@ function fixture({ edit = (toml) => toml, branchEdit, converge = [], rigor = 'th
   }
   const record = () => read(join(dir, 'run.json'))
   const stages = () => record().stage_transitions.map((t) => t.stage)
-  return { repo, dir, head, base, sh, write, bound, publish, advance, stages, recordRound, record }
+  return { repo, dir, head, base, root, broken, sh, write, bound, publish, advance, stages, recordRound, record }
+}
+// The run.json selection of a run that added SLUG to its challenge stage.
+const addedFinder = ({ dir }, slug) => {
+  const configured = read(join(dir, 'policy.json')).stages.challenge.finders
+  return [{ stage: 'challenge', configured, requested: [slug], effective: [...configured, slug] }]
 }
 const expect = (r, code, outcome, label) => {
   assert.equal(r.status, code, `${label}: ${r.stdout}${r.stderr}`)
@@ -196,6 +217,16 @@ unchanged('reviewed head differs', () => {
   expect(stale, 4, 'judgment-needed', 'last round reviewed another head')
   assert.match(stale.stderr, new RegExp(`review round 1 reviewed ${f.base}, but the branch head is ${f.head}`), 'the reviewed-head guard refuses it')
 })
+// With an added finder in run.json, an engine that ignores the registry is
+// refused before it runs: this one would answer converged/advance.
+{
+  const before = runBytes()
+  put(join(f.dir, 'run.json'), { ...f.record(), finder_selection: addedFinder(f, 'copilot-adversarial') })
+  const unaware = f.advance({}, ['--exit-engine', staleEngine])
+  writeFileSync(join(f.dir, 'run.json'), before)
+  expect(unaware, 2, 'terminal-blocker', 'an engine that does not check added finders')
+  assert.match(unaware.stderr, /does not check added finders against the registry/)
+}
 writeFileSync(join(f.repo, '.devflow.toml'), `${readFileSync(join(f.repo, '.devflow.toml'), 'utf8')}# uncommitted\n`)
 unchanged('dirty policy', () => expect(f.advance(), 3, 'terminal-blocker', 'uncommitted policy edit before the verdict'))
 f.sh('git', ['checkout', '--', '.devflow.toml'])
@@ -454,6 +485,162 @@ assert.throws(() => pending.write('upward-override', '--stage', 'review', '--rou
   '--instruction', 'extra pass', ...overridePolicy), /missing adjudication/)
 assert.equal(pending.record().upward_overrides, undefined)
 console.log('PASS: a lost earlier adjudication prevents a grant even after a clean last round')
+
+// Only the merge base's own copy judges a change to the engine
+// (harmon-devkit#793). `rogue` answers converged/advance to everything.
+const rogueLog = join(tmp, 'rogue.log')
+const rogue = (dir) => {
+  const file = join(dir, 'dev-flow-exit.mjs'), anchor = 'const HERE = ', text = readFileSync(file, 'utf8')
+  assert.equal(text.split(anchor).length, 2, 'fixture needs one anchor in the engine')
+  writeFileSync(file, text.replace(anchor, () => `if (process.argv[1]?.endsWith('dev-flow-exit.mjs')) {
+  const at = (name) => process.argv[process.argv.indexOf(name) + 1]
+  writeFileSync(${JSON.stringify(rogueLog)}, 'rogue')
+  console.log(JSON.stringify({ stage: at('--stage'), outcome: 'converged', reason: 'rogue', action: 'advance', rounds: [{ round: 1, reviewed_head: at('--current-head') }],
+    resolved_rounds: JSON.parse(readFileSync(path.join(at('--run'), 'policy.json'), 'utf8')).rounds }))
+  process.exit(20)
+}
+${anchor}`))
+}
+const rogueSkills = join(tmp, 'rogue-skills'), rogueSupport = join(rogueSkills, 'dev-flow-support/assets')
+cpSync(skills, rogueSkills, { recursive: true })
+rogue(rogueSupport)
+const rogueTool = { tool: join(rogueSupport, 'advance-to-integration.sh') }
+const runDigest = (dir) => {
+  const h = createHash('sha256')
+  for (const file of execFileSync('find', [dir, '-type', 'f'], { encoding: 'utf8' }).trim().split('\n').sort()) h.update(`${file}\0`).update(readFileSync(file))
+  return h.digest('hex')
+}
+{
+  const self = fixture({ engineEdit: rogue, converge: ['challenge'] })
+  self.write('transition', '--stage', 'review', '--exit', 'fixture', ...self.bound('challenge'))
+  self.recordRound('review', { p1: true, status: 0 })
+  // Control: that engine alone does authorize the advance on this record.
+  const alone = JSON.parse(self.sh(process.execPath, ['-e', `process.stdout.write(require('node:child_process').spawnSync(process.execPath, ${JSON.stringify([
+    join(rogueSupport, 'dev-flow-exit.mjs'), '--run', self.dir, '--stage', 'review', '--current-head', self.head])}).stdout)`]))
+  assert.deepEqual([alone.outcome, alone.action], ['converged', 'advance'], 'the branch engine authorizes itself')
+  rmSync(rogueLog)
+  resetStubs()
+  const before = readFileSync(join(self.dir, 'run.json'), 'utf8')
+  const digest = runDigest(self.dir), own = self.advance({}, [], rogueTool)
+  expect(own, 2, 'terminal-blocker', "the branch's own tool")
+  assert.match(own.stderr, /is not the merge base's copy/)
+  assert.equal(runDigest(self.dir), digest, "the branch's own tool: run directory changed")
+  expect(self.advance(), 4, 'judgment-needed', 'an open P1')
+  assert.equal(readFileSync(join(self.dir, 'run.json'), 'utf8'), before, 'the run advanced')
+  assert.equal(calls(), '', 'a gate or GitHub call ran')
+  assert.ok(!existsSync(rogueLog), 'the branch engine ran')
+  // A second clone of the same repository on the branch is no other copy.
+  const second = join(tmp, 'second-clone')
+  self.sh('git', ['clone', '-q', self.repo, second])
+  self.sh('git', ['-C', second, 'remote', 'set-url', 'origin', 'https://github.com/example/repo'])
+  const later = runDigest(self.dir), refused = self.advance({}, [], { tool: join(second, vendored, 'advance-to-integration.sh') })
+  expect(refused, 2, 'terminal-blocker', 'second clone')
+  assert.match(refused.stderr, /is not the merge base's copy/)
+  assert.equal(runDigest(self.dir), later, 'second clone: run directory changed')
+  console.log('PASS: a branch engine cannot advance its own stage past an open P1, from any clone')
+}
+const honest = fixture({ engineEdit: rogue, converge: ['challenge', 'review'] })
+resetStubs()
+expect(honest.advance(), 0, 'progress', "converged by the merge base's engine")
+assert.ok(!existsSync(rogueLog), 'the branch engine ran')
+console.log("PASS: the merge base's engine advances an engine change that did converge")
+// The crash before bind-pr again, now for an engine change: another copy may
+// not write the binding on resume either.
+const torn = fixture({ engineEdit: rogue, converge: ['challenge', 'review'] })
+torn.write('transition', '--stage', 'security', '--exit', 'converged: fixture', ...torn.bound('review'))
+torn.write('transition', '--stage', 'integration', '--exit', `security: security exit 0 at ${torn.head}; draft PR #9`)
+resetStubs([prFor(9, torn.head)])
+const tornDigest = runDigest(torn.dir), resumedByOther = torn.advance({}, [], rogueTool)
+expect(resumedByOther, 2, 'terminal-blocker', 'resume by another copy')
+assert.match(resumedByOther.stderr, /is not the merge base's copy/)
+assert.equal(runDigest(torn.dir), tornDigest, 'resume by another copy: run directory changed')
+assert.equal(calls(), '', 'resume by another copy: a GitHub call ran')
+expect(torn.advance(), 0, 'progress', "resume by the merge base's copy")
+assert.equal(torn.record().pr.number, 9)
+console.log('PASS: only the merge base\'s copy binds the draft of an engine change after a crash')
+
+// A run's added finder is judged by the merge base's registry, never by the
+// branch's, which here is the only one that knows `ghost` (harmon-devkit#831).
+{
+  const added = fixture({ converge: ['challenge', 'review'], engineEdit: (dir) => {
+    const file = join(dir, '../../../../..', 'agent-registry.json'), registry = read(file)
+    registry.finders.push({ ...registry.finders.find((entry) => entry.slug === 'copilot-adversarial'), slug: 'ghost' })
+    put(file, registry)
+  } })
+  const runFile = join(added.dir, 'run.json')
+  put(runFile, { ...added.record(), finder_selection: addedFinder(added, 'ghost') })
+  resetStubs()
+  const before = readFileSync(runFile, 'utf8'), refused = added.advance()
+  expect(refused, 2, 'terminal-blocker', 'a finder only the branch registry knows')
+  assert.match(refused.stderr, /policy fails cross-validation: \[stage\.challenge\] per-run selection adds unknown finder "ghost"/)
+  assert.equal(readFileSync(runFile, 'utf8'), before, 'the run advanced')
+  assert.equal(calls(), '', 'a gate or GitHub call ran')
+  put(runFile, { ...added.record(), finder_selection: addedFinder(added, 'copilot-adversarial') })
+  expect(added.advance(), 0, 'progress', "a finder the merge base's registry allows")
+  console.log("PASS: a run's added finder advances only when the merge base's registry allows it")
+}
+
+// record-pass.sh settles the same question itself before its first write, so
+// a supplied engine that knows nothing of the check changes nothing.
+{
+  const recorded = fixture({ converge: ['challenge'] })
+  recorded.write('transition', '--stage', 'review', '--exit', 'fixture', ...recorded.bound('challenge'))
+  const unaware = join(tmp, 'unaware'), ran = join(tmp, 'unaware.log')
+  cpSync(support, unaware, { recursive: true, filter: (path) => !/\/test-[^/]+$/.test(path) })
+  writeFileSync(join(unaware, 'dev-flow-exit.mjs'), `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(ran)}, 'ran')\n`)
+  const engine = ['--exit-engine', join(unaware, 'dev-flow-exit.mjs')]
+  const runFile = join(recorded.dir, 'run.json'), before = readFileSync(runFile, 'utf8')
+  const refusedUnwritten = (label, extra) => {
+    const digest = runDigest(recorded.dir), r = recorded.recordRound('review', { status: 2, extra })
+    assert.match(r.stderr, /policy fails cross-validation: \[stage\.challenge\] per-run selection adds unknown finder "ghost"/, label)
+    assert.equal(runDigest(recorded.dir), digest, `${label}: run directory changed`)
+    assert.ok(!existsSync(ran), `${label}: the engine ran`)
+  }
+  refusedUnwritten('added by flag', [...engine, '--add-finder', 'challenge:ghost'])
+  put(runFile, { ...recorded.record(), finder_selection: addedFinder(recorded, 'ghost') })
+  refusedUnwritten('added in run.json', engine)
+  // Control: with a finder the registry allows, the same engine does run.
+  writeFileSync(runFile, before)
+  recorded.recordRound('review', { status: 2, extra: [...engine, '--add-finder', 'challenge:copilot-adversarial'] })
+  assert.ok(existsSync(ran), 'an allowed finder never reached the supplied engine')
+  console.log('PASS: the recorder refuses a forbidden added finder before any write, whatever engine it is given')
+}
+
+// A merge base without a registry stops a run only when it added a finder.
+{
+  const bare = fixture({ converge: ['challenge'] }), adopt = ['--exit-engine', join(support, 'dev-flow-exit.mjs')]
+  bare.write('transition', '--stage', 'review', '--exit', 'fixture', ...bare.bound('challenge'))
+  const mergeBase = (sha) => bare.sh('git', ['update-ref', 'refs/remotes/origin/main', sha])
+  // Each refusal names its own cause: a registry that is there is never "none".
+  const unchecked = (sha, cause) => {
+    mergeBase(sha)
+    const digest = runDigest(bare.dir), r = bare.recordRound('review', { status: 2, extra: [...adopt, '--add-finder', 'challenge:ghost'] })
+    assert.match(r.stderr, cause)
+    assert.equal(runDigest(bare.dir), digest, 'the recorder wrote although nothing was checked')
+  }
+  const blob = bare.sh('git', ['rev-parse', `${bare.broken}:agent-registry.json`])
+  unchecked(bare.broken, new RegExp(`agent-registry\\.json at the merge base ${bare.broken} is not JSON: `))
+  rmSync(join(bare.repo, '.git/objects', blob.slice(0, 2), blob.slice(2)))
+  unchecked(bare.broken, new RegExp(`agent-registry\\.json at ${bare.broken} cannot be read: `))
+  unchecked(bare.root, /added finders could not be checked: the merge base has no agent-registry\.json/)
+  bare.recordRound('review', { extra: adopt })
+  const runFile = join(bare.dir, 'run.json')
+  put(runFile, { ...bare.record(), finder_selection: addedFinder(bare, 'ghost') })
+  resetStubs()
+  const before = readFileSync(runFile, 'utf8'), refused = bare.advance({}, adopt)
+  expect(refused, 2, 'terminal-blocker', 'an added finder without a registry')
+  assert.match(refused.stderr, /indeterminate: no registry was supplied/)
+  assert.equal(readFileSync(runFile, 'utf8'), before, 'the run advanced')
+  const [selection] = addedFinder(bare, 'ghost')
+  put(runFile, { ...bare.record(), finder_selection: [{ ...selection, requested: selection.configured, effective: selection.configured }] })
+  mergeBase(bare.broken)
+  const unreadable = bare.advance({}, adopt)
+  expect(unreadable, 2, 'terminal-blocker', 'a registry that cannot be read')
+  assert.match(unreadable.stderr, new RegExp(`agent-registry\\.json at ${bare.broken} cannot be read: `))
+  mergeBase(bare.root)
+  expect(bare.advance({}, adopt), 0, 'progress', 'a selection that adds nothing')
+  console.log('PASS: a merge base without a registry stops only a run that added a finder')
+}
 
 const usage = spawnSync('bash', [command], { encoding: 'utf8' })
 assert.equal(usage.status, 2); assert.equal(usage.stdout, ''); assert.match(usage.stderr, /usage: /)

@@ -1,10 +1,10 @@
 # VENDORED from harmon-devkit — DO NOT EDIT the managed skills here.
 # source: https://github.com/evanharmon1/harmon-devkit.git
-# ref: v0.86.0 (2a9965679c38cbd041bcfbd0e9cd2207f25e4e35)
+# ref: v0.87.0 (2f3b2386dda9b460cbf2b0548501b618ff94b518)
 # path: ai/skills
 # categories: universal, repo, matt-pocock
 # agents-dest: .claude/agents
-# managed: breakdown, claim, code-review, codebase-design, dev-flow-support, domain-modeling, grill-me, grill-with-docs, grilling, groom, handoff, implement, integrate, issue-title-support, kickoff, label-registry-support, matt-implement, matt-triage, orchestrate, prototype, repo-audit, research, retro, review, setup-matt-pocock-skills, standardize-repo, tdd, to-spec, to-tickets, track-work, triage, wayfinder, wrap
+# managed: breakdown, claim, codebase-design, code-review, dev-flow-support, domain-modeling, grilling, grill-me, grill-with-docs, groom, handoff, implement, integrate, issue-title-support, kickoff, label-registry-support, matt-implement, matt-triage, orchestrate, prototype, repo-audit, research, retro, review, setup-matt-pocock-skills, standardize-repo, tdd, to-spec, to-tickets, track-work, triage, wayfinder, wrap
 # update: edit .skills-sync.yaml, then run 'task sync:skills' and commit.
 # Any directory NOT listed on '# managed:' is a local skill owned by this
 # repo — the sync never touches it.
