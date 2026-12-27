@@ -154,9 +154,7 @@ Read the new id and store it.
 
 **Replace the token:** write `/revoke` to BotFather. It ends the old token and gives a new
 one; Telegram's pages do not describe this step. Store the new one at once for every
-repository that uses the bot, and send a test message. Then give the old token to the
-command above: when it shows chats or nothing at all, the old token still works, so repeat
-`/revoke` for the right bot.
+repository that uses the bot, and send a test message: it must come from the same bot.
 
 **Limits:** Telegram takes no money for normal messages of a bot. A bot can send one
 message a second to a chat and 20 a minute to a group.

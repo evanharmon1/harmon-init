@@ -179,10 +179,11 @@ sending_complaints() {
     ' <<<"$code")"
     expected=""
     [ "$sender" = 0 ] || expected="          MESSAGE: >-
+            \${{ github.event_name == 'workflow_dispatch'
             || steps.${id:-<missing>}.outputs.message }}"
     [ -z "$pushover" ] || expected="$expected
           URGENT: \${{ inputs.urgent || steps.${id:-<missing>}.outputs.urgent }}"
-    [ "$(grep -E 'MESSAGE:|URGENT:|steps\.' <<<"$after" || true)" = "$expected" ] ||
+    [ "$(grep -E 'MESSAGE:|URGENT:|event_name|steps\.' <<<"$after" || true)" = "$expected" ] ||
         echo "the step that sends needs exactly these lines, with the id that stands above the run line of the report: ${expected:-none}"
 
     expected="run: ./scripts/report-failed-runs.sh"
@@ -194,8 +195,10 @@ run: ./scripts/send-notification.sh"
     # A condition may only keep a test message away from the report. A job that is
     # skipped for another reason could replace a waiting one.
     expected=""
-    [ "$sender" = 0 ] || expected="        if: github.event_name == 'workflow_run'"
-    [ "$(grep -E '^ +(- )?if:' <<<"$code" || true)" = "$expected" ] || echo "a skipped run could replace a waiting one"
+    [ "$sender" = 0 ] || expected="        id: ${id:-<missing>}
+        if: github.event_name == 'workflow_run'"
+    [ "$(grep -E -B1 '^ +(- )?if:' <<<"$code" || true)" = "$expected" ] ||
+        echo "the workflow needs exactly this condition, directly below the id of the step that runs the report: ${expected:-none}"
     expected=0
     [ "$sender" = 0 ] || expected=1
     [ "$(grep -Ec '^  workflow_dispatch:' <<<"$code" || true)" = "$expected" ] || echo "it can be started by hand if and only if it sends"
@@ -295,12 +298,16 @@ s/secrets.PUSHOVER_USER_KEY/secrets.CI_APP_PRIVATE_KEY/
 s/run: .*send-notification.sh/& "${{ inputs.text }}"/
 s/run: .*send-notification.sh/run: env/
 s/if: .*/if: github.event.workflow_run.conclusion == 'failure'/
+/^        if:/{h;d;};/- name: Send the message/G
+/^        if:/d;/- uses:/{G;s/$/        if: github.event_name == 'workflow_run'/;}
 s/'-test'/''/
 s/this is a test message/hello/
 s/github.repository/'x'/
 s/ until you acknowledge it//
 s/steps.report.outputs.message/inputs.text/
 s/ MESSAGE:/ MESSAGES:/
+/ 'workflow_dispatch'$/d
+s/'workflow_dispatch'$/'workflow_run'/
 /^        id:/d
 s/id: report/id: other/
 s/^        env:/      - env:/
