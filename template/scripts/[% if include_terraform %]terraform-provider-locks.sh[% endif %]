@@ -46,6 +46,30 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
+# Succeed only for a lock that is missing or holds nothing but blank lines and
+# line comments, which is all Terraform writes for a root without providers.
+# Any other line may belong to a provider block. A lock that cannot be read
+# proves nothing, so stop there.
+lock_has_no_provider() {
+    local status=0
+    [ -e "$1" ] || [ -L "$1" ] || return 0
+    grep -Evq '^[[:space:]]*(#|//|$)' "$1" || status=$?
+    case "$status" in
+    0) return 1 ;;
+    1) return 0 ;;
+    *)
+        echo "Could not read Terraform provider lock: $1" >&2
+        exit 1
+        ;;
+    esac
+}
+
+fail_not_current() {
+    echo "Terraform provider lock is not current for the configuration and required platforms: $1" >&2
+    echo "Run: task terraform:providers:lock" >&2
+    exit 1
+}
+
 for root in "$@"; do
     if [ ! -d "$root" ]; then
         echo "Terraform root does not exist: $root" >&2
@@ -74,13 +98,15 @@ for root in "$@"; do
         # file whose deletion is not staged yet, and `tar` aborts on the first
         # missing entry — so one unrelated unstaged deletion anywhere in the
         # repo would break `task validate` before Terraform even runs.
-        git -C "$repo_top" ls-files --cached --others --exclude-standard |
-            while IFS= read -r repo_file; do
+        # Separate the names with NUL: Git's line output quotes a name such as
+        # réseau.tf, and this filter would then drop the file without a word.
+        git -C "$repo_top" ls-files -z --cached --others --exclude-standard |
+            while IFS= read -r -d '' repo_file; do
                 if [ -e "$repo_top/$repo_file" ] || [ -L "$repo_top/$repo_file" ]; then
-                    printf '%s\n' "$repo_file"
+                    printf '%s\0' "$repo_file"
                 fi
             done >"$file_list"
-        (cd "$repo_top" && tar -cf - -T "$file_list") |
+        (cd "$repo_top" && tar -cf - --null -T "$file_list") |
             (cd "$scratch/repo" && tar -xf -)
         scratch_root="$scratch/repo/$root_rel"
     else
@@ -113,11 +139,23 @@ for root in "$@"; do
     fi
     scratch_lock="$scratch_root/.terraform.lock.hcl"
 
-    # `terraform providers` demands backend initialization for configurations
-    # with remote backends, even after `init -backend=false`. The lock command
-    # does not, and a provider-free fresh root simply produces no lockfile.
-    if [ ! -f "$scratch_lock" ]; then
-        echo "Terraform provider locks: no providers in $root; skipping"
+    # A root needs no lock exactly when the lock Terraform just generated for the
+    # copied files names no provider. Then a lock on disk that names one is stale.
+    # Look at the content, not for a file: `providers lock` writes a header-only
+    # lock for a root without providers. (`terraform providers` cannot answer
+    # this. With a remote backend it demands backend initialization, even after
+    # `init -backend=false`.)
+    # Known limit: this judges the files as they are on disk. A lock or a
+    # configuration file that differs only in the index is judged by CI, whose
+    # clean checkout holds what was committed.
+    if lock_has_no_provider "$scratch_lock"; then
+        if lock_has_no_provider "$lock_file"; then
+            echo "Terraform provider locks: no providers in $root, so it needs no lock"
+        else
+            [ "$mode" = update ] || fail_not_current "$lock_file"
+            cp "$scratch_lock" "$lock_file"
+            echo "Terraform provider locks updated: $lock_file"
+        fi
         cleanup
         scratch=""
         continue
@@ -162,11 +200,7 @@ for root in "$@"; do
         exit 1
     fi
 
-    if ! cmp -s "$lock_file" "$scratch_lock"; then
-        echo "Terraform provider lock is not current for the configuration and required platforms: $lock_file" >&2
-        echo "Run: task terraform:providers:lock" >&2
-        exit 1
-    fi
+    cmp -s "$lock_file" "$scratch_lock" || fail_not_current "$lock_file"
 
     cleanup
     scratch=""
