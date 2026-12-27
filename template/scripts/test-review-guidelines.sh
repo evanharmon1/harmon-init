@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 repo=$PWD
 # In github-mcp-server v0.17.1, get_pull_request returns base.sha,
 # get_file_contents takes the commit in sha, and get_pull_request_diff
-# returns the raw diff. Recheck these when the action changes server images.
+# returns the current raw diff and takes no commit argument.
+# Recheck these when the action changes server images.
 if [ -f .github/workflows/claude-review.yml ]; then
     python3 - .github/workflows/claude-review.yml <<'PYTOOLS'
 import re, shlex, sys
@@ -16,6 +17,8 @@ attempts = re.findall(
     r'(?m)^( +)claude_args: "([^"\n]*)"\n\1prompt: \|\n((?:(?:\1  [^\n]*)?\n)+)', text)
 if len(attempts) != 2:
     raise ValueError("expected exactly two Claude review attempts with prompts")
+if attempts[0][2] != attempts[1][2]:
+    raise ValueError("The two Claude review prompts differ")
 for _, command, prompt in attempts:
     args = shlex.split(command)
     if args.count("--allowedTools") != 1:
