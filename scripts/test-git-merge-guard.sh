@@ -545,6 +545,10 @@ fi
 
 echo "==> the guard helper stops if the child cannot set its group"
 real_helper=$guard_helper
+if [[ $(grep -oF 'os.setpgid(' "$real_helper" | wc -l) -ne 1 ]]; then
+    echo "TEST FAIL: only the child may set its group. Expected exactly one os.setpgid call" >&2
+    exit 1
+fi
 guard_helper="${tmp}/refused-setpgid-helper.py"
 expect_no_answer() {
     local reply rc
