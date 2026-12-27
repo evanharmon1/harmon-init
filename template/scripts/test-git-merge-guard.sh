@@ -246,7 +246,6 @@ import re
 import signal
 import sys
 import tempfile
-import time
 import traceback
 import types
 
@@ -259,7 +258,10 @@ def end_child():
         try:
             os.killpg(child, signal.SIGKILL)
         except OSError:
-            pass
+            try:
+                os.kill(child, signal.SIGKILL)
+            except OSError:
+                pass
 
 
 def on_term(signum, frame):
@@ -286,21 +288,8 @@ def fields(fd):
 def become_guard_process(stdin, stdout, cwd, variables):
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
-    deadline = None
-    while True:
-        try:
-            os.setpgid(0, 0)
-            break
-        except PermissionError:
-            # macOS can refuse the child's call while the parent sets the group.
-            # Retry in case neither call set it.
-            if os.getpgrp() == os.getpid():
-                break
-            if deadline is None:
-                deadline = time.monotonic() + 2
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(0.01)
+    # Only the child sets its group. When the parent does too, macOS sometimes refuses one call.
+    os.setpgid(0, 0)
     os.dup2(stdin.fileno(), 0)
     os.dup2(stdout.fileno(), 1)
     os.close(requests)
@@ -402,10 +391,6 @@ for request_id in request:
         child = os.fork()
         if child == 0:
             run_guard(stdin, stdout, cwd, variables)
-        try:
-            os.setpgid(child, child)
-        except OSError:  # the child was faster, or has ended
-            pass
         ended = os.waitpid(child, 0)[1]
         child = 0
         signal.alarm(0)
@@ -558,57 +543,47 @@ if [[ $gone_rc -ne 1 || $gone != *'TEST FAIL: guard helper: is gone'* ]]; then
     exit 1
 fi
 
-echo "==> a refused setpgid in the helper's child passes only when the child leads its group"
+echo "==> the guard helper stops if the child cannot set its group"
 real_helper=$guard_helper
 guard_helper="${tmp}/refused-setpgid-helper.py"
-# Force all three outcomes so they are checked on any system.
-# First the call does its work and is then refused: the case is still answered.
-sed 's/^            os\.setpgid(0, 0)$/&; raise PermissionError(1, "forced")/' "$real_helper" >"$guard_helper"
+expect_no_answer() {
+    local reply rc
+    if reply="$(
+        trap : PIPE
+        decide "$guard" "$r" 'git merge feat' 2>&1
+    )"; then
+        rc=0
+    else
+        rc=$?
+    fi
+    if [[ $rc -ne 1 || $reply != *'TEST FAIL: guard helper: no answer'* ]]; then
+        echo "TEST FAIL: $1 gave status ${rc} and '${reply}', not 1 and no answer" >&2
+        exit 1
+    fi
+}
+sed 's/^    os\.setpgid(0, 0)$/    raise PermissionError(1, "forced")/' "$real_helper" >"$guard_helper"
 if cmp -s "$real_helper" "$guard_helper"; then
-    echo "TEST FAIL: alteration did not apply (child setpgid line changed?)" >&2
-    exit 1
-fi
-helper_start "$guard"
-decide "$guard" "$r" 'git merge feat'
-if [[ $decision != ask ]]; then
-    echo "TEST FAIL: a refused setpgid with the group set gave '${decision}', not ask" >&2
-    exit 1
-fi
-# With the parent idle, the child's fourth call sets the group.
-sed -e 's/^child = 0$/child = 0; refusals = [PermissionError(1, "forced")] * 3/' \
-    -e 's/^            os\.setpgid(0, 0)$/            exec("raise refusals.pop()") if refusals else os.setpgid(0, 0)/' \
-    -e 's/^            os\.setpgid(child, child)$/            pass/' "$real_helper" >"$guard_helper"
-if ! grep -q '^child = 0; refusals =' "$guard_helper" || ! grep -q 'raise refusals\.pop()' "$guard_helper" ||
-    grep -q 'os\.setpgid(child, child)' "$guard_helper"; then
-    echo "TEST FAIL: alteration did not apply (delayed setpgid)" >&2
-    exit 1
-fi
-helper_start "$guard"
-decide "$guard" "$r" 'git merge feat'
-if [[ $decision != ask ]]; then
-    echo "TEST FAIL: a delayed setpgid gave '${decision}', not ask" >&2
-    exit 1
-fi
-# Then neither side sets the group: the helper must end without an answer.
-sed -e 's/^            os\.setpgid(0, 0)$/            raise PermissionError(1, "forced")/' \
-    -e 's/^            os\.setpgid(child, child)$/            pass/' "$real_helper" >"$guard_helper"
-if grep -q 'os\.setpgid' "$guard_helper"; then
-    echo "TEST FAIL: alteration did not apply (a setpgid line changed?)" >&2
+    echo "TEST FAIL: alteration did not apply (refused setpgid)" >&2
     exit 1
 fi
 helper_start "$guard" 2>/dev/null # the child's own traceback is expected
-if refused="$(
-    trap : PIPE
-    decide "$guard" "$r" 'git merge feat' 2>&1
-)"; then
-    refused_rc=0
-else
-    refused_rc=$?
-fi
-if [[ $refused_rc -ne 1 || $refused != *'TEST FAIL: guard helper: no answer'* ]]; then
-    echo "TEST FAIL: a child outside its group gave status ${refused_rc} and '${refused}', not 1 and no answer" >&2
+expect_no_answer "a refused setpgid"
+
+# A surviving child holds the reply pipe open until the 31-second read times out.
+sed 's/^    os\.setpgid(0, 0)$/    signal.alarm(60); signal.pause()/' "$real_helper" >"$guard_helper"
+if cmp -s "$real_helper" "$guard_helper"; then
+    echo "TEST FAIL: alteration did not apply (stalled setpgid)" >&2
     exit 1
 fi
+helper_case_seconds=1
+helper_start "$guard" 2>/dev/null
+started=$SECONDS
+expect_no_answer "a stalled setpgid"
+if ((SECONDS - started >= 20)); then
+    echo "TEST FAIL: a child without a group held the reply pipe open for $((SECONDS - started)) seconds" >&2
+    exit 1
+fi
+helper_case_seconds=60
 guard_helper=$real_helper
 
 case_() { # guard expected cwd command [reason]
