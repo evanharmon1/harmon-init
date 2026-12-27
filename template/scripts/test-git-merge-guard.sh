@@ -255,11 +255,9 @@ child = 0
 
 def end_child():
     if child:
-        try:
-            os.killpg(child, signal.SIGKILL)
-        except OSError:
+        for stop in os.kill, os.killpg:
             try:
-                os.kill(child, signal.SIGKILL)
+                stop(child, signal.SIGKILL)
             except OSError:
                 pass
 
@@ -288,7 +286,8 @@ def fields(fd):
 def become_guard_process(stdin, stdout, cwd, variables):
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
-    # Only the child sets its group. When the parent does too, macOS sometimes refuses one call.
+    # The child sets its own group so the guard's Git commands end with it.
+    # When the parent sets it too, macOS sometimes refuses one call.
     os.setpgid(0, 0)
     os.dup2(stdin.fileno(), 0)
     os.dup2(stdout.fileno(), 1)
