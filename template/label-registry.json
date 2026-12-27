@@ -735,7 +735,7 @@
       "readers": "agents, when entering the Dev Loop",
       "lifecycle": "durable",
       "lifecycle_note": "set when the default rigor is wrong for the change; survives the work",
-      "trust_note": "provisioned; **read by agents** — selects a rounds policy, five role tiers, and a breadth envelope; arms nothing",
+      "trust_note": "provisioned; **read by agents** — selects a rounds policy, a profile tier for each of the five roles, and a breadth envelope; arms nothing",
       "exclusive": false,
       "provision": true,
       "color": "D4C5F9",
