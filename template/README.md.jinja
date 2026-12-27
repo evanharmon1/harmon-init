@@ -57,11 +57,10 @@ task verify      # confirm everything passes
 ```
 [% if include_terraform %]
 
-`task install` and `task validate` initialize Terraform only if validation fails.
-`task setup:remote` does the same when Terraform and `terraform/.terraform.lock.hcl`
-are present. Both paths leave the lock file unchanged and skip backend setup.
-Both leave checkouts with a configured backend alone.
-Downloading providers or modules needs registry access. After adding a provider, run
+`task validate` prepares Terraform if validation fails. `task setup:remote` does
+the same ahead of time when Terraform and `terraform/.terraform.lock.hcl` are
+present. Both leave the lock file and any configured backend alone. Downloading
+providers or modules needs registry access. After adding a provider, run
 `task terraform:providers:lock` to write the lock file.
 [% endif %]
 

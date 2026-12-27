@@ -199,8 +199,8 @@ make_fixture() {
     export CLAUDE_ENV_FILE="${FIX_PARENT}/session-env.sh"
     git init -q "${FIX}"
     cp "${REPO_ROOT}/scripts/setup-remote.sh" "${FIX}/scripts/setup-remote.sh"
-    printf '%s\n' '#!/usr/bin/env bash' 'terraform from-helper' >"${FIX}/scripts/terraform-init.sh"
-    chmod +x "${FIX}/scripts/terraform-init.sh"
+    printf '%s\n' '#!/usr/bin/env bash' 'terraform from-helper' >"${FIX}/scripts/terraform-validate.sh"
+    chmod +x "${FIX}/scripts/terraform-validate.sh"
     cp "${REPO_ROOT}/scripts/session-start-remote.sh" "${FIX}/scripts/session-start-remote.sh"
     cp "${REPO_ROOT}/scripts/reconcile-toolchain.sh" "${FIX}/scripts/reconcile-toolchain.sh"
     if [ "$HAVE_BOOTSTRAP" = 1 ]; then
@@ -1197,15 +1197,19 @@ rm -f "${LOG_DIR}"/*.log "${LOG_DIR}"/*.ci
 run_setup "${STUBS_PATH}" CI=false # an inherited CI=false must not let pnpm prompt
 [ "$rc" -eq 0 ] || fail "deps run must succeed (rc=$rc): $(all_output)"
 grep -qx 'install --frozen-lockfile' "${LOG_DIR}/pnpm.log" || fail "pnpm must install --frozen-lockfile"
-[ "$(cat "${LOG_DIR}/terraform.log")" = "from-helper" ] || fail "expected the Terraform init helper"
+[ "$(cat "${LOG_DIR}/terraform.log")" = "from-helper" ] || fail "expected the Terraform validation helper"
 grep -qx 'sync --frozen' "${LOG_DIR}/uv.log" || fail "uv must sync --frozen"
 [ "$(cat "${LOG_DIR}/pnpm.ci")" = "true" ] || fail "pnpm must receive CI=true whatever was inherited, got: $(cat "${LOG_DIR}/pnpm.ci")"
 [ "$(cat "${LOG_DIR}/uv.ci")" = "true" ] || fail "uv must receive CI=true whatever was inherited, got: $(cat "${LOG_DIR}/uv.ci")"
 output_has 'no .devcontainer/related-repos.txt' || fail "a missing related-repos.txt must be reported as skipped"
 
-rm "${FIX}/scripts/terraform-init.sh" "${LOG_DIR}/terraform.log"
+echo 'exit 1' >>"${FIX}/scripts/terraform-validate.sh"
 run_setup "${STUBS_PATH}"
-[ "$rc" -eq 0 ] && [ ! -e "${LOG_DIR}/terraform.log" ] || fail "missing Terraform helper must skip init"
+[ "$rc" -ne 0 ] && output_has '  ! terraform validate' || fail "failed Terraform validation must appear in the summary"
+
+rm "${FIX}/scripts/terraform-validate.sh" "${LOG_DIR}/terraform.log"
+run_setup "${STUBS_PATH}"
+[ "$rc" -eq 0 ] && [ ! -e "${LOG_DIR}/terraform.log" ] || fail "missing Terraform helper must skip validation"
 
 echo "==> no lockfile means no dependency install"
 make_fixture nodeps -

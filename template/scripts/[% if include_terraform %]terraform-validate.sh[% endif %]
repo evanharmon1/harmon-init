@@ -4,19 +4,23 @@ set -eu
 # A linked worktree's pre-push hook sets GIT_DIR. A Git module checkout
 # could then overwrite the caller's worktree instead of updating its clone.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
-# With validate, return the validation result. Installation only needs init to succeed.
 if diagnostics=$(terraform -chdir=terraform validate -no-color 2>&1); then
-    [ "${1:-}" != validate ] || printf '%s\n' "$diagnostics"
+    printf '%s\n' "$diagnostics"
     exit 0
 fi
+
 # Even with -backend=false, init can read state from a configured backend.
-if [ -f terraform/.terraform/terraform.tfstate ]; then
-    printf '%s\n' "$diagnostics" 'This checkout has a configured backend; run `terraform -chdir=terraform init` yourself.' >&2
-    [ "${1:-}" != validate ] || exit 1
-    exit 0
+data=${TF_DATA_DIR:-.terraform}
+case $data in
+/*) ;;
+*) data=terraform/$data ;;
+esac
+if [ -f "$data/terraform.tfstate" ]; then
+    printf '%s\n' "$diagnostics" 'This checkout has a configured backend, so nothing was initialized. If a provider or module is missing, run `terraform -chdir=terraform init`.' >&2
+    exit 1
 fi
 if ! terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color; then
     printf '%s\n' "$diagnostics" >&2
     exit 1
 fi
-[ "${1:-}" != validate ] || terraform -chdir=terraform validate -no-color
+exec terraform -chdir=terraform validate -no-color

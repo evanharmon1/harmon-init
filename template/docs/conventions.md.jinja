@@ -195,7 +195,7 @@ it points here.
   task and in CI), and Checkov (pinned, via uvx); `terraform validate` runs
   separately in `task validate` and triggers `terraform init` only if validation
   fails. Init skips the backend and reads the provider lock without changing it.
-  Automatic setup leaves checkouts with a configured backend alone.
+  `task validate` and `task setup:remote` leave configured backends alone.
   Provider tokens are sensitive variables; use `lifecycle.ignore_changes` for mutable
   fields.
 [% endif %]

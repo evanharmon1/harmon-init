@@ -479,15 +479,10 @@ tasks:
     cmds:
       - ./scripts/terraform-provider-locks.sh check terraform
 
-  terraform:init:
-    desc: Install Terraform dependencies without configuring the backend
-    cmds:
-      - ./scripts/terraform-init.sh
-
   lint:terraform:validate:
     desc: Terraform validate
     cmds:
-      - ./scripts/terraform-init.sh validate
+      - ./scripts/terraform-validate.sh
 [% endif %]
 [% if include_ansible %]
 
@@ -1413,10 +1408,6 @@ tasks:
         if [ -f package.json ]; then pnpm install; fi
 [% endif %]
       - task: install:hooks
-[% if include_terraform %]
-      # Keep hooks installed even if provider downloads fail.
-      - task: terraform:init
-[% endif %]
 
   install:hooks:
     desc: Install git hooks via lefthook

@@ -272,7 +272,7 @@ Not answers — copier's own configuration, all in `copier.yml`.
 | `bash scripts/sync-agent-access.sh` (agent access to the related repos; only warns on failure) | `devcontainer and _copier_operation == 'copy'` |
 | scaffold commit (guarded on `HEAD` not existing) | `git_init and _copier_operation == 'copy'` |
 | `gh repo create --private --source=. --push` (guarded on no `origin`) | `git_init and github_remote_create and _copier_operation == 'copy'` |
-| `task install` | `run_task_install` — **the one ungated task**; re-running it on update refreshes dependencies (Brewfile, uv, pnpm, Terraform) and lefthook hooks |
+| `task install` | `run_task_install` — **the one ungated task**; re-running it on update refreshes brew deps + lefthook hooks |
 | `task release:init` (guarded on no tags) | `git_init and github_release_init and _copier_operation == 'copy'` |
 | `task util:bunch-install` | `git_init and bunch_add and _copier_operation == 'copy'` |
 | `task util:obsidian-install` | `git_init and obsidian_project_add and _copier_operation == 'copy'` |

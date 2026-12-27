@@ -3997,18 +3997,20 @@ EOF
             [ "$(grep -cF 'Terraform validation passed' "$tf_bin/output")" = 1 ] ||
                 err "task validate must show successful validation once"
 
-            touch terraform/.terraform/terraform.tfstate
-            if PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/backend" TF_TEST_FAIL=validate task validate >"$tf_bin/output" 2>&1; then
-                err "task validate ignored invalid configuration with a configured backend"
-            fi
-            grep -qF 'invalid resource reference' "$tf_bin/output" || err "missing configured backend validation error"
-            grep -qF 'run `terraform -chdir=terraform init` yourself' "$tf_bin/output" || err "missing manual init hint"
-            PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/backend" TF_TEST_FAIL=validate ./scripts/terraform-init.sh ||
-                err "installation failed with a configured backend"
-            [ "$(cat "$tf_bin/backend")" = "$(printf '%s\n' "$tf_validate" "$tf_validate")" ] ||
-                err "configured backend must prevent automatic init"
-            rm terraform/.terraform/terraform.tfstate
-            rmdir terraform/.terraform
+            for tf_data in "" "$tf_bin/custom-data"; do
+                tf_dir=${tf_data:-terraform/.terraform}
+                mkdir -p "$tf_dir"
+                touch "$tf_dir/terraform.tfstate"
+                : >"$tf_bin/backend"
+                if PATH="$tf_bin:$PATH" TF_DATA_DIR="$tf_data" TF_TEST_LOG="$tf_bin/backend" TF_TEST_FAIL=validate task validate >"$tf_bin/output" 2>&1; then
+                    err "task validate ignored invalid configuration with a configured backend"
+                fi
+                grep -qF 'invalid resource reference' "$tf_bin/output" || err "missing configured backend validation error"
+                grep -qF 'run `terraform -chdir=terraform init`' "$tf_bin/output" || err "missing manual init hint"
+                [ "$(cat "$tf_bin/backend")" = "$tf_validate" ] || err "configured backend must prevent automatic init"
+                rm "$tf_dir/terraform.tfstate"
+                rmdir "$tf_dir"
+            done
             if PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/failed" TF_TEST_FAIL=init task validate >"$tf_bin/output" 2>&1; then
                 err "task validate ignored a failed init"
             fi
@@ -4020,11 +4022,7 @@ EOF
             [ "$(cat "$tf_bin/invalid")" = "$(printf '%s\n' "$tf_validate" "$tf_init" "$tf_validate")" ] ||
                 err "task validate must recheck the configuration after init"
             grep -qF 'invalid resource reference' "$tf_bin/output" || err "missing validation error after init"
-            PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/install" TF_TEST_FAIL=validate ./scripts/terraform-init.sh ||
-                err "installation must succeed when init accepts the configuration"
             rmdir terraform/.terraform
-            tf_install="$(task --color=false --dry install 2>&1)" || err "cannot inspect task install"
-            grep -qF -- "./scripts/terraform-init.sh" <<<"$tf_install" || err "task install must initialize Terraform"
         fi
 
         for tf_task in lint:terraform check; do
