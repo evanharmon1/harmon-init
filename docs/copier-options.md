@@ -53,7 +53,7 @@ In prompt order, as defined in `copier.yml`. "Asked when" is the question's
 | 7a | `use_renovate_preset` | bool | **no** | `web-astro` or `web-app` | **Security-sensitive**: opts into the [Renovate preset pilot](guides/renovate-preset-publication.md#node-pilot), which fetches policy from a public release |
 | 8 | `snyk_scan_schedule` | choice `off`/`weekly`/`daily` | `off` | always | `snyk-scheduled.yml` + its cron (`weekly` = Sunday `23 6 * * 0`) |
 | 8a | `notification_channel` | choice `none`/`slack`/`telegram`/`discord` | `none` | always | **Security-sensitive**: the second step, the start by hand and the secrets in `report-failed-runs.yml`; `send-notification.sh` + its test and the guide. Limits and prices: see [Services for notifications](#services-for-notifications) |
-| 8b | `use_pushover` | bool | no | always | **Security-sensitive**, **paid** after a trial: emergency messages for the workflows marked `# urgent`, with any channel or none; renders the same files as 8a |
+| 8b | `use_pushover` | bool | no | always | **Security-sensitive**, **paid** after a trial: emergency messages for the workflows marked `# urgent`, with any channel or none; one can also name workflows without the mark that started to fail at the same time; renders the same files as 8a |
 | 9 | `include_terraform` | bool | `project_type == 'iac'` | always | `terraform/`, `.tflint.hcl`, `terraform.yml`, 4 terraform scripts |
 | 10 | `include_ansible` | bool | `project_type == 'iac'` | always | `ansible/`, `.ansible-lint`; seeds `use_python` |
 | 11 | `ci_runner` | choice `ubuntu-latest`/`self-hosted` | `ubuntu-latest` | always | Render-time `runs-on`; self-hosted also enables repository-variable setup |

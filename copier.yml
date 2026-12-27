@@ -225,6 +225,8 @@ use_pushover:
     Pushover when a workflow that you mark as urgent starts to fail? It repeats
     until a person confirms it, for 3 hours at most. Defaults off, works with
     every channel and without one, and no workflow is urgent until you mark it.
+    An emergency can also name workflows without the mark that started to fail
+    at the same time.
     Paid, read 2026-12-27: after a 30-day trial the app costs 4.99 USD once for
     each platform and person. People cannot share a license, so a company pays
     for each person, with the team plan 5 USD a month. 10,000 messages a month

@@ -249,20 +249,42 @@ discord DISCORD_WEBHOOK_URL https://discord.com/api/webhooks/1/x?thread_id=2
 discord DISCORD_WEBHOOK_URL https://discord.example/api/webhooks/1/x
 EOF
 
+for name in TELEGRAM_CHAT_ID PUSHOVER_APP_TOKEN PUSHOVER_USER_KEY; do
+    case_name="a webhook address stored as $name is not sent"
+    send NOTIFICATION_CHANNEL=telegram "$name=$slack_url" NOTIFICATION_PUSHOVER=true URGENT=true
+    is "$status" 1
+    if [ "$name" = TELEGRAM_CHAT_ID ]; then called pushover; else called telegram; fi
+    says "$name does not have the form of one"
+    pass
+done
+
+for chat in 4242 @acme_alerts; do
+    case_name="a chat id of another documented form is sent: $chat"
+    send NOTIFICATION_CHANNEL=telegram TELEGRAM_CHAT_ID="$chat"
+    went_to telegram
+    is "$(body telegram .chat_id)" "$chat"
+    pass
+done
+
 # ── A refused message ────────────────────────────────────────────────
 
+# SERVICE|CODE|ANSWER|REASON — only the reason is printed. The new id of a
+# Telegram group is a value that the guide stores as a secret.
 refusals() {
-    echo 'slack|403|invalid_token'
-    echo 'slack|200|no_service'
-    echo 'telegram|400|{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}'
-    echo 'telegram|200|{"ok":false,"description":"no"}'
-    echo 'discord|404|{"message": "Unknown Webhook", "code": 10015}'
-    echo 'discord|204|'
-    echo 'pushover|400|{"token":"invalid","errors":["application token is invalid"],"status":0}'
-    echo 'pushover|200|{"status":0}'
-    echo 'telegram|502|<html>Bad Gateway</html>'
+    echo 'slack|403|invalid_token|invalid_token'
+    echo 'slack|200|no_service|no_service'
+    echo 'slack|502|<html>Bad Gateway</html>|no reason given'
+    echo 'telegram|400|{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}|Bad Request: chat not found'
+    echo 'telegram|400|{"ok":false,"error_code":400,"description":"Bad Request: group chat was upgraded to a supergroup chat","parameters":{"migrate_to_chat_id":-1002233445566}}|Bad Request: group chat was upgraded to a supergroup chat'
+    echo 'telegram|200|{"ok":false,"description":"no"}|no'
+    echo 'telegram|400|{"ok":false,"description":{"id":-1002233445566}}|no reason given'
+    echo 'telegram|502|<html>Bad Gateway</html>|no reason given'
+    echo 'discord|404|{"message": "Unknown Webhook", "code": 10015}|Unknown Webhook'
+    echo 'discord|204||no reason given'
+    echo 'pushover|400|{"token":"invalid","errors":["application token is invalid"],"status":0}|application token is invalid'
+    echo 'pushover|200|{"status":0}|no reason given'
 }
-while IFS='|' read -r service code answer; do
+while IFS='|' read -r service code answer reason; do
     case_name="$service refuses with $code: $answer"
     channel="$service" other=pushover
     if [ "$service" = pushover ]; then channel=slack other=slack; fi
@@ -270,8 +292,8 @@ while IFS='|' read -r service code answer; do
         REFUSED_BY="$service" REFUSED_CODE="$code" REFUSED_ANSWER="$answer"
     is "$status" 1
     called "$channel" pushover
-    says "::error"
-    says "$service refused the message (HTTP $code): $answer"
+    grep -Fxq -- "::error title=send-notification::$service refused the message (HTTP $code): $reason" "$work/output" ||
+        fail "it does not give exactly this reason: $reason"
     says "Sent to $other."
     pass
 done < <(refusals)
@@ -284,21 +306,24 @@ says "slack could not be reached (curl exit status 28)"
 pass
 
 # The function `send` looks for the secrets in the output.
-while IFS='|' read -r service answer; do
+while IFS='|' read -r service reason; do
     case_name="an answer that repeats a secret is printed without it: $service"
     channel="$service"
-    [ "$service" != pushover ] || channel=none
+    case "$service" in
+    slack) answer="$reason" ;;
+    telegram) answer="{\"description\":\"$reason\"}" ;;
+    discord) answer="{\"message\":\"$reason\"}" ;;
+    pushover) channel=none answer="{\"errors\":[\"$reason\"]}" ;;
+    esac
     send NOTIFICATION_CHANNEL="$channel" NOTIFICATION_PUSHOVER=true URGENT=true REFUSED_BY="$service" REFUSED_ANSWER="$answer"
     is "$status" 1
     says "refused the message (HTTP 400): bad "
     says "***"
     pass
 done <<EOF
-slack|bad $slack_url
-slack|bad /services/T0AAAAAAA/B0BBBBBBB/slackslackslack
-slack|bad {"url":"https:\\/\\/hooks.slack.com\\/services\\/T0AAAAAAA\\/B0BBBBBBB\\/slackslackslack"}
+slack|bad T0AAAAAAA B0BBBBBBB slackslackslack
 telegram|bad $telegram_token for $telegram_chat
-telegram|bad https://api.telegram.org/bot$telegram_token/sendMessage
+telegram|bad https:\\/\\/api.telegram.org\\/bot$telegram_token\\/sendMessage
 telegram|bad /bot123456789%3Atelegram_token-standin/sendMessage
 discord|bad $discord_url?wait=true
 discord|bad token discord_token-discord_token00000 of 112233445566778899
@@ -307,8 +332,9 @@ pushover|bad $(printf '%290s' '')$app_token
 EOF
 
 case_name="an answer cannot add a line to the log"
-send NOTIFICATION_CHANNEL=slack REFUSED_BY=slack REFUSED_ANSWER=$'no\n::add-mask::x\r::error::y'
+send NOTIFICATION_CHANNEL=telegram REFUSED_BY=telegram REFUSED_ANSWER='{"description":"no\n::add-mask::x\r::error::y"}'
 is "$status" 1
+says "no ::add-mask::x ::error::y"
 is "$(wc -l <"$work/output" | tr -d ' ')" 1
 pass
 

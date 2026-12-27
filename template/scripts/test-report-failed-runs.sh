@@ -51,8 +51,10 @@ how_to_write="write its name in one line, without a comment behind it, without a
 # urgent_complaints TREE — a mark in the watched list that would not work.
 urgent_complaints() {
     local file="$1/.github/workflows/report-failed-runs.yml" marked
+    # An entry of the list up to its comment; a name in quotes may hold a # too.
+    local entry='^ +- +("[^"]*"|'\''[^'\'']*'\''|[^"'\''[:space:]]([^[:space:]]|[[:space:]]+[^#[:space:]])*)'
     # A comment behind a name that speaks of urgent and is not the mark itself.
-    sed -n '/^    workflows:/,/^[^ ]/p' "$file" | grep -Ei '^ +- .*#.*urgent' | grep -Ev '[[:space:]]# urgent[[:space:]]*$' |
+    sed -n '/^    workflows:/,/^[^ ]/p' "$file" | grep -Ei "${entry}[[:space:]]*#.*urgent" | grep -Ev "${entry}[[:space:]]+# urgent[[:space:]]*\$" |
         sed 's/^ *- //;s/$/: write the mark exactly as # urgent/' || true
     marked="$("$1/scripts/report-failed-runs.sh" --urgent)"
     if [ -n "$marked" ] && ! grep -Eq '^ +NOTIFICATION_PUSHOVER: "true"$' "$file"; then
@@ -318,21 +320,26 @@ mark() {
 
 case_name="only the mark makes a name urgent"
 [ -z "$("$tree/scripts/report-failed-runs.sh" --urgent)" ] || fail "read: $("$tree/scripts/report-failed-runs.sh" --urgent)"
-mark '      - "Build & Validate" # urgent' "      - 'Nightly'   # urgent " '      - Weekly scan # urgent' '      - "Not # urgent"' '      - Plain'
+mark '      - "Build & Validate" # urgent' "      - 'Nightly'   # urgent " '      - Weekly scan # urgent' '      - "Not # urgent"' '      - Plain' \
+    '      - "Scan # 1" # urgent' '      - "Scan # 2" # previously # urgent' '      - Scan 3 # previously # urgent'
 [ "$("$tree/scripts/report-failed-runs.sh" --urgent)" = "Build & Validate
 Nightly
-Weekly scan" ] || fail "read: $("$tree/scripts/report-failed-runs.sh" --urgent)"
+Weekly scan
+Scan # 1" ] || fail "read: $("$tree/scripts/report-failed-runs.sh" --urgent)"
 [ "$("$tree/scripts/report-failed-runs.sh" --watched)" = "Build & Validate
 Nightly
 Weekly scan
 Not # urgent
-Plain" ] || fail "read: $("$tree/scripts/report-failed-runs.sh" --watched)"
+Plain
+Scan # 1
+Scan # 2
+Scan 3" ] || fail "read: $("$tree/scripts/report-failed-runs.sh" --watched)"
 pass
 
 case_name="a mark that would not work is found"
-mark '      - "Build & Validate" # urgent' '      - Plain # a comment'
+mark '      - "Build & Validate" # urgent' '      - Plain # a comment' '      - "Not # urgent"' "      - 'Scan # 1' # urgent" '      - Weekly scan # urgent'
 [ -z "$(urgent_complaints "$tree")" ] || fail "false alarm: $(urgent_complaints "$tree")"
-for wrong in '# Urgent' '#urgent' '# urgent!' '# this is urgent'; do
+for wrong in '# Urgent' '#urgent' '# urgent!' '# this is urgent' '# previously # urgent'; do
     mark "      - \"Nightly\" $wrong"
     [ "$(urgent_complaints "$tree")" = "\"Nightly\" $wrong: write the mark exactly as # urgent" ] || fail "found: $(urgent_complaints "$tree")"
 done
@@ -962,6 +969,7 @@ report 1
 writes "POST issues"
 has "$(body)" "failed jobs: \`slow\` (timed_out)"
 lacks "$(body)" "after\`"
+[ "$(output message | sed -n 4p)" = "Failed jobs: slow (timed_out)" ] || fail "the message is: $(output message)"
 pass
 
 begin "a run that failed on a cancelled job names it"
@@ -971,6 +979,7 @@ report 1
 writes "POST issues"
 has "$(body)" "failed jobs: \`macos\` (cancelled)"
 lacks "$(body)" "lint"
+[ "$(output message | sed -n 4p)" = "Failed jobs: macos (cancelled)" ] || fail "the message is: $(output message)"
 pass
 
 begin "an older run that finishes late decides nothing"

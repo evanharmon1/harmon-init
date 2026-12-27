@@ -387,8 +387,8 @@ off (re-enabling it re-triggers the collision).
       the urgent workflows.
 [% endif %]
       Then send the test message: Actions → **Report Failed Runs** → **Run
-      workflow**. Until then each report warns that a secret is missing. The steps
-      are in [guides/notifications.md](guides/notifications.md).
+      workflow**. It warns when a secret is missing. A report warns only when it has
+      a message to send. The steps are in [guides/notifications.md](guides/notifications.md).
 [% endif %]
 [% if project_type == 'web-app' %]
 - [ ] **[human-only]** Probe: Read the repository security configuration and published security guidance. Write: none. <!-- reconcile-id: template-product-security-this-is-a-web-app-l-033 --> **Product security** (this is a web-app — likely a customer-facing product):

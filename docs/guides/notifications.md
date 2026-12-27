@@ -17,6 +17,9 @@ names the repository, the branch, the workflows and the failed jobs, and links t
 issue and the runs. **From a private repository, too, these names and links leave
 GitHub** and are stored by the service.
 
+Without a channel, only the start of an urgent failure is sent, to Pushover. Nothing is
+sent there when it recovers.
+
 - **Names are plain data.** They cannot mention a person or a channel and cannot
   change the format. An `@` is shown as `＠` for this reason. Invisible characters
   are taken out, and a text that is too long is cut.
@@ -27,6 +30,8 @@ GitHub** and are stored by the service.
 - **A refused message is a failure.** The sender tries up to three times. Then the job
   "Report Failed Runs" fails, after the issue was written and the other service was
   tried. That message is not sent again later.
+- **A message can arrive more than once**, also an emergency: when a service answers too
+  late, the sender tries again, although the message may have arrived.
 
 ## Mark a workflow as urgent
 
@@ -41,7 +46,8 @@ Write `# urgent` behind the name in the `workflows:` list of
 
 When a marked workflow starts to fail, Pushover gets the message in addition to the
 channel. It repeats every 5 minutes for 3 hours, or until a person acknowledges it
-in the Pushover app. Every other message goes only to the channel. Mark
+in the Pushover app. An emergency can also name workflows without the mark that
+started to fail at the same time. Every other message goes only to the channel. Mark
 only what cannot wait: an alarm that comes often is soon ignored.
 `task test:report-failed-runs` fails for a mark that is written in another way.
 
@@ -57,10 +63,13 @@ shell. `gh` asks for the value when you leave out the pipe.
   op read "op://<vault>/<item>/<field>" | task secret:set:gh NAME=TELEGRAM_BOT_TOKEN REPO=evanharmon1/harmon-init
   ```
 
-- **Organization:** store it once and name the repositories that may use it:
+- **Organization:** store it once and name the repositories that may use it. `gh` also
+  stores an empty value, so the check keeps a failed read from replacing a working
+  secret with nothing:
 
   ```sh
-  op read "op://<vault>/<item>/<field>" | gh secret set SLACK_WEBHOOK_URL --org <organization> --repos <repository>,<repository>
+  (value="$(op read "op://<vault>/<item>/<field>")" && [ -n "$value" ] &&
+    printf '%s' "$value" | gh secret set SLACK_WEBHOOK_URL --org <organization> --repos <repository>,<repository>)
   ```
 
   On GitHub Free, a private repository cannot read the secrets of its organization.

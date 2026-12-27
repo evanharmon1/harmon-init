@@ -58,12 +58,14 @@ watched() {
         /^[[:space:]]*(#|$)/ { next }
         /^    workflows:[[:space:]]*$/ { on = 1; next }
         on && /^[[:space:]]+- / {
-            marked = /[[:space:]]# urgent[[:space:]]*$/
             sub(/^[[:space:]]+- +/, "")
+            entry = $0
             if (sub(/^"/, "")) sub(/"[[:space:]]*(#.*)?$/, "")
             else if (sub(/^\047/, "")) sub(/\047[[:space:]]*(#.*)?$/, "")
             else { sub(/[[:space:]]+#.*$/, ""); sub(/[[:space:]]+$/, "") }
-            if (only == "" || marked) print
+            # What stands behind the name, and behind its closing quote.
+            comment = substr(entry, length($0) + 1 + (entry ~ /^["\047]/ ? 2 : 0))
+            if (only == "" || comment ~ /^[[:space:]]+# urgent[[:space:]]*$/) print
             next
         }
         on { exit }
@@ -206,7 +208,10 @@ jq -n --slurpfile pages "$work/issues" --slurpfile results "$work/results" \
     def plain: gsub("[\\p{C}\\p{Zl}\\p{Zp}]+"; " ") | .[0:60] | if test("[^ ]") then . else "?" end;
     def some($max; $separator): (.[0:$max] | join($separator))
         + (if length > $max then "\($separator)and \(length - $max) more" else "" end);
-    def short_jobs: if . == [] then "none (the run failed before a job could)" else map(.name | plain) | some(3; ", ") end;
+    def short_jobs:
+        if . == [] then "none (the run failed before a job could)"
+        else map((.name | plain) + (if .conclusion == "failure" then "" else " (\(.conclusion))" end)) | some(3; ", ")
+        end;
     def short: "\(.name | plain) (\(.series)): \($base)/actions/runs/\(.run)"
         + (if .state == "failing" then "\nFailed jobs: \(.short_jobs)" else "" end);
     def text($title): {title: "\($repo): \($title)", lines: (map(short) | some(5; "\n"))};

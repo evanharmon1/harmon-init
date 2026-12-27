@@ -101,44 +101,48 @@ body() {
         end'
 }
 
-# answer — what the service said, in one line and without any secret: neither
-# whole nor a part of it, because an answer may repeat the URL in another form.
+# answer FILTER — why the service refused the text, in one line: only what FILTER
+# takes from its answer, because the rest may hold a value that is not stored as a
+# secret yet, like the new id of a Telegram group. No secret is in it, neither whole
+# nor a part of it, because an answer may repeat the URL in another form.
 answer() {
     # shellcheck disable=SC2086 # a list of names
-    jq -R -s -r '
-        reduce ($ARGS.positional[] | $ENV[.] // "" | (., (split("[/:]"; null)[] | select(length > 7))) | select(. != "")) as $secret
+    jq -R -s -r "[try ($1) catch empty | strings][0] // \"\""'
+        | reduce ($ARGS.positional[] | $ENV[.] // "" | (., (split("[/:]"; null)[] | select(length > 7))) | select(. != "")) as $secret
             (.; split($secret) | join("***"))
-        | gsub("[\\p{C}\\p{Zl}\\p{Zp}]"; " ") | .[:300]
+        | gsub("[\\p{C}\\p{Zl}\\p{Zp}]"; " ") | .[:300] | if test("[^ ]") then . else "no reason given" end
     ' --args $secrets <"$work/answer"
 }
 
 # deliver SERVICE — fails when SERVICE did not take the text.
 deliver() {
-    local service="$1" needed url_secret="" form="" url="" accepted name missing="" request code status=0
+    local service="$1" needed form url="" accepted reason name missing="" request code status=0
     case "$service" in
     slack)
-        needed="SLACK_WEBHOOK_URL" url_secret="SLACK_WEBHOOK_URL"
-        form='^https://hooks\.slack(-gov)?\.com/[A-Za-z0-9/_-]+$'
+        needed="SLACK_WEBHOOK_URL"
         url="$SLACK_WEBHOOK_URL"
         accepted='. == "ok"'
+        # Slack answers with a word like invalid_token, not with JSON.
+        reason='rtrimstr("\n") | select(test("^[A-Za-z0-9_ .,-]{1,100}$"))'
         ;;
     telegram)
-        needed="TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID" url_secret="TELEGRAM_BOT_TOKEN"
-        form='^[0-9]+:[A-Za-z0-9_-]+$'
+        needed="TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID"
         url="https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage"
         accepted='.ok == true'
+        reason='fromjson | .description'
         ;;
     discord)
-        needed="DISCORD_WEBHOOK_URL" url_secret="DISCORD_WEBHOOK_URL"
-        form='^https://((ptb|canary)\.)?discord(app)?\.com/api/(v[0-9]+/)?webhooks/[0-9]+/[A-Za-z0-9_-]+$'
+        needed="DISCORD_WEBHOOK_URL"
         # Without wait, Discord does not report every message that it dropped.
         url="$DISCORD_WEBHOOK_URL?wait=true"
         accepted='has("id")'
+        reason='fromjson | .message'
         ;;
     pushover)
         needed="PUSHOVER_APP_TOKEN PUSHOVER_USER_KEY"
         url="https://api.pushover.net/1/messages.json"
         accepted='.status == 1'
+        reason='fromjson | .errors | join(", ")'
         ;;
     esac
 
@@ -150,16 +154,27 @@ deliver() {
         return 0
     fi
     # The form also makes sure that the secret goes to its own service only.
-    if [ -n "$url_secret" ] && ! [[ "${!url_secret}" =~ $form ]]; then
-        say error "nothing was sent to $service, because $url_secret does not have the form of one"
-        return 1
-    fi
+    for name in $needed; do
+        case "$name" in
+        SLACK_WEBHOOK_URL) form='^https://hooks\.slack(-gov)?\.com/[A-Za-z0-9/_-]+$' ;;
+        TELEGRAM_BOT_TOKEN) form='^[0-9]+:[A-Za-z0-9_-]+$' ;;
+        TELEGRAM_CHAT_ID) form='^(-?[0-9]+|@[A-Za-z0-9_]+)$' ;;
+        DISCORD_WEBHOOK_URL) form='^https://((ptb|canary)\.)?discord(app)?\.com/api/(v[0-9]+/)?webhooks/[0-9]+/[A-Za-z0-9_-]+$' ;;
+        PUSHOVER_APP_TOKEN | PUSHOVER_USER_KEY) form='^[A-Za-z0-9]{30}$' ;;
+        esac
+        if ! [[ "${!name}" =~ $form ]]; then
+            say error "nothing was sent to $service, because $name does not have the form of one"
+            return 1
+        fi
+    done
     request="$(body "$service")" || {
         say error "nothing was sent to $service, because the text could not be prepared"
         return 1
     }
 
-    # curl repeats only what may pass later: a timeout, 408, 429 and most 5xx.
+    # curl repeats what may pass later: a timeout, 408, 429 and most 5xx. The service
+    # may have taken the message before a timeout, so it can arrive more than once.
+    # That is better than an emergency that never arrives.
     : >"$work/answer"
     code="$(curl -q --silent --config - --proto '=https' --header 'Content-Type: application/json' \
         --data-binary @/dev/fd/3 --output "$work/answer" --write-out '%{http_code}' \
@@ -171,7 +186,7 @@ deliver() {
     fi
     if [ "$code" != 200 ] ||
         ! jq -R -s -e ". as \$raw | (try fromjson catch (\$raw | rtrimstr(\"\n\"))) | $accepted" "$work/answer" >/dev/null 2>&1; then
-        say error "$service refused the message (HTTP $code): $(answer)"
+        say error "$service refused the message (HTTP $code): $(answer "$reason")"
         return 1
     fi
     echo "Sent to $service."

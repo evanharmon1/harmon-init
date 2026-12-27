@@ -318,8 +318,8 @@ key, billed at pay-as-you-go API rates). Then `gh secret set CLAUDE_CODE_OAUTH_T
 - [ ] **[human-only]** Probe: Read Actions secret names with gh secret list and inspect the latest log of the failed-runs report. Write: none. <!-- reconcile-id: root-set-up-notifications-telegram-050 --> **Set up notifications (Telegram)** — create the bot, then store
       `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` as Actions secrets, the values on
       stdin. Then send the test message: Actions → **Report Failed Runs** → **Run
-      workflow**. Until then each report warns that a secret is missing. The steps
-      are in [guides/notifications.md](guides/notifications.md).
+      workflow**. It warns when a secret is missing. A report warns only when it has
+      a message to send. The steps are in [guides/notifications.md](guides/notifications.md).
 - [ ] **[human-only]** Probe: Read GitHub App registrations for the expected CI app name. Write: none. <!-- reconcile-id: root-create-the-ci-github-app-evanharmon1-027 --> **Create** the CI GitHub App `evanharmon1-ci` by hand (one App per org;
       **Settings → Developer settings → GitHub Apps**), or reuse the org's existing one.
 - [ ] **[human-only]** Probe: Read the CI GitHub App permissions in its settings. Write: none. <!-- reconcile-id: root-confirm-ci-github-app-permissions-th-028 --> **Confirm CI GitHub App permissions** — the App must grant
