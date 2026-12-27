@@ -3969,6 +3969,11 @@ if grep -Eq '^include_terraform:[[:space:]]+(true|yes)$' .copier-answers.yml; th
             cat >"$tf_bin/terraform" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$TF_TEST_LOG"
+[ -z "${GIT_DIR+x}${GIT_WORK_TREE+x}${GIT_INDEX_FILE+x}" ] || exit 1
+if [ "${TF_TEST_FAIL:-}" = 1 ]; then
+    [ "$2" != validate ] || echo "invalid resource reference" >&2
+    exit 1
+fi
 case "$2" in
     validate) [ -d terraform/.terraform ] ;;
     init) mkdir -p terraform/.terraform ;;
@@ -3980,7 +3985,8 @@ EOF
             tf_validate="-chdir=terraform validate -no-color"
             tf_init="-chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color"
             for tf_run in fresh offline; do
-                PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/$tf_run" task validate ||
+                GIT_DIR=caller GIT_WORK_TREE=caller GIT_INDEX_FILE=caller \
+                    PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/$tf_run" task validate ||
                     err "task validate failed on the $tf_run Terraform checkout"
             done
             [ "$(cat "$tf_bin/fresh")" = "$(printf '%s\n' "$tf_validate" "$tf_init" "$tf_validate")" ] ||
@@ -3988,8 +3994,13 @@ EOF
             [ "$(cat "$tf_bin/offline")" = "$(printf '%s\n' "$tf_validate" "$tf_validate")" ] ||
                 err "working Terraform checkout must validate without init"
             rmdir terraform/.terraform
-            tf_install="$(PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/install" task --color=false --dry install 2>&1)" || err "cannot inspect task install"
-            grep -qF -- "terraform $tf_init" <<<"$tf_install" || err "task install must initialize Terraform"
+            if PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/failed" TF_TEST_FAIL=1 task validate >"$tf_bin/output" 2>&1; then
+                err "task validate ignored a failed init"
+            fi
+            grep -qxF -- "$tf_init" "$tf_bin/failed" || err "missing failed init attempt"
+            grep -qF 'invalid resource reference' "$tf_bin/output" || err "init hid the validation error"
+            tf_install="$(task --color=false --dry install 2>&1)" || err "cannot inspect task install"
+            grep -qF -- "./scripts/terraform-init.sh" <<<"$tf_install" || err "task install must initialize Terraform"
         fi
 
         for tf_task in lint:terraform check; do

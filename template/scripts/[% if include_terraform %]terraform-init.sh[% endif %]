@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -eu
+
+# A linked worktree's pre-push hook sets GIT_DIR. A Git module checkout
+# could then overwrite the caller's worktree instead of updating its clone.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+diagnostics=$(terraform -chdir=terraform validate -no-color 2>&1) && exit 0
+if ! terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color; then
+    printf '%s\n' "$diagnostics" >&2
+    exit 1
+fi

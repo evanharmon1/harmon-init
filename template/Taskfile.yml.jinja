@@ -481,17 +481,14 @@ tasks:
 
   terraform:init:
     desc: Install Terraform dependencies without configuring the backend
-    # A working checkout can validate offline even when init needs the registry.
-    status:
-      - terraform -chdir=terraform validate -no-color >/dev/null 2>&1
     cmds:
-      - terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color
+      - ./scripts/terraform-init.sh
 
   lint:terraform:validate:
     desc: Terraform validate
     deps: [terraform:init]
     cmds:
-      - terraform -chdir=terraform validate -no-color
+      - env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE terraform -chdir=terraform validate -no-color
 [% endif %]
 [% if include_ansible %]
 

@@ -230,14 +230,14 @@ if [ -f uv.lock ]; then
 else
     note_not_applicable "dependencies: no uv.lock"
 fi
-if [ -f terraform/.terraform.lock.hcl ]; then
+if [ -f terraform/.terraform.lock.hcl ] && [ -x ./scripts/terraform-init.sh ]; then
     if command -v terraform >/dev/null 2>&1; then
-        run_step "terraform init" terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color
+        run_step "terraform init" ./scripts/terraform-init.sh
     else
         note_skipped "dependencies: terraform/.terraform.lock.hcl present but terraform is not on PATH"
     fi
 else
-    note_not_applicable "dependencies: no terraform/.terraform.lock.hcl"
+    note_not_applicable "dependencies: missing Terraform lock file or init helper"
 fi
 
 # --- summary ---

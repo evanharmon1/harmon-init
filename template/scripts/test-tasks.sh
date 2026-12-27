@@ -576,7 +576,7 @@ rmdir "${pnpm_legacy}"
 : >"${pnpm_uninstall_marker}"
 EOF
     chmod +x "${pnpm_test_bin}/npm"
-    for stub in pnpm lefthook uv; do
+    for stub in pnpm lefthook uv terraform; do
         printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"${pnpm_test_bin}/${stub}"
         chmod +x "${pnpm_test_bin}/${stub}"
     done
