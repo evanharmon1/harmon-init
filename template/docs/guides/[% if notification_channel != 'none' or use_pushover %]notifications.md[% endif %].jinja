@@ -63,6 +63,7 @@ only what cannot wait: an alarm that comes often is soon ignored.
 Before you switch Pushover off, take the `# urgent` marks out of the list, because the
 update keeps them, and `task test:report-failed-runs` fails for a mark without Pushover.
 
+[% set first_secret = {'slack': 'SLACK_WEBHOOK_URL', 'telegram': 'TELEGRAM_BOT_TOKEN', 'discord': 'DISCORD_WEBHOOK_URL'}.get(notification_channel, 'PUSHOVER_APP_TOKEN') %]
 ## Store a secret
 
 Pipe the value on stdin, so that it is in no argument and not in the history of your
@@ -72,7 +73,7 @@ shell.
   its documentation shows. Store each secret in each repository:
 
   ```sh
-  op read "op://<vault>/<item>/<field>" | task secret:set:gh NAME=TELEGRAM_BOT_TOKEN REPO=[[ github_org ]]/[[ project_slug ]]
+  op read "op://<vault>/<item>/<field>" | task secret:set:gh NAME=[[ first_secret ]] REPO=[[ github_org ]]/[[ project_slug ]]
   ```
 
 - **Organization:** store it once and name the repositories that may use it. `gh` also
@@ -81,7 +82,7 @@ shell.
 
   ```sh
   (value="$(op read "op://<vault>/<item>/<field>")" && [ -n "$value" ] &&
-    printf '%s' "$value" | gh secret set SLACK_WEBHOOK_URL --org <organization> --repos <repository>,<repository>)
+    printf '%s' "$value" | gh secret set [[ first_secret ]] --org <organization> --repos <repository>,<repository>)
   ```
 
   `--repos` sets the whole list, so name all repositories each time. On GitHub Free, a

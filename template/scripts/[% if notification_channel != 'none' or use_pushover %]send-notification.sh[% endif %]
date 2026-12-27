@@ -6,7 +6,8 @@
 # hand over any text through `env`:
 #
 #   MESSAGE                the text; when it is empty there is nothing to send
-#   URGENT                 "true" also sends it to Pushover, as an emergency
+#   URGENT                 "true" also sends it to Pushover, as an emergency, and
+#                          there first
 #   NOTIFICATION_CHANNEL   none (default), slack, telegram or discord
 #   NOTIFICATION_PUSHOVER  "true" where this repository uses Pushover
 #
@@ -40,11 +41,12 @@ case "$channel" in none | slack | telegram | discord) ;; *) wrong_use "NOTIFICAT
 case "${URGENT:-false}" in true | false) ;; *) wrong_use "URGENT must be true or false" ;; esac
 case "${NOTIFICATION_PUSHOVER:-false}" in true | false) ;; *) wrong_use "NOTIFICATION_PUSHOVER must be true or false" ;; esac
 
+# The emergency first, so that a channel that hangs cannot take its time.
 services=""
-[ "$channel" = none ] || services="$channel"
 if [ "${URGENT:-false}" = true ] && [ "${NOTIFICATION_PUSHOVER:-false}" = true ]; then
-    services="$services pushover"
+    services="pushover"
 fi
+[ "$channel" = none ] || services="$services $channel"
 case "${MESSAGE:-}" in *[![:space:]]*) ;; *)
     echo "There is nothing to send."
     exit 0
@@ -174,13 +176,13 @@ deliver() {
         return 1
     }
 
-    # curl repeats what may pass later: a timeout, 408, 429 and most 5xx. The service
-    # may have taken the message before a timeout, so it can arrive more than once.
-    # That is better than an emergency that never arrives.
+    # curl repeats what may pass later: a timeout, a refused connection, 408, 429 and
+    # most 5xx. The service may have taken the message before a timeout, so it can
+    # arrive more than once. That is better than an emergency that never arrives.
     : >"$work/answer"
     code="$(curl -q --silent --config - --proto '=https' --header 'Content-Type: application/json' \
         --data-binary @/dev/fd/3 --output "$work/answer" --write-out '%{http_code}' \
-        --max-time 20 --retry 2 --retry-delay 5 --retry-max-time 60 \
+        --max-time 20 --retry 2 --retry-connrefused --retry-delay 5 --retry-max-time 60 \
         3< <(printf '%s' "$request") < <(printf 'url = "%s"\n' "$url"))" || status=$?
     if [ "$status" != 0 ]; then
         say error "$service could not be reached (curl exit status $status)"

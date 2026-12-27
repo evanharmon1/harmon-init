@@ -131,9 +131,9 @@ is "$(body discord 'tojson')" '{"content":"It works","allowed_mentions":{"parse"
 pass
 
 for channel in none slack telegram discord; do
-    case_name="an urgent text goes to Pushover and to the channel: $channel"
+    case_name="an urgent text goes to Pushover first and then to the channel: $channel"
     send NOTIFICATION_CHANNEL="$channel" NOTIFICATION_PUSHOVER=true URGENT=true
-    if [ "$channel" = none ]; then went_to pushover; else went_to "$channel" pushover; fi
+    if [ "$channel" = none ]; then went_to pushover; else went_to pushover "$channel"; fi
     is "$(cat "$CALLS/pushover.url")" https://api.pushover.net/1/messages.json
     is "$(body pushover 'tojson')" "{\"token\":\"$app_token\",\"user\":\"$user_token\",\"message\":\"It works.\",\"priority\":2,\"retry\":300,\"expire\":10800}"
     case_name="another text does not go to Pushover: $channel"
@@ -154,7 +154,7 @@ pass
 
 case_name="curl gets a time limit, tries again, and uses https only"
 send NOTIFICATION_CHANNEL=slack
-for argument in --max-time --retry --retry-max-time '=https'; do
+for argument in --max-time --retry --retry-connrefused --retry-max-time '=https'; do
     grep -Fxq -- "$argument" "$CALLS/arguments" || fail "missing: $argument"
 done
 pass
@@ -300,7 +300,7 @@ while IFS='|' read -r service code answer reason; do
     send NOTIFICATION_CHANNEL="$channel" NOTIFICATION_PUSHOVER=true URGENT=true \
         REFUSED_BY="$service" REFUSED_CODE="$code" REFUSED_ANSWER="$answer"
     is "$status" 1
-    called "$channel" pushover
+    called pushover "$channel"
     grep -Fxq -- "::error title=send-notification::$service refused the message (HTTP $code): $reason" "$work/output" ||
         fail "it does not give exactly this reason: $reason"
     says "Sent to $other."
@@ -310,7 +310,7 @@ done < <(refusals)
 case_name="a service that cannot be reached is a failure"
 send NOTIFICATION_CHANNEL=slack UNREACHABLE=slack NOTIFICATION_PUSHOVER=true URGENT=true
 is "$status" 1
-called slack pushover
+called pushover slack
 says "slack could not be reached (curl exit status 28)"
 pass
 
@@ -359,7 +359,7 @@ pass
 
 case_name="Telegram and Pushover: no mention, and no format is asked for"
 send NOTIFICATION_CHANNEL=telegram MESSAGE="$hostile <b>x</b>" NOTIFICATION_PUSHOVER=true URGENT=true
-went_to telegram pushover
+went_to pushover telegram
 is "$(body telegram .text)" "$(tr -d '\n' <<<"${hostile//@/＠} <b>x</b>")"
 is "$(body pushover .message)" "$(body telegram .text)"
 is "$(body telegram 'has("parse_mode") or has("entities")')" false

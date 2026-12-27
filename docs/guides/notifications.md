@@ -72,7 +72,7 @@ shell.
 
   ```sh
   (value="$(op read "op://<vault>/<item>/<field>")" && [ -n "$value" ] &&
-    printf '%s' "$value" | gh secret set SLACK_WEBHOOK_URL --org <organization> --repos <repository>,<repository>)
+    printf '%s' "$value" | gh secret set TELEGRAM_BOT_TOKEN --org <organization> --repos <repository>,<repository>)
   ```
 
   `--repos` sets the whole list, so name all repositories each time. On GitHub Free, a
