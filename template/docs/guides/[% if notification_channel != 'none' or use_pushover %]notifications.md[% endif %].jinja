@@ -17,7 +17,9 @@ copier update --trust --data notification_channel=<channel> --data use_pushover=
 
 Do not edit `.copier-answers.yml` by hand, because Copier then keeps the old channel.
 After the update, check that the last step of `.github/workflows/report-failed-runs.yml`
-names the new channel. With both switched off, that step is gone.
+names the new channel. With both switched off, that step is gone. After a switch, delete
+the old Actions secret and remove the old webhook or bot token at the service, because a
+report that was started before the switch still sends to the old channel.
 
 ## What is sent
 
@@ -59,6 +61,9 @@ in the Pushover app. An emergency can also name workflows without the mark that
 started to fail at the same time. Every other message goes only to the channel. Mark
 only what cannot wait: an alarm that comes often is soon ignored.
 `task test:report-failed-runs` fails for a mark that is written in another way.
+
+Before you switch Pushover off, take the `# urgent` marks out of the list, because the
+update keeps them, and `task test:report-failed-runs` fails for a mark without Pushover.
 
 ## Store a secret
 

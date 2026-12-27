@@ -58,12 +58,14 @@ fi
 work="$(mktemp -d "${TMPDIR:-/tmp}/send-notification.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
-# A secret that was stored with a line break at its end still works.
+# A secret that was stored with a line break at its end still works. A space or a
+# line break inside a value stays, so that the check of its form refuses it.
 secrets="SLACK_WEBHOOK_URL TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID DISCORD_WEBHOOK_URL PUSHOVER_APP_TOKEN PUSHOVER_USER_KEY"
 for name in $secrets; do
     value="${!name:-}"
+    value="${value#"${value%%[![:space:]]*}"}"
     export "${name?}"
-    printf -v "$name" '%s' "${value//[[:space:]]/}"
+    printf -v "$name" '%s' "${value%"${value##*[![:space:]]}"}"
 done
 
 # body SERVICE — the request for SERVICE. Lengths are counted in UTF-16 units,

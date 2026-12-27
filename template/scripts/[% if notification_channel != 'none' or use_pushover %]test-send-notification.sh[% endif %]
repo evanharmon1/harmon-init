@@ -224,12 +224,21 @@ send NOTIFICATION_CHANNEL=slack SLACK_WEBHOOK_URL= NOTIFICATION_PUSHOVER=true UR
 went_to pushover
 pass
 
-case_name="a line break at the end of a stored secret does no harm"
-send NOTIFICATION_CHANNEL=telegram TELEGRAM_BOT_TOKEN="$telegram_token"$'\n' TELEGRAM_CHAT_ID="$telegram_chat"$'\r\n'
+case_name="a space or a line break around a stored secret does no harm"
+send NOTIFICATION_CHANNEL=telegram TELEGRAM_BOT_TOKEN="$telegram_token"$'\n' TELEGRAM_CHAT_ID=" $telegram_chat"$'\r\n'
 went_to telegram
 is "$(cat "$CALLS/telegram.url")" "https://api.telegram.org/bot$telegram_token/sendMessage"
 is "$(body telegram .chat_id)" "$telegram_chat"
 pass
+
+for chat in '@my channel' $'4242\n4343'; do
+    case_name="a chat id of two parts is not joined to another one: $chat"
+    send NOTIFICATION_CHANNEL=telegram TELEGRAM_CHAT_ID="$chat"
+    is "$status" 1
+    called
+    says "TELEGRAM_CHAT_ID does not have the form of one"
+    pass
+done
 
 while read -r channel name value; do
     case_name="a secret of another form goes nowhere: $value"

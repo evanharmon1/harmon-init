@@ -8,7 +8,9 @@ details stay in the rolling GitHub issue; see
 
 This repository's channel (`notification_channel`): **telegram**. Pushover for
 emergencies (`use_pushover`): **off**. harmon-init is the template itself, so change
-`.dogfood-answers.yml` and the workflow together.
+`.dogfood-answers.yml` and the workflow together. After a switch, delete the old Actions
+secret and remove the old webhook or bot token at the service, because a report that was
+started before the switch still sends to the old channel.
 
 ## What is sent
 
@@ -50,6 +52,9 @@ in the Pushover app. An emergency can also name workflows without the mark that
 started to fail at the same time. Every other message goes only to the channel. Mark
 only what cannot wait: an alarm that comes often is soon ignored.
 `task test:report-failed-runs` fails for a mark that is written in another way.
+
+Before you switch Pushover off, take the `# urgent` marks out of the list, because the
+update keeps them, and `task test:report-failed-runs` fails for a mark without Pushover.
 
 ## Store a secret
 

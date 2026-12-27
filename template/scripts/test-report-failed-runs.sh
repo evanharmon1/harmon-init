@@ -151,12 +151,19 @@ sending_complaints() {
     if [ -n "$names" ]; then expected=1; else expected=0; fi
     [ "$sender" = "$expected" ] || echo "it has $sender steps that send, not $expected"
 
-    before="$(sed '/^      - name: Send the message$/,$d' <<<"$code")"
+    # The watched names with their comments and the mention are plain data, where
+    # the word may stand. With an expression in it, a line is not plain.
+    before="$(sed -e '/^      - name: Send the message$/,$d' \
+        -e '/^    workflows:/,/^ *[^ -]/{/^ *- /{/\${{/!d;};}' -e '/^ *MENTION: /{/\${{/!d;}' <<<"$code")"
     after="$(sed -n '/^      - name: Send the message$/,$p' <<<"$code")"
     ! grep -iq 'secrets' <<<"$before" || echo "a stored secret is outside of the step that sends"
     expected="$(for name in $names; do echo "          $name: \${{ secrets.$name }}"; done)"
     [ "$(grep -i 'secrets' <<<"$after" || true)" = "$expected" ] || echo "the step that sends does not have exactly these secrets: $names"
     ! grep -Eq 'GH_TOKEN|github\.token|GITHUB_TOKEN' <<<"$after" || echo "the step that sends has the token for GitHub"
+    # Without this line no emergency is ever sent, and no run fails for it.
+    expected=""
+    [ -z "$pushover" ] || expected='          URGENT: ${{ inputs.urgent || steps.report.outputs.urgent }}'
+    [ "$(grep 'URGENT:' <<<"$after" || true)" = "$expected" ] || echo "the step that sends needs exactly this URGENT line: ${expected:-none}"
 
     expected="run: ./scripts/report-failed-runs.sh"
     [ "$sender" = 0 ] || expected="$expected
@@ -213,6 +220,10 @@ case_name="a weaker workflow is refused"
 sample="$work/sample.yml"
 cat >"$work/good.yml" <<'EOF'
 on:
+  workflow_run:
+    workflows:
+      - "Build & Validate"
+      - "Nightly"
   workflow_dispatch:
 concurrency:
   group: report-failed-runs${{ github.event_name == 'workflow_dispatch' && '-test' || '' }}
@@ -224,6 +235,7 @@ jobs:
         if: github.event_name == 'workflow_run'
         env:
           GH_TOKEN: ${{ github.token }}
+          MENTION: "owner"
         run: ./scripts/report-failed-runs.sh
       - name: Send the message
         env:
@@ -234,6 +246,7 @@ jobs:
             || steps.report.outputs.message }}
           NOTIFICATION_CHANNEL: slack
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          URGENT: ${{ inputs.urgent || steps.report.outputs.urgent }}
           NOTIFICATION_PUSHOVER: "true"
           PUSHOVER_APP_TOKEN: ${{ secrets.PUSHOVER_APP_TOKEN }}
           PUSHOVER_USER_KEY: ${{ secrets.PUSHOVER_USER_KEY }}
@@ -263,6 +276,13 @@ s/github.repository/'x'/
 s/ until you acknowledge it//
 s/steps.report.outputs.message/inputs.text/
 s/^  workflow_dispatch:/  push:/
+s/MENTION: .*/MENTION: ${{ secrets.CI_APP_PRIVATE_KEY }}/
+s/- "Nightly"/- ${{ secrets.CI_APP_PRIVATE_KEY }}/
+/URGENT:/d
+s/URGENT: .*/URGENT: "false"/
+s/inputs.urgent || //
+s/ || steps.report.outputs.urgent//
+/PUSHOVER/d
 EOF
 # A line of the good one, and what somebody adds below it.
 while IFS='|' read -r place added; do
@@ -277,6 +297,24 @@ done <<'EOF'
       - name: Send the message|        if: always()
       - uses:|      - uses: somebody/else@0000
 EOF
+pass
+
+case_name="the word secrets in plain data is no stored secret"
+# The good one again, without a channel and without Pushover.
+sed -e '/^  workflow_dispatch:/d' -e 's/\(group: report-failed-runs\).*/\1/' -e '/^        if:/d' \
+    -e '/- name: Send the message/,$d' "$work/good.yml" >"$work/silent.yml"
+for file in good silent; do
+    while IFS= read -r change; do
+        sed "$change" "$work/$file.yml" >"$sample"
+        ! cmp -s "$sample" "$work/$file.yml" || fail "this changes nothing: $change"
+        found="$(sending_complaints "$sample")"
+        [ -z "$found" ] || fail "false alarm in the $file one: $change: $found"
+    done <<'EOF'
+s/MENTION: .*/MENTION: "acme\/secrets"/
+s/"Nightly"/"Rotate secrets"/
+s/"Nightly"/& # rotates the secrets/
+EOF
+done
 pass
 
 # ── The fake GitHub ──────────────────────────────────────────────────
