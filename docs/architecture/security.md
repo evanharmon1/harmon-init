@@ -785,6 +785,7 @@ TODO: enumerate the tokens/secrets this repo depends on and where each lives:
 |---|---|---|---|
 | `CI_APP_CLIENT_ID` (var) + `CI_APP_PRIVATE_KEY` (secret) | `release.yml` (release-please), `claude-*.yml`, `publish-harmon-devcontainer.yml`, `sync-harmon-devkit.yml`, `update-node.yml`, `update-shfmt.yml` (generated Node repos also use `security-audit-fix.yml`) | repo or org Actions variable + secret | rotate App key per policy |
 | `CLAUDE_CODE_OAUTH_TOKEN` | claude-* workflows | repo Actions secret | TODO |
+| `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` | `report-failed-runs.yml`, only the step that sends the message | repo Actions secret, or an organization one (not for a private repo on GitHub Free) | manual ([guides/notifications.md](../guides/notifications.md)) |
 | `SNYK_TOKEN` | optional Snyk CLI scans; also the weekly `snyk-scheduled.yml` | local env / 1Password locally; repo Actions secret for the weekly schedule | manual |
 | `GH_TOKEN` (the bot's PAT) | the **bot** devcontainer's `gh`/git operations — never the `dev/` profile | 1Password Environment → devcontainer `--env-file` | manual; re-issue before expiry ([guides/bot-account.md](../guides/bot-account.md)) |
 | `FOREMAN_AGENT_GH_TOKEN` (read-only PAT) | handed by foreman to dispatched agents as their `GH_TOKEN`; bot profile only, required before any dispatch | 1Password Environment → devcontainer `--env-file` | manual; rotate with the bot PAT |

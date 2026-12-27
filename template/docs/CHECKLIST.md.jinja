@@ -372,6 +372,24 @@ off (re-enabling it re-triggers the collision).
       and verify one manual run. Confirm Snyk classifies the public Git remote
       correctly. The workflow is advisory and never a required PR check.
 [% endif %]
+[% if notification_channel != 'none' or use_pushover %]
+- [ ] **[human-only]** Probe: Read Actions secret names with gh secret list and inspect the latest log of the failed-runs report. Write: none. <!-- reconcile-id: template-set-up-notifications-097 --> **Set up notifications** — create the bot, webhook or app of each chosen
+      service, and store its Actions secrets:
+[% if notification_channel == 'slack' %]
+      `SLACK_WEBHOOK_URL`.
+[% elif notification_channel == 'telegram' %]
+      `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`.
+[% elif notification_channel == 'discord' %]
+      `DISCORD_WEBHOOK_URL`.
+[% endif %]
+[% if use_pushover %]
+      `PUSHOVER_APP_TOKEN` and `PUSHOVER_USER_KEY` (paid after a trial); then mark
+      the urgent workflows.
+[% endif %]
+      Then send the test message: Actions → **Report Failed Runs** → **Run
+      workflow**. Until then each report warns that a secret is missing. The steps
+      are in [guides/notifications.md](guides/notifications.md).
+[% endif %]
 [% if project_type == 'web-app' %]
 - [ ] **[human-only]** Probe: Read the repository security configuration and published security guidance. Write: none. <!-- reconcile-id: template-product-security-this-is-a-web-app-l-033 --> **Product security** (this is a web-app — likely a customer-facing product):
       visibility-appropriate SAST + Dependabot alerts/Renovate + gitleaks is the

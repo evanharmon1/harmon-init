@@ -291,6 +291,11 @@ logic is `scripts/report-failed-runs.sh`, tested offline by
   shows; a run that GitHub ends as `cancelled`, which a job that hits its
   `timeout-minutes` may be; and some runs of an invalid workflow file, which
   GitHub files under no workflow name.
+- **Messages outside GitHub:** the same two moments also send a short message to
+  Telegram (`notification_channel`), in a second step that alone holds the stored
+  secrets. `scripts/send-notification.sh` sends it and is tested offline by
+  `task test:send-notification`. Setup, the `# urgent` mark for Pushover and the
+  test message are in [notifications.md](../guides/notifications.md).
 - **Labels:** the report sets none, so the classification reconciler adds
   `needs-triage` to the issue as to any other. Leave it there.
 
@@ -801,8 +806,8 @@ repository-scoped `GITHUB_TOKEN` with `issues: write` (see
 [Issue classification reconciler](#issue-classification-reconciler)), and an
 organization-wide walk mints an App installation token in its own job and
 pins its script's source by a `ref:` that Renovate does not bump. The
-[failed-run report](#failed-run-report) also uses only `GITHUB_TOKEN`, with
-`issues: write`.
+[failed-run report](#failed-run-report) also uses only `GITHUB_TOKEN` for GitHub,
+with `issues: write`; the secrets of its chat are for the message alone.
 Third-party actions are pinned by commit SHA and bumped by Renovate.
 
 ## Bootstrap Ubuntu digest updates

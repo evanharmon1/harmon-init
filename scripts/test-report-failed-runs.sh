@@ -2,7 +2,8 @@
 # Offline test of scripts/report-failed-runs.sh and of the workflow that runs
 # it. A fake `gh` answers from one JSON file (the "world", in the shape of
 # recorded GitHub API answers) and applies the writes to it, so whole sequences
-# of failures and recoveries run without a network.
+# of failures and recoveries run without a network. With --workflow it checks
+# only the workflow file.
 # Must stay portable to bash 3.2 and BSD tools.
 # shellcheck disable=SC2016 # jq programs and workflow expressions are literal
 set -euo pipefail
@@ -47,6 +48,18 @@ unclear_name() {
 }
 how_to_write="write its name in one line, without a comment behind it, without a quote, a backslash or a # in it, and not beginning with >, |, &, * or !"
 
+# urgent_complaints TREE — a mark in the watched list that would not work.
+urgent_complaints() {
+    local file="$1/.github/workflows/report-failed-runs.yml" marked
+    # A comment behind a name that speaks of urgent and is not the mark itself.
+    sed -n '/^    workflows:/,/^[^ ]/p' "$file" | grep -Ei '^ +- .*#.*urgent' | grep -Ev '[[:space:]]# urgent[[:space:]]*$' |
+        sed 's/^ *- //;s/$/: write the mark exactly as # urgent/' || true
+    marked="$("$1/scripts/report-failed-runs.sh" --urgent)"
+    if [ -n "$marked" ] && ! grep -Eq '^ +NOTIFICATION_PUSHOVER: "true"$' "$file"; then
+        echo "the mark # urgent does nothing without Pushover (the use_pushover answer)"
+    fi
+}
+
 # complaints TREE — one line for each workflow of TREE that must be watched and
 # is not, or whose name does not tell for certain which workflow it is. The report
 # knows a workflow by its name, so no other file at all may have the same one.
@@ -71,6 +84,11 @@ workflow="$repo/.github/workflows/report-failed-runs.yml"
 
 case_name="every unattended workflow is watched"
 found="$(complaints "$repo")"
+[ -z "$found" ] || fail "$found"
+pass
+
+case_name="every urgent mark works"
+found="$(urgent_complaints "$repo")"
 [ -z "$found" ] || fail "$found"
 pass
 
@@ -104,8 +122,74 @@ case_name="the workflow holds only what it needs"
 permissions="$(awk '/^permissions:/ { on = 1; next } on && /^[^ #]/ { exit } on && NF { print $1 $2 }' "$workflow" | sort | tr '\n' ' ')"
 [ "$permissions" = "actions:read contents:read issues:write " ] || fail "permissions are: $permissions"
 [ "$(grep -c 'permissions:' "$workflow")" = 1 ] || fail "a job sets permissions of its own"
-! grep -q 'secrets\.' "$workflow" || fail "it uses a stored secret"
 grep -Eq '^ +GH_TOKEN: \$\{\{ github\.token \}\}$' "$workflow" || fail "it does not use GITHUB_TOKEN"
+pass
+
+# sending_complaints FILE — a workflow without a channel and without Pushover has
+# no stored secret, no condition and no start by hand. Any other has exactly the
+# secrets of its services, and only in the step that sends and holds no token.
+sending_complaints() {
+    local code names="" name channel pushover sender expected before after
+    code="$(grep -Ev '^ *#' "$1")"
+    sender="$(grep -Fxc '      - name: Send the message' <<<"$code" || true)"
+    channel="$(sed -n 's/^          NOTIFICATION_CHANNEL: //p' <<<"$code")"
+    pushover="$(sed -n 's/^          NOTIFICATION_PUSHOVER: //p' <<<"$code")"
+    case "$channel" in
+    '' | none) ;;
+    slack) names="SLACK_WEBHOOK_URL" ;;
+    telegram) names="TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID" ;;
+    discord) names="DISCORD_WEBHOOK_URL" ;;
+    *) echo "unknown channel: $channel" ;;
+    esac
+    case "$pushover" in
+    '') ;;
+    '"true"') names="$names PUSHOVER_APP_TOKEN PUSHOVER_USER_KEY" ;;
+    *) echo "NOTIFICATION_PUSHOVER must be left out or be \"true\"" ;;
+    esac
+    if [ -n "$names" ]; then expected=1; else expected=0; fi
+    [ "$sender" = "$expected" ] || echo "it has $sender steps that send, not $expected"
+
+    before="$(sed '/^      - name: Send the message$/,$d' <<<"$code")"
+    after="$(sed -n '/^      - name: Send the message$/,$p' <<<"$code")"
+    ! grep -iq 'secrets' <<<"$before" || echo "a stored secret is outside of the step that sends"
+    expected="$(for name in $names; do echo "          $name: \${{ secrets.$name }}"; done)"
+    [ "$(grep -i 'secrets' <<<"$after" || true)" = "$expected" ] || echo "the step that sends does not have exactly these secrets: $names"
+    ! grep -Eq 'GH_TOKEN|github\.token|GITHUB_TOKEN' <<<"$after" || echo "the step that sends has the token for GitHub"
+
+    expected="run: ./scripts/report-failed-runs.sh"
+    [ "$sender" = 0 ] || expected="$expected
+run: ./scripts/send-notification.sh"
+    [ "$(grep -E '^ +(- )?run:' <<<"$code" | sed 's/^ *//')" = "$expected" ] || echo "a run step holds more than a script"
+    [ "$(grep -Ec '^ +(- )?uses:' <<<"$code")" = 1 ] || echo "it uses another action than the checkout"
+
+    # A condition may only keep a test message away from the report. A job that is
+    # skipped for another reason could replace a waiting one.
+    expected=""
+    [ "$sender" = 0 ] || expected="        if: github.event_name == 'workflow_run'"
+    [ "$(grep -E '^ +(- )?if:' <<<"$code" || true)" = "$expected" ] || echo "a skipped run could replace a waiting one"
+    expected=0
+    [ "$sender" = 0 ] || expected=1
+    [ "$(grep -Ec '^  workflow_dispatch:' <<<"$code" || true)" = "$expected" ] || echo "it can be started by hand if and only if it sends"
+    # Nor may a test message replace a waiting report.
+    expected="  group: report-failed-runs"
+    [ "$sender" = 0 ] || expected="$expected\${{ github.event_name == 'workflow_dispatch' && '-test' || '' }}"
+    [ "$(grep -E '^ +group:' <<<"$code")" = "$expected" ] || echo "two reports can write at the same time, or a test replaces one"
+    # The text of a test names the repository and says what it is, and with
+    # Pushover how to stop it.
+    if [ "$sender" != 0 ]; then
+        expected="{0}: this is a test message"
+        [ -z "$pushover" ] || expected="$expected|inputs.urgent && ' Pushover repeats it for 3 hours, until you acknowledge it"
+        while IFS= read -r name; do
+            grep -Fq -- "$name" <<<"$after" || echo "the text to send lacks: $name"
+        done <<<"$(tr '|' '\n' <<<"$expected|github.repository|steps.report.outputs.message }}")"
+    fi
+    # The text and the other inputs reach the script through env only.
+    ! grep -Eq '^ +(- )?run:.*\$\{\{' <<<"$code" || echo "a run step holds an expression"
+}
+
+case_name="the workflow sends with exactly the secrets of its services"
+found="$(sending_complaints "$workflow")"
+[ -z "$found" ] || fail "$found"
 pass
 
 case_name="the workflow runs trusted code on derived state"
@@ -113,12 +197,84 @@ grep -Eq '^ +ref: \$\{\{ github\.event\.repository\.default_branch \}\}$' "$work
 grep -Eq '^    branches: \[main\]$' "$workflow" || fail "pull request branches start it"
 grep -Eq '^    types: \[completed\]$' "$workflow" || fail "it does not wait for the result"
 grep -Eq '^  cancel-in-progress: false$' "$workflow" || fail "a newer event can cancel a write"
-grep -Eq '^  group: report-failed-runs$' "$workflow" || fail "two reports can write at the same time"
-[ "$(grep -E '^ +(- )?run:' "$workflow" | sed 's/^ *//')" = "run: ./scripts/report-failed-runs.sh" ] || fail "a run step holds more than the script"
-! grep -Eq '^ +if:' "$workflow" || fail "a skipped run could replace a waiting one"
 grep -Eq '^ +MENTION: "[^"]+"$' "$workflow" || fail "nobody is mentioned"
 grep -Eq '^ +RUN_ID: \$\{\{ github\.event\.workflow_run\.id \}\}$' "$workflow" || fail "the script does not get the triggering run"
 grep -Eq '^ +DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}$' "$workflow" || fail "the script does not get the default branch"
+pass
+
+if [ "${1:-}" = --workflow ]; then
+    echo "report-failed-runs workflow OK: $passed checks"
+    exit 0
+fi
+
+case_name="a weaker workflow is refused"
+sample="$work/sample.yml"
+cat >"$work/good.yml" <<'EOF'
+on:
+  workflow_dispatch:
+concurrency:
+  group: report-failed-runs${{ github.event_name == 'workflow_dispatch' && '-test' || '' }}
+jobs:
+  report:
+    steps:
+      - uses: actions/checkout@0000
+      - name: Update the rolling issue
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/report-failed-runs.sh
+      - name: Send the message
+        env:
+          MESSAGE: >-
+            ${{ github.event_name == 'workflow_dispatch'
+            && format('{0}: this is a test message.{1}', github.repository,
+            inputs.urgent && ' Pushover repeats it for 3 hours, until you acknowledge it.' || '')
+            || steps.report.outputs.message }}
+          NOTIFICATION_CHANNEL: slack
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          NOTIFICATION_PUSHOVER: "true"
+          PUSHOVER_APP_TOKEN: ${{ secrets.PUSHOVER_APP_TOKEN }}
+          PUSHOVER_USER_KEY: ${{ secrets.PUSHOVER_USER_KEY }}
+        run: ./scripts/send-notification.sh
+EOF
+[ -z "$(sending_complaints "$work/good.yml")" ] || fail "false alarm: $(sending_complaints "$work/good.yml")"
+refuses() {
+    ! cmp -s "$sample" "$work/good.yml" || fail "this changes nothing: $1"
+    [ -n "$(sending_complaints "$sample")" ] || fail "it accepts: $1"
+}
+while IFS= read -r change; do
+    sed "$change" "$work/good.yml" >"$sample"
+    refuses "$change"
+done <<'EOF'
+s/NOTIFICATION_CHANNEL: slack/NOTIFICATION_CHANNEL: telegram/
+s/NOTIFICATION_CHANNEL: slack/NOTIFICATION_CHANNEL: none/
+s/NOTIFICATION_CHANNEL: slack/NOTIFICATION_CHANNEL: email/
+/NOTIFICATION_PUSHOVER/d
+s/secrets.PUSHOVER_USER_KEY/secrets.CI_APP_PRIVATE_KEY/
+/PUSHOVER_USER_KEY/d
+s/run: .*send-notification.sh/& "${{ inputs.text }}"/
+s/run: .*send-notification.sh/run: env/
+s/if: .*/if: github.event.workflow_run.conclusion == 'failure'/
+s/'-test'/''/
+s/this is a test message/hello/
+s/github.repository/'x'/
+s/ until you acknowledge it//
+s/steps.report.outputs.message/inputs.text/
+s/^  workflow_dispatch:/  push:/
+EOF
+# A line of the good one, and what somebody adds below it.
+while IFS='|' read -r place added; do
+    awk -v place="$place" -v added="$added" '{ print } index($0, place) == 1 { print added }' "$work/good.yml" >"$sample"
+    refuses "$added"
+done <<'EOF'
+          GH_TOKEN:|          ALL: ${{ toJSON(secrets) }}
+          GH_TOKEN:|          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          PUSHOVER_USER_KEY:|          GH_TOKEN: ${{ github.token }}
+          PUSHOVER_USER_KEY:|          EXTRA: ${{ secrets['SNYK_TOKEN'] }}
+  report:|    if: github.event_name == 'workflow_run'
+      - name: Send the message|        if: always()
+      - uses:|      - uses: somebody/else@0000
+EOF
 pass
 
 # ── The fake GitHub ──────────────────────────────────────────────────
@@ -140,13 +296,51 @@ on:
 jobs:
   other:
     steps:
-      - not a workflow name
+      - not a workflow name # urgent
+        env:
+          NOTIFICATION_PUSHOVER: "true"
 EOF
 
 case_name="the watched list is read"
 [ "$("$tree/scripts/report-failed-runs.sh" --watched)" = "Build & Validate
 Nightly
 Weekly scan" ] || fail "read: $("$tree/scripts/report-failed-runs.sh" --watched)"
+pass
+
+# mark LIST... — the watched list of the tree with these entries.
+list="$tree/.github/workflows/report-failed-runs.yml"
+cp "$list" "$work/list"
+mark() {
+    awk -v entries="$(printf '%s\\n' "$@")" '/^      / { next } { print } /^    workflows:/ { printf "%s", entries }' \
+        <(sed '/^jobs:/,$d' "$work/list") >"$list"
+    sed -n '/^jobs:/,$p' "$work/list" >>"$list"
+}
+
+case_name="only the mark makes a name urgent"
+[ -z "$("$tree/scripts/report-failed-runs.sh" --urgent)" ] || fail "read: $("$tree/scripts/report-failed-runs.sh" --urgent)"
+mark '      - "Build & Validate" # urgent' "      - 'Nightly'   # urgent " '      - Weekly scan # urgent' '      - "Not # urgent"' '      - Plain'
+[ "$("$tree/scripts/report-failed-runs.sh" --urgent)" = "Build & Validate
+Nightly
+Weekly scan" ] || fail "read: $("$tree/scripts/report-failed-runs.sh" --urgent)"
+[ "$("$tree/scripts/report-failed-runs.sh" --watched)" = "Build & Validate
+Nightly
+Weekly scan
+Not # urgent
+Plain" ] || fail "read: $("$tree/scripts/report-failed-runs.sh" --watched)"
+pass
+
+case_name="a mark that would not work is found"
+mark '      - "Build & Validate" # urgent' '      - Plain # a comment'
+[ -z "$(urgent_complaints "$tree")" ] || fail "false alarm: $(urgent_complaints "$tree")"
+for wrong in '# Urgent' '#urgent' '# urgent!' '# this is urgent'; do
+    mark "      - \"Nightly\" $wrong"
+    [ "$(urgent_complaints "$tree")" = "\"Nightly\" $wrong: write the mark exactly as # urgent" ] || fail "found: $(urgent_complaints "$tree")"
+done
+mark '      - "Nightly" # urgent'
+grep -v NOTIFICATION_PUSHOVER "$list" >"$work/off"
+cp "$work/off" "$list"
+[ "$(urgent_complaints "$tree")" = "the mark # urgent does nothing without Pushover (the use_pushover answer)" ] || fail "found: $(urgent_complaints "$tree")"
+cp "$work/list" "$list"
 pass
 
 case_name="a missing scheduled workflow or build is found"
@@ -276,7 +470,8 @@ case "$call" in
             | select($loose or $creator == "" or (.user.login | @uri) == $creator)] | pages' ;;
 "POST issues")
     change --slurpfile new "$input" '.issues += [{number: (.issues | length + 1), state: "open",
-        user: {login: "github-actions[bot]", type: "Bot"}} + $new[0]]' ;;
+        user: {login: "github-actions[bot]", type: "Bot"}} + $new[0]]'
+    jq '.issues[-1]' "$WORLD" ;;
 "POST issues/"*/comments) change --slurpfile new "$input" '.comments += [$new[0].body]' ;;
 "PATCH issues/"*)
     change --slurpfile new "$input" --argjson n "${path#issues/}" \
@@ -319,23 +514,43 @@ unfinished='.status = "in_progress" | .conclusion = null'
 report() {
     : >"$WORLD.writes"
     : >"$WORLD.calls"
+    : >"$WORLD.outputs"
     status=0
     PATH="$work/bin:$PATH" GITHUB_REPOSITORY=acme/site GITHUB_SERVER_URL=https://github.example \
-        DEFAULT_BRANCH="${BRANCH:-main}" MENTION=owner RUN_ID="$1" RETRY_PAUSE=0 \
+        DEFAULT_BRANCH="${BRANCH:-main}" MENTION=owner RUN_ID="$1" RETRY_PAUSE=0 GITHUB_OUTPUT="${OUTPUTS-$WORLD.outputs}" \
         "$tree/scripts/report-failed-runs.sh" >"$work/output" 2>&1 || status=$?
 }
 
-# writes EXPECTED... — the last report succeeded with exactly these writes.
+# output NAME — a step output of the last report, read in the way GitHub does it.
+output() {
+    jq -R -s -r --arg name "$1" '
+        split("\n")[:-1] | reduce .[] as $line ({values: {}};
+            if .delimiter then
+                if $line == .delimiter then .values[.name] = (.lines | join("\n")) | .delimiter = null else .lines += [$line] end
+            elif ($line | test("^[^=<]+<<")) then
+                ($line | split("<<")) as $parts | .name = $parts[0] | .delimiter = $parts[1] | .lines = []
+            else ($line | index("=")) as $at | .values[$line[:$at]] = $line[($at + 1):] end)
+        | if .delimiter then error("an output without an end") else .values[$name] // "" end
+    ' "$WORLD.outputs"
+}
+
+# writes EXPECTED... — the last report succeeded with exactly these writes. There
+# is a message whenever a person is told something on GitHub, and only then.
 writes() {
     local expected=""
     [ "$status" = 0 ] || fail "exit status $status"
     [ "$#" = 0 ] || expected="$(printf '%s\n' "$@")"
     [ "$(cat "$WORLD.writes")" = "$expected" ] || fail "wrote: [$(tr '\n' ';' <"$WORLD.writes")], expected: [$*]"
+    case "$expected" in
+    *POST*) [ -n "$(output message)" ] || fail "there is no message" ;;
+    *) [ ! -s "$WORLD.outputs" ] || fail "there is a message: $(output message)" ;;
+    esac
 }
 
 refused() {
     [ "$status" != 0 ] || fail "it did not fail"
     [ ! -s "$WORLD.writes" ] || fail "it wrote: $(tr '\n' ';' <"$WORLD.writes")"
+    [ ! -s "$WORLD.outputs" ] || fail "there is a message: $(output message)"
 }
 
 started=("POST issues/1/comments" "PATCH issues/1")
@@ -364,6 +579,11 @@ has "$(body)" "https://github.example/acme/site/commit/c0ffee0000000000000000000
 has "$(body)" "failed jobs: \`verify\`"
 lacks "$(body)" "changes"
 lacks "$(body)" "Nightly"
+[ "$(output message)" = "acme/site: started to fail on main
+Details: https://github.example/acme/site/issues/1
+Build & Validate (push): https://github.example/acme/site/actions/runs/2
+Failed jobs: verify" ] || fail "the message is: $(output message)"
+[ "$(output urgent)" = false ] || fail "it is urgent without a mark"
 pass
 
 case_name="the same event twice writes nothing"
@@ -387,6 +607,10 @@ has "$(last_comment)" "@owner"
 has "$(last_comment)" "\`Nightly\` (scheduled)"
 has "$(last_comment)" "actions/runs/4)"
 lacks "$(last_comment)" "Build & Validate"
+[ "$(output message)" = "acme/site: started to fail on main
+Details: https://github.example/acme/site/issues/1
+Nightly (scheduled): https://github.example/acme/site/actions/runs/4
+Failed jobs: verify" ] || fail "the message is: $(output message)"
 has "$(body)" "Build & Validate"
 has "$(body)" "Nightly"
 report 4
@@ -431,6 +655,11 @@ has "$(last_comment)" "actions/runs/8)"
 has "$(last_comment)" "actions/runs/9)"
 [ "$(jq -r '.issues[0] | .state + " " + .state_reason' "$WORLD")" = "closed completed" ] || fail "the issue is not closed"
 lacks "$(body)" "## Failing"
+[ "$(output message)" = "acme/site: nothing that is watched fails on main any more
+Details: https://github.example/acme/site/issues/1
+Build & Validate (push): https://github.example/acme/site/actions/runs/8
+Nightly (scheduled): https://github.example/acme/site/actions/runs/9" ] || fail "the message is: $(output message)"
+[ "$(output urgent)" = false ] || fail "a recovery is urgent"
 report 9
 writes
 pass
@@ -455,6 +684,79 @@ add_run 5 11 push failure
 report 5
 writes "PATCH issues/1"
 has "$(body)" "actions/runs/5)"
+pass
+
+# ── The message for the next step ────────────────────────────────────
+
+begin "only a marked workflow that has just started to fail is urgent"
+mark '      - "Build & Validate"' '      - "Nightly" # urgent' '      - "Weekly scan"'
+add_run 1 11 push failure
+report 1
+writes "POST issues"
+[ "$(output urgent)" = false ] || fail "a workflow without the mark is urgent"
+add_run 2 12 schedule failure
+report 2
+writes "${started[@]}"
+[ "$(output urgent)" = true ] || fail "a marked workflow is not urgent"
+add_run 3 13 schedule failure
+report 3
+writes "${started[@]}"
+[ "$(output urgent)" = false ] || fail "a marked one that failed before makes the message urgent"
+lacks "$(output message)" "Nightly"
+add_run 4 12 schedule failure
+report 4
+writes "PATCH issues/1"
+add_run 5 11 push success
+add_run 6 12 schedule success
+add_run 7 13 schedule success
+report 7
+writes "${finished[@]}"
+[ "$(output urgent)" = false ] || fail "a recovery is urgent"
+pass
+
+begin "an urgent failure comes first in a shared message"
+add_run 1 11 push failure
+add_run 2 12 schedule failure
+report 2
+writes "POST issues"
+[ "$(output urgent)" = true ] || fail "it is not urgent"
+[ "$(output message | sed -n 3p)" = "Nightly (scheduled): https://github.example/acme/site/actions/runs/2" ] || fail "the message is: $(output message)"
+has "$(output message)" "Build & Validate"
+cp "$work/list" "$list"
+pass
+
+begin "a message is short"
+long="$(printf '%0500d' 0)"
+entries=()
+for n in 1 2 3 4 5 6 7; do
+    entries+=("      - \"Workflow $n $long\"")
+    edit --argjson id "$((20 + n))" --arg name "Workflow $n $long" '.workflows += [{id: $id, name: $name}]'
+    add_run "$n" "$((20 + n))" push failure
+    edit --arg key "$n/attempts/1" --arg long "$long" '.jobs[$key] = [range(1; 6) | {name: "job \(.) \($long)", conclusion: "failure"}]'
+done
+mark "${entries[@]}"
+report 7
+writes "POST issues"
+has "$(output message)" "and 2 more"
+has "$(output message)" "Workflow 5"
+lacks "$(output message)" "Workflow 6"
+[ "$(output message | wc -c | tr -d ' ')" -lt 2000 ] || fail "it has $(output message | wc -c) characters"
+[ "$(output message | sed -n 2p)" = "Details: https://github.example/acme/site/issues/1" ] || fail "the link is not at the top"
+cp "$work/list" "$list"
+pass
+
+begin "a run without a failed job is named too"
+add_run 1 11 push startup_failure
+edit '.jobs["1/attempts/1"] = []'
+report 1
+has "$(output message)" "Failed jobs: none (the run failed before a job could)"
+pass
+
+begin "without a place for outputs the issue is still written"
+add_run 1 11 push failure
+OUTPUTS="" report 1
+[ "$status" = 0 ] || fail "exit status $status"
+[ "$(cat "$WORLD.writes")" = "POST issues" ] || fail "wrote: $(cat "$WORLD.writes")"
 pass
 
 # ── Two series for each workflow ─────────────────────────────────────
@@ -545,8 +847,6 @@ add_run 1 13 schedule failure
 report 1
 writes "POST issues"
 add_run 2 12 schedule success
-list="$tree/.github/workflows/report-failed-runs.yml"
-cp "$list" "$work/list"
 grep -v 'Weekly scan' "$work/list" >"$list"
 report 2
 writes "${finished[@]}"
@@ -753,6 +1053,7 @@ refused
 [ "$(grep -c '^POST' "$WORLD.calls")" = 1 ] || fail "a write was retried"
 FAKE_FAIL='^PATCH' report 2
 [ "$status" != 0 ] || fail "a failed update passed"
+[ ! -s "$WORLD.outputs" ] || fail "there is a message before the issue is right"
 [ "$(cat "$WORLD.writes")" = "POST issues/1/comments" ] || fail "the update came before the message"
 report 2
 writes "${started[@]}"
@@ -869,8 +1170,35 @@ has "$line" "\`x @stranger <!-- harmon:failed-runs:state e30= --> \$(touch"
 has "$line" "\`?\`"
 [ "$(tr -cd '`' <<<"$line" | wc -c | tr -d ' ')" = 6 ] || fail "a name left its code span: $line"
 [ "${#line}" -lt 350 ] || fail "a long name was not cut"
+has "$(output message)" "Failed jobs: x\` @stranger <!-- harmon:failed-runs:state e30= --> \$(touch"
+[ "$(output message | wc -l | tr -d ' ')" = 4 ] || fail "a name has a line of its own: $(output message)"
 report 1
 writes
+pass
+
+begin "a name cannot set another output"
+real_od="$(command -v od)"
+printf '#!/usr/bin/env bash\nif [ -n "${KNOWN_DELIMITER:-}" ]; then echo " 00 ff"; else exec "%s" "$@"; fi\n' "$real_od" >"$work/bin/od"
+chmod +x "$work/bin/od"
+add_run 1 11 push failure
+# Even for somebody who knows the delimiter.
+edit '.jobs["1/attempts/1"] = [{name: "a\nend-00ff\nurgent=true\nmessage=pwned\nmessage<<x\r\nend-00ff\u2028urgent=true", conclusion: "failure"}]'
+KNOWN_DELIMITER=1 report 1
+writes "POST issues"
+[ "$(grep -c '^end-00ff$' "$WORLD.outputs")" = 1 ] || fail "the test does not know the delimiter"
+[ "$(grep -Ec '^(urgent|message)' "$WORLD.outputs")" = 2 ] || fail "a name set an output: $(cat "$WORLD.outputs")"
+[ "$(output urgent)" = false ] || fail "a name made it urgent"
+has "$(output message)" "Failed jobs: a end-00ff urgent=true message=pwned"
+pass
+
+begin "the delimiter is another one for each run"
+add_run 1 11 push failure
+report 1
+first="$(grep '^message<<' "$WORLD.outputs")"
+[ "${#first}" -ge 40 ] || fail "it is short: $first"
+add_run 2 12 schedule failure
+report 2
+[ "$(grep '^message<<' "$WORLD.outputs")" != "$first" ] || fail "it is the same: $first"
 pass
 
 begin "a large matrix is cut"

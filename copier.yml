@@ -28,6 +28,8 @@ _sensitive_questions:
   - claude_authorized_members
   - use_renovate_preset
   - snyk_scan_schedule
+  - notification_channel
+  - use_pushover
   - ci_runner
   - ci_runner_labels
   - use_release_please
@@ -193,6 +195,42 @@ snyk_scan_schedule:
     "Weekly (quota-aware)": weekly
     "Daily (public or unlimited OSS)": daily
   default: "off"
+
+notification_channel:
+  type: str
+  help: >-
+    [security-sensitive] NOTIFICATIONS: Where should a message go when an
+    unattended run starts to fail on the default branch, and when nothing fails
+    any more? None (the default) keeps the report on GitHub only. A channel
+    needs an account there and Actions secrets. The names of the repository,
+    the branch, the workflows and the jobs, and links to GitHub leave GitHub,
+    also from a private repository. Free plans, read 2026-12-27: Slack has 10
+    apps and shows 90 days of messages; Telegram takes no money for bot
+    messages, 20 a minute in a group; Discord names no price for webhooks and
+    allows 15, but how many messages a minute it takes and how long it keeps
+    them could not be verified. A private repository of an organization on
+    GitHub Free cannot read organization secrets and needs its own. See
+    docs/guides/notifications.md.
+  choices:
+    "None (GitHub only)": none
+    Slack: slack
+    Telegram: telegram
+    Discord: discord
+  default: none
+
+use_pushover:
+  type: bool
+  help: >-
+    [security-sensitive] PUSHOVER: Also send an emergency message through
+    Pushover when a workflow that you mark as urgent starts to fail? It repeats
+    until a person confirms it, for 3 hours at most. Defaults off, works with
+    every channel and without one, and no workflow is urgent until you mark it.
+    Paid, read 2026-12-27: after a 30-day trial the app costs 4.99 USD once for
+    each platform and person. People cannot share a license, so a company pays
+    for each person, with the team plan 5 USD a month. 10,000 messages a month
+    are free for an account, 25,000 for a team. The same names and links
+    leave GitHub as for NOTIFICATIONS, also from a private repository.
+  default: no
 
 include_terraform:
   type: bool
