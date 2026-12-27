@@ -66,7 +66,7 @@ update keeps them, and `task test:report-failed-runs` fails for a mark without P
 ## Store a secret
 
 Pipe the value on stdin, so that it is in no argument and not in the history of your
-shell. `gh` asks for the value when you leave out the pipe.
+shell.
 
 - **Personal account:** GitHub has no Actions secrets for a whole account, as far as
   its documentation shows. Store each secret in each repository:
@@ -94,10 +94,11 @@ Actions secret: a workflow can be started by hand from any branch, and then the
 workflow file comes from that branch.
 
 **After you switch the channel or replace a value**, remove the old webhook or token at
-the service, because it may still work. But a webhook, a bot or an organization's secret
-can serve several repositories. Before you delete such a secret, or remove the webhook or
-token, make sure that no other repository still uses it: a repository without its secret
-sends nothing, and its runs stay green.
+the service, because it may still work: a report that was started before the switch still
+sends to the old channel. But a webhook, a bot or an organization's secret can serve
+several repositories. Before you delete such a secret, or remove the webhook or token,
+make sure that no other repository still uses it: a repository without its secret sends
+nothing, and its runs stay green.
 
 ## Send a test message
 
@@ -154,7 +155,8 @@ Read the new id and store it.
 **Replace the token:** write `/revoke` to BotFather. It ends the old token and gives a new
 one; Telegram's pages do not describe this step. Store the new one at once for every
 repository that uses the bot, and send a test message. Then give the old token to the
-command above: it must be refused, which shows as the error `Cannot iterate over null`.
+command above: when it shows chats or nothing at all, the old token still works, so repeat
+`/revoke` for the right bot.
 
 **Limits:** Telegram takes no money for normal messages of a bot. A bot can send one
 message a second to a chat and 20 a minute to a group.

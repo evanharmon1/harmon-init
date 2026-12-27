@@ -141,7 +141,7 @@ pass
 # no stored secret, no condition and no start by hand. Any other has exactly the
 # secrets of its services, and only in the step that sends and holds no token.
 sending_complaints() {
-    local code names="" name channel pushover sender expected before after
+    local code names="" name channel pushover sender expected before after id
     code="$(grep -Ev '^ *#' "$1")"
     sender="$(grep -Fxc '      - name: Send the message' <<<"$code" || true)"
     channel="$(sed -n 's/^          NOTIFICATION_CHANNEL: //p' <<<"$code")"
@@ -170,10 +170,20 @@ sending_complaints() {
     expected="$(for name in $names; do echo "          $name: \${{ secrets.$name }}"; done)"
     [ "$(grep -i 'secrets' <<<"$after" || true)" = "$expected" ] || echo "the step that sends does not have exactly these secrets: $names"
     ! grep -Eq 'GH_TOKEN|github\.token|GITHUB_TOKEN' <<<"$after" || echo "the step that sends has the token for GitHub"
-    # Without this line no emergency is ever sent, and no run fails for it.
+    # The text and the mark come from the step that runs the report. A wrong id or
+    # name in one of these lines loses messages, and no run fails for it.
+    id="$(awk '
+        sub(/^      - /, "        ") { id = "" }
+        /^        id: / { id = $2 }
+        /^        run: \.\/scripts\/report-failed-runs\.sh$/ { print id }
+    ' <<<"$code")"
     expected=""
-    [ -z "$pushover" ] || expected='          URGENT: ${{ inputs.urgent || steps.report.outputs.urgent }}'
-    [ "$(grep 'URGENT:' <<<"$after" || true)" = "$expected" ] || echo "the step that sends needs exactly this URGENT line: ${expected:-none}"
+    [ "$sender" = 0 ] || expected="          MESSAGE: >-
+            || steps.${id:-<missing>}.outputs.message }}"
+    [ -z "$pushover" ] || expected="$expected
+          URGENT: \${{ inputs.urgent || steps.${id:-<missing>}.outputs.urgent }}"
+    [ "$(grep -E 'MESSAGE:|URGENT:|steps\.' <<<"$after" || true)" = "$expected" ] ||
+        echo "the step that sends needs exactly these lines, with the id that stands above the run line of the report: ${expected:-none}"
 
     expected="run: ./scripts/report-failed-runs.sh"
     [ "$sender" = 0 ] || expected="$expected
@@ -200,7 +210,7 @@ run: ./scripts/send-notification.sh"
         [ -z "$pushover" ] || expected="$expected|inputs.urgent && ' Pushover repeats it for 3 hours, until you acknowledge it"
         while IFS= read -r name; do
             grep -Fq -- "$name" <<<"$after" || echo "the text to send lacks: $name"
-        done <<<"$(tr '|' '\n' <<<"$expected|github.repository|steps.report.outputs.message }}")"
+        done <<<"$(tr '|' '\n' <<<"$expected|github.repository")"
     fi
     # The text and the other inputs reach the script through env only.
     ! grep -Eq '^ +(- )?run:.*\$\{\{' <<<"$code" || echo "a run step holds an expression"
@@ -235,13 +245,18 @@ on:
       - "Build & Validate"
       - "Nightly"
   workflow_dispatch:
+    inputs:
+      urgent:
+        type: boolean
 concurrency:
   group: report-failed-runs${{ github.event_name == 'workflow_dispatch' && '-test' || '' }}
 jobs:
   report:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@0000
       - name: Update the rolling issue
+        id: report
         if: github.event_name == 'workflow_run'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -285,6 +300,10 @@ s/this is a test message/hello/
 s/github.repository/'x'/
 s/ until you acknowledge it//
 s/steps.report.outputs.message/inputs.text/
+s/ MESSAGE:/ MESSAGES:/
+/^        id:/d
+s/id: report/id: other/
+s/^        env:/      - env:/
 s/^  workflow_dispatch:/  push:/
 s/MENTION: .*/MENTION: ${{ secrets.CI_APP_PRIVATE_KEY }}/
 s/- "Nightly"/- ${{ secrets.CI_APP_PRIVATE_KEY }}/
@@ -311,7 +330,7 @@ pass
 
 case_name="the word secrets in plain data is no stored secret"
 # The good one again, without a channel and without Pushover.
-sed -e '/^  workflow_dispatch:/d' -e 's/\(group: report-failed-runs\).*/\1/' -e '/^        if:/d' \
+sed -e '/^  workflow_dispatch:/,/^        type:/d' -e 's/\(group: report-failed-runs\).*/\1/' -e '/^        if:/d' \
     -e '/- name: Send the message/,$d' "$work/good.yml" >"$work/silent.yml"
 for file in good silent; do
     while IFS= read -r change; do

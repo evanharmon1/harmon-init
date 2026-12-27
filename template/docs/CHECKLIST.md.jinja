@@ -384,7 +384,9 @@ off (re-enabling it re-triggers the collision).
 [% endif %]
 [% if use_pushover %]
       `PUSHOVER_APP_TOKEN` and `PUSHOVER_USER_KEY` (paid after a trial); then mark
-      the urgent workflows.
+      the urgent workflows. In the test below, the box **Send it to Pushover too, as
+      an emergency** must be ticked, or these two are not tested. The emergency repeats
+      until you acknowledge it.
 [% endif %]
       Then send the test message: Actions → **Report Failed Runs** → **Run
       workflow**. It warns when a secret is missing. A report warns only when it has
