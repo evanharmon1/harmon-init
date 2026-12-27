@@ -8,6 +8,14 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.29.1](https://github.com/evanharmon1/harmon-init/compare/v5.29.0...v5.29.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **codex-review:** set the reasoning effort with the --effort option ([#2404](https://github.com/evanharmon1/harmon-init/issues/2404)) ([ff4f7f5](https://github.com/evanharmon1/harmon-init/commit/ff4f7f5318fbf30c2d725e7ddc6b06e67a555ae3))
+* **devflow:** keep the derived tier in the vendored skills too (harmon-devkit v0.87.0) ([#2406](https://github.com/evanharmon1/harmon-init/issues/2406)) ([0d379cb](https://github.com/evanharmon1/harmon-init/commit/0d379cbb31a8c47aa0ec7305ed7dd59995c013c3))
+
 ## [5.29.0](https://github.com/evanharmon1/harmon-init/compare/v5.28.0...v5.29.0) (2026-12-27)
 
 
