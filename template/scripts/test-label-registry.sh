@@ -658,7 +658,7 @@ rigor:light|D4C5F9|Rigor: light rounds, frontier orchestrator/challenger, standa
 rigor:standard|D4C5F9|Rigor: standard rounds and breadth, frontier challenger, standard reviewer — the default
 rigor:thorough|D4C5F9|Rigor: thorough rounds, apex orchestrator/challenger, frontier reviewer
 rigor:deep|D4C5F9|Rigor: deep rounds, apex orchestrator/challenger, frontier reviewer
-rigor:forensic|D4C5F9|Rigor: maximum scrutiny at every role — irreversible failure modes, security, data paths
+rigor:forensic|D4C5F9|Rigor: maximum scrutiny, apex challenger/reviewer — irreversible failures, security, data paths
 tier:micro|7057FF|Model tier: smallest qualified model, wherever it runs; escalation allowed
 tier:economy|7057FF|Model tier: cheapest qualified hosted model first; escalation allowed
 tier:standard|7057FF|Model tier: reliable general-purpose coding model first

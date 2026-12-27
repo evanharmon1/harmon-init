@@ -822,7 +822,7 @@
         },
         {
           "value": "forensic",
-          "description": "Rigor: maximum scrutiny at every role — irreversible failure modes, security, data paths"
+          "description": "Rigor: maximum scrutiny, apex challenger/reviewer — irreversible failures, security, data paths"
         }
       ]
     },
