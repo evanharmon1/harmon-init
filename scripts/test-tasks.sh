@@ -465,6 +465,10 @@ if [ ! -f scripts/install-copier.sh ]; then
     if [ -f pyproject.toml ]; then
         grep -q 'uv sync' "$install_marker" || fail "rendered install never installed Python dependencies"
     fi
+    if PATH="$brewless_bin" HARMON_TOOLCHAIN_MANIFEST="${test_tmp}/absent-manifest" \
+        INSTALL_MARKER="$install_marker" task install >/dev/null 2>&1; then
+        fail "rendered task install succeeded on an unmarked brew-less host"
+    fi
     if grep -q '^  terraform:init:' Taskfile.yml; then
         : >"$install_marker"
         echo 'exit 1' >>"${brewless_bin}/terraform"
@@ -474,10 +478,6 @@ if [ ! -f scripts/install-copier.sh ]; then
         fi
         grep -q 'terraform -chdir=terraform init ' "$install_marker" || fail "install never attempted Terraform init"
         grep -q 'lefthook install' "$install_marker" || fail "Terraform failure left hooks uninstalled"
-    fi
-    if PATH="$brewless_bin" HARMON_TOOLCHAIN_MANIFEST="${test_tmp}/absent-manifest" \
-        INSTALL_MARKER="$install_marker" task install >/dev/null 2>&1; then
-        fail "rendered task install succeeded on an unmarked brew-less host"
     fi
 fi
 
