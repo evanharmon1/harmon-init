@@ -3993,7 +3993,8 @@ EOF
             [ ! -e terraform/.terraform ] || err "expected a fresh Terraform checkout"
             tf_validate="-chdir=terraform validate -no-color"
             tf_init="-chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color"
-            unset TF_DATA_DIR GIT_SSH GIT_SSH_COMMAND
+            unset TF_DATA_DIR GIT_SSH GIT_SSH_COMMAND GIT_TERMINAL_PROMPT
+            git config --local core.sshCommand 'ssh -i repo-only'
             for tf_run in fresh offline; do
                 GIT_DIR=caller GIT_WORK_TREE=caller GIT_INDEX_FILE=caller GIT_SSH_COMMAND="ssh -i key" \
                     GIT_CONFIG_GLOBAL=/dev/null PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/$tf_run" task validate >"$tf_bin/output" 2>&1 ||
@@ -4031,6 +4032,7 @@ EOF
             [ "$(cat "$tf_bin/invalid")" = "$(printf '%s\n' "$tf_validate" "$tf_init" "$tf_validate")" ] ||
                 err "task validate must recheck the configuration after init"
             grep -qF 'invalid resource reference' "$tf_bin/output" || err "missing validation error after init"
+            git config --local --unset core.sshCommand
             rmdir terraform/.terraform
         fi
 

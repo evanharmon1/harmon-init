@@ -238,7 +238,7 @@ if [ -f terraform/.terraform.lock.hcl ] && [ -f ./scripts/terraform-validate.sh 
         note_skipped "dependencies: terraform/.terraform.lock.hcl present but terraform is not on PATH"
     fi
 else
-    note_not_applicable "dependencies: missing Terraform lock file or validation helper"
+    note_not_applicable "dependencies: no terraform/.terraform.lock.hcl or no scripts/terraform-validate.sh"
 fi
 
 # --- summary ---
