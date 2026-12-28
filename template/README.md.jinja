@@ -55,6 +55,14 @@ task bootstrap   # one-time machine setup (Homebrew[% if use_node %] + Node + pn
 task install     # Brewfile deps[% if use_python %] + uv sync[% endif %][% if use_node %] + pnpm install[% endif %] + lefthook git hooks
 task verify      # confirm everything passes
 ```
+[% if include_terraform %]
+
+`task validate` prepares Terraform if validation fails. `task setup:remote` does
+the same ahead of time when Terraform and `terraform/.terraform.lock.hcl` are
+present. Both leave the lock file and any configured backend alone. Downloading
+providers or modules needs registry access. After adding a provider, run
+`task terraform:providers:lock` to write the lock file.
+[% endif %]
 
 Or open the repo in the devcontainer (VS Code "Reopen in Container", or a
 [Coder](https://coder.com) workspace)[% if devcontainer %] — the human profile lives in

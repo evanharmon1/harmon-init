@@ -193,8 +193,10 @@ it points here.
 - **Terraform:** `task lint:terraform` aggregates `terraform fmt -check`, TFLint
   (`.tflint.hcl`, bundled ruleset — a cloud ruleset needs `tflint --init` in the
   task and in CI), and Checkov (pinned, via uvx); `terraform validate` runs
-  separately in `task validate` because it needs `terraform init`. Provider
-  tokens are sensitive variables; use `lifecycle.ignore_changes` for mutable
+  separately in `task validate` and triggers `terraform init` only if validation
+  fails. Init skips the backend and reads the provider lock without changing it.
+  `task validate` and `task setup:remote` leave configured backends alone.
+  Provider tokens are sensitive variables; use `lifecycle.ignore_changes` for mutable
   fields.
 [% endif %]
 [% if include_ansible %]
