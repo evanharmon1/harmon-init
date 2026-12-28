@@ -3992,7 +3992,7 @@ case "$2" in
     validate) [ -d terraform/.terraform ] && echo "Terraform validation passed" ;;
     init)
         [ "${GIT_TERMINAL_PROMPT:-}" = 0 ] || exit 1
-        [ -z "${GIT_SSH_COMMAND+x}" ] || exit 1
+        [ "${GIT_SSH_COMMAND-unset}" = "${TF_TEST_SSH-unset}" ] || exit 1
         [ "${TF_TEST_FAIL:-}" != init ] || exit 1
         mkdir -p terraform/.terraform
         ;;
@@ -4035,7 +4035,8 @@ EOF
             fi
             grep -qxF -- "$tf_init" "$tf_bin/failed" || err "missing failed init attempt"
             grep -qF 'invalid resource reference' "$tf_bin/output" || err "init hid the validation error"
-            if PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/invalid" TF_TEST_FAIL=validate task validate >"$tf_bin/output" 2>&1; then
+            if PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/invalid" TF_TEST_FAIL=validate \
+                GIT_SSH_COMMAND="ssh -i key" TF_TEST_SSH="ssh -i key" task validate >"$tf_bin/output" 2>&1; then
                 err "task validate ignored invalid configuration after successful init"
             fi
             [ "$(cat "$tf_bin/invalid")" = "$(printf '%s\n' "$tf_validate" "$tf_init" "$tf_validate")" ] ||
