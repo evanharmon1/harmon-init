@@ -54,6 +54,11 @@ pre-commit:
 [% if include_terraform %]
     terraform:
       glob: "*.{tf,tfvars}"
+      # The provider lock check downloads modules, and Lefthook hides SSH and Git prompts.
+      # See terraform-validate below for how force handles SSH prompts.
+      env:
+        SSH_ASKPASS_REQUIRE: force
+        GIT_TERMINAL_PROMPT: "0"
       run: task lint:terraform
 [% endif %]
     hygiene:
@@ -81,6 +86,11 @@ pre-push:
 [% endif %]
 [% if include_terraform %]
     terraform-validate:
+      # Lefthook hides SSH prompts. On OpenSSH 8.4 or newer, force sends them to your
+      # askpass program and SSH fails immediately if none is available. Older clients
+      # can still wait. Your SSH command stays unchanged.
+      env:
+        SSH_ASKPASS_REQUIRE: force
       run: task lint:terraform:validate
 [% endif %]
 [% if include_ansible %]
