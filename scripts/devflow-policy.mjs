@@ -1612,8 +1612,8 @@ function resolveExpectedActivity(table, finders = []) {
     if (!Number.isSafeInteger(actor_id) || actor_id < 1) {
       throw new PolicyError(`${label}.actor_id must be a positive safe integer`)
     }
-    if (finders.some(f => f.gates === true && f.completion?.actor_id === actor_id)) {
-      throw new PolicyError(`${label}.actor_id belongs to a finder with gates = true`)
+    if (finders.some(f => f.gates !== false && f.completion?.actor_id === actor_id)) {
+      throw new PolicyError(`${label}.actor_id belongs to a finder that gates; only gates = false opts out`)
     }
     if (!['review', 'comment'].includes(surface)) throw new PolicyError(`${label}.surface must be review or comment`)
     const literal = /^(?![\s\S]*[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Bidi_Control}])[\s\S]*(?![\p{Default_Ignorable_Code_Point}\u2800])[\p{L}\p{N}\p{P}\p{S}]/u

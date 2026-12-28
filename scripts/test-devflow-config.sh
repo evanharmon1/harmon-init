@@ -131,7 +131,7 @@ invalid = [
 for field, values in {
     "actor_id": ["example[bot]", "424242", 0, -1, 1.5, True, 9007199254740992],
     "surface": ["inline", "COMMENTED", 1],
-    "body": ["", " \n\t", "\u00a0\u200b\ufeff", "\u0300", "\u2800", "🚀" * 2049, {"pattern": ".*"}, 1],
+    "body": ["", " \n\t", "\u00a0\u200b\ufeff", "\u0300", "\u2800", "\u3164", "🚀" * 2049, {"pattern": ".*"}, 1],
     "pattern": [".*"], "regex": ["^x"], "state": ["APPROVED"], "verdict": ["pass"],
 }.items():
     for value in values:
@@ -217,12 +217,12 @@ for (const {PolicyError, resolvePolicy, resolveAbsentPolicy} of readers) {
   const doc = configured(valid[0])
   const finder = doc.stage.integration.finder[0]
   finder.completion.actor_id = valid[0].notices[0].actor_id
+  const actorError = e => e instanceof PolicyError && /\bexpected_activity\.notices\[0\]\.actor_id\b/.test(e.message)
   finder.gates = true
-  assert.throws(() => resolvePolicy(doc),
-    e => e instanceof PolicyError && /\bexpected_activity\.notices\[0\]\.actor_id\b/.test(e.message))
-  finder.gates = false
-  resolvePolicy(doc)
+  assert.throws(() => resolvePolicy(doc), actorError)
   delete finder.gates
+  assert.throws(() => resolvePolicy(doc), actorError)
+  finder.gates = false
   resolvePolicy(doc)
 }
 assert.throws(() => root.resolvePolicy({...base, schema_version: 3}), /not schema_version 2/)

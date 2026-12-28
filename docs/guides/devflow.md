@@ -724,7 +724,7 @@ the table and output member are absent and no activity is excused.
   Start the filename with an ASCII letter or digit, continue with those or `.`, `_`, `-`
   and end in `.yml` or `.yaml`. New runs must succeed or be skipped within the allowed time.
 
-The reader rejects completion actors of finders with `gates = true` in the file.
+The reader rejects a finder's completion actor unless the finder sets `gates = false`.
 The handoff check in harmon-devkit#1532 verifies actual gating reviewers, bot type
 and live trigger. Only new notices qualify. Reviews must be `COMMENTED` without inline
 comments. Never excuse a finding, a verdict, human activity or a change of the head.
