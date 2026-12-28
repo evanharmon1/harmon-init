@@ -141,9 +141,11 @@ operator
 lane count above `max_lanes` raises `max_lanes` with it, so eight lanes under
 `max_lanes = 5` means eight. An operator value wins over the profile. A profile
 replaces a different label value with a `profile-override` warning.
-At `v0.84.0`, `--profile`, `--lanes`, `--max-in-flight`, `--orchestration-rigor`,
-`--risk-at-start`, `--risk-decrease-confirmed`, `--risk-accepted`, and
-`--finder-evidence` are refused against a governing policy that is not v3.
+`--profile`, `--orchestration-rigor`, `--risk-at-start`,
+`--risk-decrease-confirmed`, `--risk-accepted`, and `--finder-evidence` are
+refused against a governing policy that is not v3. So are `--lanes` and
+`--max-in-flight` before the harmon-devkit release that carries
+harmon-devkit#2659.
 
 The reader resolves `challenge_finders` and `review_finders` as counts per
 round. Supply `--finder-evidence <file.json>` to identify the implementer's
@@ -527,18 +529,22 @@ parameter keys are closed by the schema and reader.
 
 ## Breadth and spend
 
-Breadth profiles (`[breadth.*]`) provide named defaults. Starting with the
+Breadth profiles (`[breadth.*]`) are named defaults. Starting with the
 harmon-devkit release that carries harmon-devkit#2659, you can override
-individual v2 limits at session start. Pass the vendored reader's `resolve`
-command a positive whole number for `--lanes` (lanes working at once),
-`--max-in-flight` (issues in flight), or `--max-agent-runs` (runs per issue).
-For example, with the shipped v2 defaults, `--breadth standard --max-in-flight 6`
-raises the issue limit from three to six while keeping three working lanes
-and six agent runs per issue.
+each v2 limit with a positive whole number. Use `--lanes` for
+`max_parallel_agents` (lanes working at once), `--max-in-flight` for
+`max_in_flight` (issues in flight), and `--max-agent-runs` for
+`max_agent_runs` (agent runs per issue). With the shipped v2 defaults,
+`--breadth standard --max-in-flight 6` raises the limit on issues in flight
+from three to six and keeps three lanes and six runs per issue. The reader
+rejects an issue limit below the lane count, so increasing `--lanes` may
+also require increasing `--max-in-flight`. The `orchestrate` skill asks for
+these numbers at session start and passes them to the reader each time it
+resolves policy for that session.
 
-In v3, `--lanes` and `--max-in-flight` control orchestration. Only v3 accepts
-`--lanes auto`. The same release adds `--max-agent-runs` in v3 to limit
-sub-agent runs within each lane.
+In v3, `--lanes` and `--max-in-flight` control the orchestration, and only v3
+accepts `--lanes auto`. The same release adds `--max-agent-runs` in v3 to
+limit sub-agent runs within each lane.
 
 Both v2 and v3 check whether the strategy fits the numeric limits; consumers
 report the incompatibility rather than substitute another topology or widen the
