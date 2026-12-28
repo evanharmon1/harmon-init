@@ -530,17 +530,18 @@ parameter keys are closed by the schema and reader.
 ## Breadth and spend
 
 Breadth profiles (`[breadth.*]`) are named defaults. Starting with the
-harmon-devkit release that carries harmon-devkit#2659, you can override
-each v2 limit with a positive whole number. Use `--lanes` for
+harmon-devkit release that carries harmon-devkit#2659, the vendored
+`dev-flow-support` reader lets you override each v2 limit with a positive
+whole number. Use `--lanes` for
 `max_parallel_agents` (lanes working at once), `--max-in-flight` for
 `max_in_flight` (issues in flight), and `--max-agent-runs` for
 `max_agent_runs` (agent runs per issue). With the shipped v2 defaults,
 `--breadth standard --max-in-flight 6` raises the limit on issues in flight
-from three to six and keeps three lanes and six runs per issue. The reader
+from three to six and keeps three lanes and six runs per issue. That reader
 rejects an issue limit below the lane count, so increasing `--lanes` may
-also require increasing `--max-in-flight`. The `orchestrate` skill asks for
-these numbers at session start and passes them to the reader each time it
-resolves policy for that session.
+also require increasing `--max-in-flight`. From that release on, the
+`orchestrate` skill asks for these numbers when you customize a session and
+passes them to that reader each time it resolves policy for the session.
 
 In v3, `--lanes` and `--max-in-flight` control the orchestration, and only v3
 accepts `--lanes auto`. The same release adds `--max-agent-runs` in v3 to
