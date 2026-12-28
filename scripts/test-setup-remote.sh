@@ -200,7 +200,6 @@ make_fixture() {
     git init -q "${FIX}"
     cp "${REPO_ROOT}/scripts/setup-remote.sh" "${FIX}/scripts/setup-remote.sh"
     printf '%s\n' '#!/usr/bin/env bash' 'terraform from-helper' >"${FIX}/scripts/terraform-validate.sh"
-    chmod +x "${FIX}/scripts/terraform-validate.sh"
     cp "${REPO_ROOT}/scripts/session-start-remote.sh" "${FIX}/scripts/session-start-remote.sh"
     cp "${REPO_ROOT}/scripts/reconcile-toolchain.sh" "${FIX}/scripts/reconcile-toolchain.sh"
     if [ "$HAVE_BOOTSTRAP" = 1 ]; then

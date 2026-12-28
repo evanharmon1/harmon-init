@@ -19,6 +19,10 @@ if [ -f "$data/terraform.tfstate" ]; then
     printf '%s\n' "$diagnostics" 'This checkout has a configured backend, so nothing was initialized. If a provider or module is missing, run `terraform -chdir=terraform init`.' >&2
     exit 1
 fi
+
+# A pre-push hook hides a Git or SSH question, so init must fail instead of waiting.
+export GIT_TERMINAL_PROMPT="${GIT_TERMINAL_PROMPT:-0}"
+export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -oBatchMode=yes}"
 if ! terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color; then
     printf '%s\n' "$diagnostics" >&2
     exit 1

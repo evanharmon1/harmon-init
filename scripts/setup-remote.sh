@@ -231,9 +231,9 @@ if [ -f uv.lock ]; then
 else
     note_not_applicable "dependencies: no uv.lock"
 fi
-if [ -f terraform/.terraform.lock.hcl ] && [ -x ./scripts/terraform-validate.sh ]; then
+if [ -f terraform/.terraform.lock.hcl ] && [ -f ./scripts/terraform-validate.sh ]; then
     if command -v terraform >/dev/null 2>&1; then
-        run_step "terraform validate" ./scripts/terraform-validate.sh
+        run_step "terraform validate" bash ./scripts/terraform-validate.sh
     else
         note_skipped "dependencies: terraform/.terraform.lock.hcl present but terraform is not on PATH"
     fi

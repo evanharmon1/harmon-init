@@ -3977,7 +3977,7 @@ fi
 [ "${TF_TEST_FAIL:-}" != init ] || exit 1
 case "$2" in
     validate) [ -d terraform/.terraform ] && echo "Terraform validation passed" ;;
-    init) mkdir -p terraform/.terraform ;;
+    init) [ "${GIT_TERMINAL_PROMPT:-}" = 0 ] && mkdir -p terraform/.terraform ;;
     *) exit 1 ;;
 esac
 EOF
@@ -3985,6 +3985,7 @@ EOF
             [ ! -e terraform/.terraform ] || err "expected a fresh Terraform checkout"
             tf_validate="-chdir=terraform validate -no-color"
             tf_init="-chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color"
+            unset TF_DATA_DIR
             for tf_run in fresh offline; do
                 GIT_DIR=caller GIT_WORK_TREE=caller GIT_INDEX_FILE=caller \
                     PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/$tf_run" task validate >"$tf_bin/output" 2>&1 ||
