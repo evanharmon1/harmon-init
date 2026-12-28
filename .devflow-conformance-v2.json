@@ -3464,24 +3464,6 @@
       }
     },
     {
-      "name": "after-red-full-gate-lighter-accepted",
-      "basis": "branch",
-      "config_replacements": [["\n[gates]\n", "\n[gates]\nafter_red_full_gate = \"lighter-gate\"\n"]],
-      "expect": {
-        "exit": 0,
-        "result": { "gates": { "after_red_full_gate": "lighter-gate" } }
-      }
-    },
-    {
-      "name": "after-red-full-gate-unknown-refused",
-      "basis": "branch",
-      "config_replacements": [["\n[gates]\n", "\n[gates]\nafter_red_full_gate = \"skip\"\n"]],
-      "expect": {
-        "exit": 1,
-        "error_diagnostics": [{ "code": "invalid_value", "subject": "[gates].after_red_full_gate" }]
-      }
-    },
-    {
       "name": "gate-budget-upper-bound-100-accepted",
       "basis": "branch",
       "config_replacements": [

@@ -573,7 +573,8 @@ require the full gate or must stop and ask the operator.
 After a red full gate with no budget left, `[gates].after_red_full_gate`
 defaults to `ask` (stop and ask the operator). With `lighter-gate`, the agent
 may use the lighter gate under the same conditions only after identifying
-and fixing the cause and naming the red run in the PR body.
+and fixing the cause and naming the red run, its commit and what changed
+since in the PR body. The lane then continues to the draft pull request.
 Once the budget is spent, an indeterminate full gate (a hang, a killed run
 or a run with no exit line) stops the lane under either setting.
 With budget left, the lane may run the full gate again.

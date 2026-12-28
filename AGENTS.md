@@ -403,6 +403,9 @@ Binding on every stage, skill, and harness, whatever rigor resolved:
   may use the lighter gate under the same conditions only after identifying
   and fixing the cause and naming the red run, its commit and what changed
   since in the PR body. The full gate stays red until required CI runs it.
+  That does not hold the lane: the stages up to the draft PR go on as after a
+  green full gate, and later fixes the agent pushes itself use the same lighter
+  gate. The handoff check still requires that CI green on the exact head.
   The operator may override either way for one run. Disclose this in the PR
   body as an off-default resolution. Vendored stage skills and push tools that
   still stop after a red full gate follow this setting only once they read it.

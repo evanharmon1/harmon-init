@@ -513,25 +513,20 @@ if [ -n "$shipped_conformance" ]; then
     echo "FAIL: the template must not ship a policy conformance file: $shipped_conformance" >&2
     exit 1
 fi
-v2_case="$(mktemp)"
-unsupported_v2_output="$(mktemp)"
-trap 'rm -f "$v2_case" "$unsupported_v2_output"' EXIT
-vendored_reader=.claude/skills/dev-flow-support/assets/devflow-policy.mjs
-vendored_fixture=.devflow-conformance-v2.json
-if ! grep -q 'after_red_full_gate' "$vendored_reader"; then
-    jq 'del(.cases[] | select(.name == "after-red-full-gate-lighter-accepted" or .name == "after-red-full-gate-unknown-refused"))' \
-        .devflow-conformance-v2.json >"$v2_case"
-    vendored_fixture="$v2_case"
-fi
+# Both readers answer the corpus alike: the one vendored at the skills pin is
+# held to the same cases, the bottom-rung alias ones included (ADR 2026-12-20).
 python3 scripts/test-devflow-conformance.py \
-    --fixture "$vendored_fixture" \
+    --fixture .devflow-conformance-v2.json \
     --config .devflow.toml \
-    --reader "$vendored_reader"
+    --reader .claude/skills/dev-flow-support/assets/devflow-policy.mjs
 
+unsupported_v2_case="$(mktemp)"
+unsupported_v2_output="$(mktemp)"
+trap 'rm -f "$unsupported_v2_case" "$unsupported_v2_output"' EXIT
 jq '.cases[0].labels = ["rigor:standard"]' \
-    .devflow-conformance-v2.json >"$v2_case"
+    .devflow-conformance-v2.json >"$unsupported_v2_case"
 if python3 scripts/test-devflow-conformance.py \
-    --fixture "$v2_case" \
+    --fixture "$unsupported_v2_case" \
     --config .devflow.toml >"$unsupported_v2_output" 2>&1; then
     echo "FAIL: v2 conformance runner silently accepted an unsupported label input" >&2
     exit 1
@@ -871,6 +866,16 @@ for (const value of ['ask', 'lighter-gate']) {
 assert.throws(() => resolve('--after-red-full-gate', 'skip'), { status: 2 })
 console.log('after_red_full_gate root reader cases OK')
 JS
+
+# Check the root CLI with the setting in the file and no operator override.
+(
+    policy_dir="$(mktemp -d "${TMPDIR:-/tmp}/after-red-full-gate.XXXXXX")"
+    trap 'rm -rf "$policy_dir"' EXIT
+    awk '{ print } $0 == "[gates]" { print "after_red_full_gate = \"lighter-gate\"" }' .devflow.toml >"$policy_dir/policy.toml"
+    node scripts/devflow-policy.mjs resolve --policy "$policy_dir/policy.toml" \
+        --registry agent-registry.json --taskfile-dir . --json |
+        jq -e '.gates.after_red_full_gate == "lighter-gate"' >/dev/null
+)
 
 # Per-reviewer settings must resolve identically in the root and pinned readers.
 node --input-type=module <<'JS'

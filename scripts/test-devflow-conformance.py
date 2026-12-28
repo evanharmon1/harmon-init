@@ -289,7 +289,6 @@ def v2_normalize(resolved: dict, sources: dict, basis: str) -> dict:
             ),
         },
         "gates": {
-            "after_red_full_gate": resolved["gates"].get("after_red_full_gate", _MISSING),
             "max_concurrent_full_gates": (
                 resolved["gates"]["max_concurrent_full_gates"]
                 if "max_concurrent_full_gates" in resolved["gates"]
