@@ -350,6 +350,7 @@ docs_only_paths = ["docs/**", "specs/**", "*.md"]   # (allowlist)
 # max_concurrent_full_gates = 1
 # After a red full gate with no budget left, "ask" (default) stops and asks
 # the operator. "lighter-gate" permits a fix under the conditions in AGENTS.md.
+# The vendored policy reader does not read or check this key yet; agents read it here.
 # Once the budget is spent, an indeterminate full gate (a hang, a killed run
 # or a run with no exit line) stops the lane under either setting.
 # With budget left, the lane may run the full gate again.

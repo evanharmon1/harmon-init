@@ -398,19 +398,19 @@ Binding on every stage, skill, and harness, whatever rigor resolved:
   `round_code` targets, no base merge, and required PR CI that will run the
   full gate on that exact head. Name the last full gate's commit and what
   changed since in the PR body.
-  If the budget is spent and the last full gate was red,
-  `[gates].after_red_full_gate` decides whether the fix may proceed.
-  With `ask` (default), stop and ask the operator. With `lighter-gate`, the
-  agent may use that same lighter gate under the same conditions only after
-  identifying and fixing the cause and naming the red run in the PR body.
-  An operator instruction for one run overrides the setting in either
-  direction. Disclose it in the PR body as an off-default resolution.
+  After a red full gate with no budget left, `[gates].after_red_full_gate`
+  defaults to `ask` (stop and ask the operator). With `lighter-gate`, the agent
+  may use the lighter gate under the same conditions only after identifying
+  and fixing the cause and naming the red run, its commit and what changed
+  since in the PR body. The full gate stays red until required CI runs it.
+  The operator may override either way for one run. Disclose this in the PR
+  body as an off-default resolution. Vendored stage skills and push tools that
+  still stop after a red full gate follow this setting only once they read it.
   Once the budget is spent, an indeterminate full gate (a hang, a killed run
   or a run with no exit line) stops the lane under either setting.
   With budget left, the lane may run the full gate again.
-  Every other code push after the budget is spent, including one through
-  the review stage's push broker, needs the full gate or must stop and ask
-  the operator.
+  Other code pushes with no budget left, including those through the review
+  stage's push broker, require the full gate or must stop and ask the operator.
   A head move GitHub makes at your request (the catch-up below) authors no
   bytes; the handoff check's CI condition on the new head governs it instead.
 - **Catch a behind PR up on the server, at the gate.** When the base merges

@@ -513,16 +513,20 @@ if [ -n "$shipped_conformance" ]; then
     echo "FAIL: the template must not ship a policy conformance file: $shipped_conformance" >&2
     exit 1
 fi
-# Keep all shared cases until the pinned reader supports after_red_full_gate.
 v2_case="$(mktemp)"
 unsupported_v2_output="$(mktemp)"
 trap 'rm -f "$v2_case" "$unsupported_v2_output"' EXIT
-jq 'del(.cases[] | select(.name == "after-red-full-gate-lighter-accepted" or .name == "after-red-full-gate-unknown-refused"))' \
-    .devflow-conformance-v2.json >"$v2_case"
+vendored_reader=.claude/skills/dev-flow-support/assets/devflow-policy.mjs
+vendored_fixture=.devflow-conformance-v2.json
+if ! grep -q 'after_red_full_gate' "$vendored_reader"; then
+    jq 'del(.cases[] | select(.name == "after-red-full-gate-lighter-accepted" or .name == "after-red-full-gate-unknown-refused"))' \
+        .devflow-conformance-v2.json >"$v2_case"
+    vendored_fixture="$v2_case"
+fi
 python3 scripts/test-devflow-conformance.py \
-    --fixture "$v2_case" \
+    --fixture "$vendored_fixture" \
     --config .devflow.toml \
-    --reader .claude/skills/dev-flow-support/assets/devflow-policy.mjs
+    --reader "$vendored_reader"
 
 jq '.cases[0].labels = ["rigor:standard"]' \
     .devflow-conformance-v2.json >"$v2_case"

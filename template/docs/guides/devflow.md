@@ -577,11 +577,13 @@ and fixing the cause and naming the red run in the PR body.
 Once the budget is spent, an indeterminate full gate (a hang, a killed run
 or a run with no exit line) stops the lane under either setting.
 With budget left, the lane may run the full gate again.
-The merge-base setting governs unless the operator overrides it for one run with
-`--after-red-full-gate ask|lighter-gate`. Disclose any change in the PR body
-as an off-default resolution (`gate-budget-override`). The reader omits the
-field unless the key or flag is set. The harmon-devkit push tool and stage
-skills still stop after a red full gate until a release reads this key.
+The merge-base copy of the setting governs unless the operator instructs
+otherwise for one run. Disclose that instruction in the PR body as an
+off-default resolution. The policy reader vendored from harmon-devkit does
+not read this key yet. It prints no `after_red_full_gate` field, does not
+check the value and has no option for it, so read the key from the merge-base
+copy of `.devflow.toml`. The harmon-devkit push tool and stage skills still
+stop after a red full gate until a release reads this key.
 
 `[run.<name>.gates]` accepts only target slugs and `docs_only_paths`.
 `scripts/ci-changes-classify.sh` accepts a bare numeric
