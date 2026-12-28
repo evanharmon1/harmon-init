@@ -145,7 +145,7 @@ replaces a different label value with a `profile-override` warning.
 `--risk-decrease-confirmed`, `--risk-accepted`, and `--finder-evidence` are
 refused against a governing policy that is not v3. So are `--lanes` and
 `--max-in-flight` before the harmon-devkit release that carries
-harmon-devkit#2659.
+evanharmon1/harmon-devkit#2659.
 
 The reader resolves `challenge_finders` and `review_finders` as counts per
 round. Supply `--finder-evidence <file.json>` to identify the implementer's
@@ -530,9 +530,9 @@ parameter keys are closed by the schema and reader.
 ## Breadth and spend
 
 Breadth profiles (`[breadth.*]`) are named defaults. Starting with the
-harmon-devkit release that carries harmon-devkit#2659, the vendored
-`dev-flow-support` reader lets you override each v2 limit with a positive
-whole number. Use `--lanes` for
+harmon-devkit release that carries evanharmon1/harmon-devkit#2659, the
+vendored `dev-flow-support` reader lets you override each v2 limit with a
+positive whole number. Use `--lanes` for
 `max_parallel_agents` (lanes working at once), `--max-in-flight` for
 `max_in_flight` (issues in flight), and `--max-agent-runs` for
 `max_agent_runs` (agent runs per issue). With the shipped v2 defaults,
