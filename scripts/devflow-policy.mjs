@@ -1038,6 +1038,13 @@ function resolveSpend(doc, profile) {
 
 const GATE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*(?::[a-z0-9]+(?:-[a-z0-9]+)*)*$/
 
+function requireAfterRedFullGate(value, label) {
+  if (value !== 'ask' && value !== 'lighter-gate') {
+    throw new PolicyError(`${label} must be one of [ask, lighter-gate], got ${JSON.stringify(value)}`)
+  }
+  return value
+}
+
 function resolveGates(doc, { allowMissing = false, fallback = null, overrides = null } = {}) {
   const gates = doc.gates
   if (!gates || typeof gates !== 'object') {
@@ -1077,6 +1084,9 @@ function resolveGates(doc, { allowMissing = false, fallback = null, overrides = 
     resolved.max_concurrent_full_gates = gates.max_concurrent_full_gates
   } else {
     resolved.max_concurrent_full_gates = null
+  }
+  if (Object.hasOwn(gates, 'after_red_full_gate')) {
+    resolved.after_red_full_gate = requireAfterRedFullGate(gates.after_red_full_gate, '[gates].after_red_full_gate')
   }
   return resolved
 }
@@ -3375,6 +3385,20 @@ function applyGateBudgetOverrides(resolved, opts = {}) {
       })
     }
   }
+  if (opts.afterRedFullGate !== undefined) {
+    const value = requireAfterRedFullGate(opts.afterRedFullGate, 'operator override after_red_full_gate')
+    const baseline = gates.after_red_full_gate ?? 'ask'
+    gates = { ...gates, after_red_full_gate: value }
+    if (value !== baseline) {
+      disclosures.push({
+        code: 'gate-budget-override',
+        setting: 'after_red_full_gate',
+        value,
+        baseline,
+        source: 'operator'
+      })
+    }
+  }
   return { ...resolved, rounds, gates, disclosures }
 }
 
@@ -3524,6 +3548,7 @@ const RESOLVE_OPTIONS = new Set([
   'pin-value-trusted',
   'full-gate-runs',
   'max-concurrent-full-gates',
+  'after-red-full-gate',
   'json'
 ])
 const BOOLEAN_OPTIONS = new Set([
@@ -3772,6 +3797,7 @@ function cliResolve(args) {
         args['max-concurrent-full-gates'] === undefined
           ? undefined
           : Number(args['max-concurrent-full-gates']),
+      afterRedFullGate: args['after-red-full-gate'],
       ...tierInputsFromArgs(args)
     })
   } catch (err) {
@@ -3894,7 +3920,8 @@ function cliResolve(args) {
     console.log(
       `gates[${resolved.gates.source}]: round_code=${resolved.gates.round_code} round_docs=${resolved.gates.round_docs} ` +
         `secret_scan=${resolved.gates.secret_scan} pre_pr=${resolved.gates.pre_pr} ` +
-        `max_concurrent_full_gates=${resolved.gates.max_concurrent_full_gates ?? 'unbounded'}`
+        `max_concurrent_full_gates=${resolved.gates.max_concurrent_full_gates ?? 'unbounded'}` +
+        (resolved.gates.after_red_full_gate ? ` after_red_full_gate=${resolved.gates.after_red_full_gate}` : '')
     )
     const integration = resolved.stages.integration
     console.log(
@@ -3999,6 +4026,9 @@ function main() {
         throw new PolicyError('--merge-base-policy must be a non-empty file path')
       }
       tierInputsFromArgs(args)
+      if (args['after-red-full-gate'] !== undefined) {
+        requireAfterRedFullGate(args['after-red-full-gate'], 'option --after-red-full-gate')
+      }
       const count = (value) => /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value))
       if (args['full-gate-runs'] !== undefined) {
         const parsed = count(args['full-gate-runs']) ? Number(args['full-gate-runs']) : NaN
