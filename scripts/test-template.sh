@@ -3969,8 +3969,12 @@ if grep -Eq '^include_terraform:[[:space:]]+(true|yes)$' .copier-answers.yml; th
     grep -q 'terraform-linters/setup-tflint@' .github/actions/setup/action.yml ||
         err "composite setup action does not provision TFLint — the gate job would fail on 'tflint: command not found'"
     grep -q '^brew "tflint"' Brewfile || err "Brewfile is missing tflint (local half of the lint contract)"
-    yq -e '.pre-push.commands.terraform-validate.env.SSH_ASKPASS_REQUIRE == "force"' lefthook.yml >/dev/null ||
-        err "terraform-validate must force SSH askpass in the pre-push hook"
+    if have yq; then
+        yq -e '.pre-push.commands.terraform-validate.env.SSH_ASKPASS_REQUIRE == "force"' lefthook.yml >/dev/null ||
+            err "terraform-validate must force SSH askpass in the pre-push hook"
+    else
+        required yq "terraform-validate SSH askpass check" || fail=1
+    fi
     if have task; then
         if [ "$profile" = iac ]; then
             # Start without providers. A second validation must work offline.

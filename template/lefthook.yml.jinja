@@ -82,7 +82,7 @@ pre-push:
 [% if include_terraform %]
     terraform-validate:
       # Lefthook hides SSH prompts, so SSH must fail instead of waiting for terminal input.
-      # This leaves the configured SSH command unchanged.
+      # The SSH command stays unchanged, and your own askpass program still gets the prompt.
       env:
         SSH_ASKPASS_REQUIRE: force
       run: task lint:terraform:validate
