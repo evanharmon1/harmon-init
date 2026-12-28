@@ -301,11 +301,29 @@ logic is `scripts/report-failed-runs.sh`, tested offline by
   from the `code_owner` answer, not from `CODEOWNERS`; change `MENTION` in the
   workflow to reach somebody else.
 - **Not reported:** a failure of the report itself, which only the Actions tab
-  shows; a run that GitHub ends as `cancelled`, which a job that hits its
+  shows; a failure that a later run of the same workflow has repaired before the
+  report starts; a run that GitHub ends as `cancelled`, which a job that hits its
   `timeout-minutes` may be; and some runs of an invalid workflow file, which
   GitHub files under no workflow name.
 - **Cost:** one short job for each finished run of a watched workflow on the
   default branch, which a private repository pays as at least one minute.
+[% if notification_channel != 'none' or use_pushover %]
+[% if notification_channel != 'none' %]
+- **Messages outside GitHub:** the same two moments also send a short message to
+  [[ notification_channel | capitalize ]] (`notification_channel`), in a second step that alone holds the stored
+  secrets. `scripts/send-notification.sh` sends it and is tested offline by
+[% else %]
+- **Messages outside GitHub:** when a workflow that is marked as urgent starts to
+  fail, but not when it recovers, a message also goes to Pushover, in a second step
+  that alone holds the stored secrets. `scripts/send-notification.sh` sends it and is
+  tested offline by
+[% endif %]
+  `task test:send-notification`. Setup, the `# urgent` mark for Pushover and the
+  test message are in [notifications.md](../guides/notifications.md).
+[% else %]
+- **Messages outside GitHub:** none here. The Copier answers `notification_channel`
+  (Slack, Telegram or Discord) and `use_pushover` (paid, for emergencies) add them.
+[% endif %]
 [% if project_management == 'github' %]
 - **Labels:** the report sets none, so the classification reconciler adds
   `needs-triage` to the issue as to any other. Leave it there.
@@ -583,8 +601,13 @@ repository-scoped `GITHUB_TOKEN` with `issues: write` (see
 organization-wide walk mints an App installation token in its own job and
 pins its script's source by a `ref:` that Renovate does not bump.
 [% endif %]
+[% if notification_channel != 'none' or use_pushover %]
+The [failed-run report](#failed-run-report) uses only `GITHUB_TOKEN` for GitHub,
+with `issues: write`; the secrets of its chat are for the message alone.
+[% else %]
 The [failed-run report](#failed-run-report) uses only `GITHUB_TOKEN`, with
 `issues: write`.
+[% endif %]
 Third-party actions are pinned by commit SHA and bumped by Renovate.
 
 ## Releases

@@ -117,6 +117,11 @@ project_management: github
 # from running six more times a week. Renders .github/workflows/snyk-scheduled.yml.
 snyk_scan_schedule: weekly
 
+# The failed-run report also sends to Telegram, the maintainer's channel for the
+# repositories of evanharmon1. Pushover stays off: no workflow here is urgent yet.
+notification_channel: telegram
+use_pushover: false
+
 # The root's .meta sidecars are installed, and the root Taskfile renders these
 # two destinations. They match the copier defaults today; recording them means a
 # future default change shows up as drift instead of silently redefining what
