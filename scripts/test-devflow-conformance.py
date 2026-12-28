@@ -515,7 +515,7 @@ def run_v2(repo: Path, fixture: dict, config: Path, reader: Path | None = None) 
         elif result.returncode == 1 and (
             activity := re.match(
                 r"devflow-policy: (\[stage\.integration\]\.expected_activity(?:\.(?:notices|workflows)(?:\[\d+\](?:\.[a-z_]+)?)?)?) "
-                r"(?:must |requires |allows |contains duplicate entries|belongs to |has invalid keys; missing: )",
+                r"(?:must |requires |allows |contains duplicate entries|belongs to |has invalid keys; missing: [a-z_, ]+$)",
                 result.stderr,
             )
         ):

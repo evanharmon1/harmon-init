@@ -2656,6 +2656,17 @@
       }
     },
     {
+      "name": "expected-activity-wrong-notice-key-is-refused",
+      "basis": "branch",
+      "config_replacements": [
+        ["\nreview_trigger = \"after-ci\"\n", "\nreview_trigger = \"after-ci\"\n[stage.integration.expected_activity]\nnotices = [{ actor_id = 424242, surface = \"review\", pattern = \"[Build] *queued*\" }]\n"]
+      ],
+      "expect": {
+        "exit": 1,
+        "error_diagnostics": [{ "code": "unsupported_key", "subject": "[stage.integration].expected_activity.notices[0].pattern" }]
+      }
+    },
+    {
       "name": "self-edit-cannot-widen-expected-activity",
       "basis": "merge-base",
       "config_replacements": [

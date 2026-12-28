@@ -9,7 +9,12 @@ node scripts/devflow-policy.mjs resolve \
     --taskfile-dir . \
     --json >/dev/null
 
-python3 - <<'PY'
+vendored_corpus="$(mktemp "${TMPDIR:-/tmp}/vendored-corpus.XXXXXX")"
+unsupported_v2_case="$(mktemp)"
+unsupported_v2_output="$(mktemp)"
+trap 'rm -f "$vendored_corpus" "$unsupported_v2_case" "$unsupported_v2_output"' EXIT
+
+python3 - "$vendored_corpus" <<'PY'
 import itertools, json, pathlib, re, shutil, subprocess, sys, tempfile, tomllib
 
 root = pathlib.Path.cwd()
@@ -157,48 +162,70 @@ for stage in stages - {"integration"}:
 
 subprocess.run(["node", "--input-type=module", "-e", r"""
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { parseToml } from './scripts/lib/toml-lite.mjs'
-import { PolicyError, resolvePolicy, resolveAbsentPolicy } from './scripts/devflow-policy.mjs'
+import * as root from './scripts/devflow-policy.mjs'
+import * as vendored from './.claude/skills/dev-flow-support/assets/devflow-policy.mjs'
 const {valid, invalid} = JSON.parse(readFileSync(0, 'utf8'))
 const base = parseToml(readFileSync('.devflow.toml', 'utf8'))
-const ordinary = resolvePolicy(structuredClone(base))
-for (const policy of [ordinary, resolveAbsentPolicy()]) {
-  assert.ok(!Object.hasOwn(policy.stages.integration, 'expected_activity'))
-}
 function configured(table, stage = 'integration') {
   const doc = structuredClone(base)
   doc.stage[stage].expected_activity = table
   return doc
 }
-for (const table of valid) {
-  const result = resolvePolicy(configured(table))
-  assert.deepEqual(result.stages.integration.expected_activity, {notices: [], workflows: [], ...table})
-  delete result.stages.integration.expected_activity
-  assert.deepEqual(result, ordinary)
+
+// Only a pre-#1532 pin's exact refusal changes the corpus and reader selection.
+const corpus = JSON.parse(readFileSync('.devflow-conformance-v2.json', 'utf8'))
+const readers = [root]
+try {
+  const policy = vendored.resolvePolicy(configured({workflows: ['.github/workflows/ready.yml']}))
+  assert.deepEqual(policy.stages.integration.expected_activity, {notices: [], workflows: ['.github/workflows/ready.yml']})
+  readers.push(vendored)
+} catch (error) {
+  if (!(error instanceof vendored.PolicyError) ||
+      error.message !== '[stage.integration] has invalid keys; unsupported: expected_activity') throw error
+  for (const name of ['expected-activity-resolves', 'self-edit-cannot-widen-expected-activity',
+                      'expected-activity-wrong-notice-key-is-refused']) {
+    const test = corpus.cases.find(c => c.name === name)
+    test.expect = {exit: 1, error_diagnostics: [{code: 'unsupported_key', subject: '[stage.integration].expected_activity'}]}
+  }
 }
-for (const [field, table] of invalid) {
-  assert.throws(() => resolvePolicy(configured(table)),
-    e => e instanceof PolicyError && e.message.includes('expected_activity') && e.message.includes(field), field)
+writeFileSync(process.argv[1], JSON.stringify(corpus))
+
+for (const {PolicyError, resolvePolicy, resolveAbsentPolicy} of readers) {
+  const ordinary = resolvePolicy(structuredClone(base))
+  for (const policy of [ordinary, resolveAbsentPolicy()]) {
+    assert.ok(!Object.hasOwn(policy.stages.integration, 'expected_activity'))
+  }
+  for (const table of valid) {
+    const result = resolvePolicy(configured(table))
+    assert.deepEqual(result.stages.integration.expected_activity, {notices: [], workflows: [], ...table})
+    delete result.stages.integration.expected_activity
+    assert.deepEqual(result, ordinary)
+  }
+  for (const [field, table] of invalid) {
+    assert.throws(() => resolvePolicy(configured(table)),
+      e => e instanceof PolicyError && e.message.includes('expected_activity') && e.message.includes(field), field)
+  }
+  for (const stage of ['implement', 'challenge', 'review']) {
+    assert.throws(() => resolvePolicy(configured(valid[0], stage)), /expected_activity/)
+  }
+  const governing = resolvePolicy(base, {mergeBaseDoc: base})
+  assert.equal(governing.source, 'merge-base')
+  assert.ok(!Object.hasOwn(governing.stages.integration, 'expected_activity'))
+  assert.deepEqual(resolvePolicy(configured(valid[0]), {mergeBaseDoc: base}), governing)
+  const doc = configured(valid[0])
+  const finder = doc.stage.integration.finder[0]
+  finder.completion.actor_id = valid[0].notices[0].actor_id
+  finder.gates = true
+  assert.throws(() => resolvePolicy(doc), /expected_activity\.notices\[0\]\.actor_id belongs to a finder with gates = true/)
+  finder.gates = false
+  resolvePolicy(doc)
+  delete finder.gates
+  resolvePolicy(doc)
 }
-for (const stage of ['implement', 'challenge', 'review']) {
-  assert.throws(() => resolvePolicy(configured(valid[0], stage)), /expected_activity/)
-}
-const governing = resolvePolicy(base, {mergeBaseDoc: base})
-assert.equal(governing.source, 'merge-base')
-assert.ok(!Object.hasOwn(governing.stages.integration, 'expected_activity'))
-assert.deepEqual(resolvePolicy(configured(valid[0]), {mergeBaseDoc: base}), governing)
-const doc = configured(valid[0])
-const finder = doc.stage.integration.finder[0]
-finder.completion.actor_id = valid[0].notices[0].actor_id
-finder.gates = true
-assert.throws(() => resolvePolicy(doc), /expected_activity\.notices\[0\]\.actor_id belongs to a finder with gates = true/)
-finder.gates = false
-resolvePolicy(doc)
-delete finder.gates
-resolvePolicy(doc)
-assert.throws(() => resolvePolicy({...base, schema_version: 3}), /not schema_version 2/)
-"""], input=json.dumps({"valid": valid, "invalid": invalid}), text=True, check=True)
+assert.throws(() => root.resolvePolicy({...base, schema_version: 3}), /not schema_version 2/)
+""", sys.argv[1]], input=json.dumps({"valid": valid, "invalid": invalid}), text=True, check=True)
 print("expected_activity schema and reader cases OK")
 
 # [review_guidelines] (harmon-init#1530): the schema refuses the same inputs
@@ -613,32 +640,6 @@ if [ -n "$shipped_conformance" ]; then
     echo "FAIL: the template must not ship a policy conformance file: $shipped_conformance" >&2
     exit 1
 fi
-vendored_corpus="$(mktemp)"
-unsupported_v2_case="$(mktemp)"
-unsupported_v2_output="$(mktemp)"
-trap 'rm -f "$vendored_corpus" "$unsupported_v2_case" "$unsupported_v2_output"' EXIT
-# Only a pre-#1532 pin's exact refusal changes these two expectations.
-node --input-type=module >"$vendored_corpus" <<'JS'
-import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { parseToml } from './.claude/skills/dev-flow-support/assets/lib/toml-lite.mjs'
-import { PolicyError, resolvePolicy } from './.claude/skills/dev-flow-support/assets/devflow-policy.mjs'
-const corpus = JSON.parse(readFileSync('.devflow-conformance-v2.json', 'utf8'))
-const doc = parseToml(readFileSync('.devflow.toml', 'utf8'))
-doc.stage.integration.expected_activity = {workflows: ['.github/workflows/ready.yml']}
-try {
-  const policy = resolvePolicy(doc)
-  assert.deepEqual(policy.stages.integration.expected_activity, {notices: [], workflows: ['.github/workflows/ready.yml']})
-} catch (error) {
-  if (!(error instanceof PolicyError) ||
-      error.message !== '[stage.integration] has invalid keys; unsupported: expected_activity') throw error
-  for (const name of ['expected-activity-resolves', 'self-edit-cannot-widen-expected-activity']) {
-    const test = corpus.cases.find(c => c.name === name)
-    test.expect = {exit: 1, error_diagnostics: [{code: 'unsupported_key', subject: '[stage.integration].expected_activity'}]}
-  }
-}
-console.log(JSON.stringify(corpus))
-JS
 python3 scripts/test-devflow-conformance.py \
     --fixture "$vendored_corpus" \
     --config .devflow.toml \
