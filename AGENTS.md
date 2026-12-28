@@ -405,8 +405,9 @@ Binding on every stage, skill, and harness, whatever rigor resolved:
   identifying and fixing the cause and naming the red run in the PR body.
   An operator instruction for one run overrides the setting in either
   direction. Disclose it in the PR body as an off-default resolution.
-  An indeterminate full gate (hang, killed run or missing exit line)
-  always stops the lane.
+  Once the budget is spent, an indeterminate full gate (a hang, a killed run
+  or a run with no exit line) stops the lane under either setting.
+  With budget left, the lane may run the full gate again.
   Every other code push after the budget is spent, including one through
   the review stage's push broker, needs the full gate or must stop and ask
   the operator.

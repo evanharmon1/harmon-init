@@ -514,9 +514,9 @@ It also supplies `min_rounds`, the run-wide `wall_clock_min`, and an optional
 `full_gate_runs` ceiling (integer in `1..100`; absent = unbounded, matching the
 shipped default). `full_gate_runs` caps how many full definition-of-done gate
 runs (`[gates].round_code`) one issue may spend. A red full gate stays red.
-See `[gates].after_red_full_gate` for what a fix requires. A zero review cap
-disables only the named heuristic activity. Tests, security, CI, branch
-protection and human approval still apply.
+See `[gates].after_red_full_gate` for what a fix requires. A cap
+is a ceiling, never a quota. Zero disables only the named heuristic activity; it
+does not weaken tests, security, CI, branch protection, or human approval.
 
 `[convergence]` is data, not prose. The composed `converged` predicate and
 `diverging` predicate are evaluated from schema-bound round evidence. A rigor
@@ -574,9 +574,10 @@ After a red full gate with no budget left, `[gates].after_red_full_gate`
 defaults to `ask` (stop and ask the operator). With `lighter-gate`, the agent
 may use the lighter gate under the same conditions only after identifying
 and fixing the cause and naming the red run in the PR body.
-An indeterminate run (hang, killed run or missing exit line) always stops
-the lane. The merge-base setting governs
-unless the operator overrides it for one run with
+Once the budget is spent, an indeterminate full gate (a hang, a killed run
+or a run with no exit line) stops the lane under either setting.
+With budget left, the lane may run the full gate again.
+The merge-base setting governs unless the operator overrides it for one run with
 `--after-red-full-gate ask|lighter-gate`. Disclose any change in the PR body
 as an off-default resolution (`gate-budget-override`). The reader omits the
 field unless the key or flag is set. The harmon-devkit push tool and stage
