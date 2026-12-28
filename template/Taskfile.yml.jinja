@@ -480,7 +480,7 @@ tasks:
       - ./scripts/terraform-provider-locks.sh check terraform
 
   lint:terraform:validate:
-    desc: Terraform validate
+    desc: Terraform validate (on failure, installs providers and modules into .terraform and retries)
     cmds:
       - ./scripts/terraform-validate.sh
 [% endif %]

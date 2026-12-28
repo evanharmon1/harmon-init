@@ -21,8 +21,12 @@ if [ -f "$data/terraform.tfstate" ]; then
 fi
 
 # A pre-push hook hides a Git or SSH question, so init must fail instead of waiting.
+# A configured SSH command stays. GIT_SSH names a program that takes no options.
 export GIT_TERMINAL_PROMPT="${GIT_TERMINAL_PROMPT:-0}"
-export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -oBatchMode=yes}"
+ssh_command=${GIT_SSH_COMMAND:-$(git config core.sshCommand || true)}
+if [ -n "$ssh_command" ] || [ -z "${GIT_SSH:-}" ]; then
+    export GIT_SSH_COMMAND="${ssh_command:-ssh} -oBatchMode=yes"
+fi
 if ! terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color; then
     printf '%s\n' "$diagnostics" >&2
     exit 1

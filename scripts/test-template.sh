@@ -3977,7 +3977,14 @@ fi
 [ "${TF_TEST_FAIL:-}" != init ] || exit 1
 case "$2" in
     validate) [ -d terraform/.terraform ] && echo "Terraform validation passed" ;;
-    init) [ "${GIT_TERMINAL_PROMPT:-}" = 0 ] && mkdir -p terraform/.terraform ;;
+    init)
+        [ "${GIT_TERMINAL_PROMPT:-}" = 0 ] || exit 1
+        [[ $GIT_SSH_COMMAND == *" -oBatchMode=yes" ]] || exit 1
+        if [ "${TF_TEST_LOG##*/}" = fresh ]; then
+            [ "$GIT_SSH_COMMAND" = "ssh -i key -oBatchMode=yes" ] || exit 1
+        fi
+        mkdir -p terraform/.terraform
+        ;;
     *) exit 1 ;;
 esac
 EOF
@@ -3987,7 +3994,7 @@ EOF
             tf_init="-chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color"
             unset TF_DATA_DIR
             for tf_run in fresh offline; do
-                GIT_DIR=caller GIT_WORK_TREE=caller GIT_INDEX_FILE=caller \
+                GIT_DIR=caller GIT_WORK_TREE=caller GIT_INDEX_FILE=caller GIT_SSH_COMMAND="ssh -i key" \
                     PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/$tf_run" task validate >"$tf_bin/output" 2>&1 ||
                     err "task validate failed on the $tf_run Terraform checkout"
             done
