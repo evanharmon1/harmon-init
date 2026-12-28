@@ -1590,8 +1590,6 @@ export function validateFinderDisclosure(policy) {
   }
 }
 
-// Only the authored finder list is known here. The handoff check verifies
-// live bot identity, effective reviewers and the activity itself.
 function resolveExpectedActivity(table, finders = []) {
   const path = '[stage.integration].expected_activity'
   requireClosedTable(table, [], ['notices', 'workflows'], path)
@@ -1617,18 +1615,16 @@ function resolveExpectedActivity(table, finders = []) {
     if (finders.some(f => f.gates === true && f.completion?.actor_id === actor_id)) {
       throw new PolicyError(`${label}.actor_id belongs to a finder with gates = true`)
     }
-    if (surface !== 'review' && surface !== 'comment') {
-      throw new PolicyError(`${label}.surface must be review or comment`)
-    }
-    if (typeof body !== 'string' || !body.trim() || [...body].length > 2048) {
-      throw new PolicyError(`${label}.body must be nonblank literal text of at most 2048 characters`)
+    if (!['review', 'comment'].includes(surface)) throw new PolicyError(`${label}.surface must be review or comment`)
+    const literal = /^(?![\s\S]*[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Bidi_Control}])[\s\S]*(?![\p{Default_Ignorable_Code_Point}\u2800])[\p{L}\p{N}\p{P}\p{S}]/u
+    if (typeof body !== 'string' || [...body].length > 2048 || !literal.test(body)) {
+      throw new PolicyError(`${label}.body must include visible text (max 2048 characters), with no bidi controls or controls except LF and tab`)
     }
     return { actor_id, surface, body }
   })
   const workflows = list('workflows', (file, label) => {
-    if (typeof file !== 'string' || [...file].length > 255 ||
-        !/^\.github\/workflows\/[^/\\\x00-\x1f\x7f-\x9f*?\[\]{}@]+\.ya?ml$/u.test(file)) {
-      throw new PolicyError(`${label} must name one .yml or .yaml file in .github/workflows/ (max 255 characters)`)
+    if (typeof file !== 'string' || file.length > 255 || !/^\.github\/workflows\/[A-Za-z0-9][A-Za-z0-9._-]*\.ya?ml$/u.test(file)) {
+      throw new PolicyError(`${label} must match .github/workflows/[A-Za-z0-9][A-Za-z0-9._-]*.yml or .yaml (no spaces, max 255 characters)`)
     }
     return file
   })

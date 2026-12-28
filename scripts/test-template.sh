@@ -2892,6 +2892,7 @@ assert "expected_activity" not in policy["stage"]["integration"]
 assert "# [stage.integration.expected_activity]" in policy_text
 for text in (policy_text, guide_text):
     assert "harmon-devkit#1532" in text and "unsupported_key" in text
+    assert "default branch" in text and 'gh api "users/<name>[bot]" --jq .id' in text
 for phrase in ("[stage.integration.expected_activity]", "[stage.lane_pr.expected_activity]",
                "Only an exact match counts", "Never excuse a finding, a verdict, human activity or a change of the head"):
     assert phrase in " ".join(guide_text.split()), phrase

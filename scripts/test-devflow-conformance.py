@@ -513,6 +513,14 @@ def run_v2(repo: Path, fixture: dict, config: Path, reader: Path | None = None) 
         elif "is retired (ADR 2026-09-30 D8)" in result.stderr and "operator tier instruction" in result.stderr:
             errors.append({"code": "tier_retired", "subject": "override"})
         elif result.returncode == 1 and (
+            activity := re.match(
+                r"devflow-policy: (\[stage\.integration\]\.expected_activity(?:\.(?:notices|workflows)(?:\[\d+\](?:\.[a-z_]+)?)?)?) "
+                r"(?:must |requires |allows |contains duplicate entries|belongs to |has invalid keys; missing: )",
+                result.stderr,
+            )
+        ):
+            errors.append({"code": "invalid_value", "subject": activity.group(1)})
+        elif result.returncode == 1 and (
             invalid := re.search(
                 r"devflow-policy: (\[[^\]\s]+\]\.[a-z_]+) (?:must be one of \[|must be an integer between|must be a boolean|must be an array of strings|entries must be from|contains duplicate entry|cannot remove mandatory human approvals|cannot set branches = true)",
                 result.stderr,
@@ -537,7 +545,8 @@ def run_v2(repo: Path, fixture: dict, config: Path, reader: Path | None = None) 
             )
         elif result.returncode == 1 and (
             unsupported := re.search(
-                r"devflow-policy: (\[[^\]\s]+\]) has invalid keys(?:; missing: [a-z_, ]+)?; unsupported: ([a-z_]+)(?: \(known: [a-z_, ]+\))?$",
+                r"devflow-policy: (\[[^\]\s]+\](?:\.expected_activity(?:\.notices\[\d+\])?)?) "
+                r"has invalid keys(?:; missing: [a-z_, ]+)?; unsupported: ([a-z_]+)(?: \(known: [a-z_, ]+\))?$",
                 result.stderr,
                 re.M,
             )

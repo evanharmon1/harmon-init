@@ -700,10 +700,10 @@ stage is an error just like an unknown slug.
 
 ### Expected activity on promotion
 
-Set `[stage.integration.expected_activity]` in v2 only with a skills pin that
-includes evanharmon1/harmon-devkit#1532. Older readers reject the entire file
-(`unsupported_key`). In v3 the single location is `[stage.lane_pr.expected_activity]`
-for both lane and batch PR promotions. The root reference reader still rejects v3.
+Before enabling the v2 table below, land the skills pin for evanharmon1/harmon-devkit#1532
+on the default branch. The merge base's reader judges the branch and older readers
+reject the file (`unsupported_key`). V3 uses `[stage.lane_pr.expected_activity]`
+for both lane and batch PR promotions. The root reader still rejects v3.
 
 ```toml
 [stage.integration.expected_activity]
@@ -711,26 +711,23 @@ notices = [{ actor_id = 424242, surface = "review", body = "[Demo] *paused*\nTry
 workflows = [".github/workflows/ready.yml"]
 ```
 
-Supply at least one list. Each accepts up to 16 unique entries. The reader
-reports both lists under `stages.integration.expected_activity` in v2 JSON,
-using an empty list for a missing one. The shipped policy omits the table.
-Without it the output omits the member and no activity is excused.
+Supply one or both lists, each with up to 16 unique entries. V2 JSON returns both in
+`stages.integration.expected_activity`, filling a missing list with `[]`. By default
+the table and output member are absent and no activity is excused.
 
-- A notice requires a positive numeric actor ID (integer up to 9007199254740991),
-  a surface (`review` or top-level `comment`) and a nonblank body of at most
-  2048 Unicode code points. Only an exact match counts. The brackets and
-  stars above are literal, as is a string like `"^ok.*"`. Use `\n` for a line
-  break. No trimming, pattern keys or other fields are allowed.
-- Use an exact path of at most 255 Unicode code points to one `.yml` or `.yaml`
-  file directly under `.github/workflows/`. The filename excludes control
-  characters, backslashes and `* ? [ ] { } @`. New runs on the same head
-  must still finish successfully or be skipped within the allowed time.
+- Use the bot user ID from `gh api "users/<name>[bot]" --jq .id` for `actor_id`
+  (1 to 9007199254740991), never the GitHub App ID. Choose `review` or top-level `comment`.
+  The body needs visible text within 2048 Unicode code points. Only LF (`\n`) and tab
+  (`\t`) are allowed as controls. Direction marks are forbidden. Only an exact match counts.
+  Brackets and stars are literal. No trimming, pattern keys or extra fields are allowed.
+- Give an exact path of up to 255 characters directly under `.github/workflows/`.
+  Start the filename with an ASCII letter or digit, continue with those or `.`, `_`, `-`
+  and end in `.yml` or `.yaml`. New runs must succeed or be skipped within the allowed time.
 
-The reader rejects a completion actor of a finder with explicit `gates = true`
-in the same file. The handoff check in harmon-devkit#1532 verifies the actual
-gating reviewers, bot account type and live trigger. Only a new notice can
-qualify, and a review must be `COMMENTED` with no inline comments. Never
-excuse a finding, a verdict, human activity or a change of the head.
+The reader rejects completion actors of finders with `gates = true` in the file.
+The handoff check in harmon-devkit#1532 verifies actual gating reviewers, bot type
+and live trigger. Only new notices qualify. Reviews must be `COMMENTED` without inline
+comments. Never excuse a finding, a verdict, human activity or a change of the head.
 
 ## Strategy
 

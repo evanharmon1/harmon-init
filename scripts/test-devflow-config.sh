@@ -79,7 +79,17 @@ def validate_schema(value, spec, schema, where="$"):
     if types["string"]:
         if not spec.get("minLength", 0) <= len(value) <= spec.get("maxLength", float("inf")):
             raise ValueError(f"{where}: string length")
-        if "pattern" in spec and not re.search(spec["pattern"], value): raise ValueError(f"{where}: pattern")
+        if "pattern" in spec:
+            pattern = spec["pattern"]
+            if r"\p{" in pattern:
+                # JSON Schema uses ECMAScript Unicode properties, absent from Python re.
+                match = subprocess.check_output(
+                    ["node", "-e", """const [pattern, text] = JSON.parse(require('node:fs').readFileSync(0))
+                    console.log(new RegExp(pattern, 'u').test(text))"""],
+                    input=json.dumps([pattern, value]), text=True).strip() == "true"
+            else:
+                match = re.search(pattern, value)
+            if not match: raise ValueError(f"{where}: pattern")
     if types["number"]:
         if not spec.get("minimum", -float("inf")) <= value <= spec.get("maximum", float("inf")):
             raise ValueError(f"{where}: numeric bounds")
@@ -102,7 +112,8 @@ valid = [
     {"notices": notices[:16], "workflows": workflows[:16]},
     {"notices": [{**notice, "actor_id": 9007199254740991, "surface": "comment", "body": "^a.*$"}]},
     {"notices": [{**notice, "body": "🚀" * 2048}, {**notice, "body": "*"}]},
-    {"workflows": [long_path]},
+    {"workflows": [long_path, ".github/workflows/2-X_ready.1.yaml"]},
+    {"notices": [{**notice, "body": "\t界\n"}, {**notice, "body": "👩‍💻"}]},
 ]
 invalid = [
     ("expected_activity", {}), ("expected_activity", []), ("extra", {"workflows": [], "extra": 1}),
@@ -115,17 +126,21 @@ invalid = [
 for field, values in {
     "actor_id": ["example[bot]", "424242", 0, -1, 1.5, True, 9007199254740992],
     "surface": ["inline", "COMMENTED", 1],
-    "body": ["", " \n\t", "🚀" * 2049, {"pattern": ".*"}, 1],
+    "body": ["", " \n\t", "\u00a0\u200b\ufeff", "\u0300", "\u2800", "🚀" * 2049, {"pattern": ".*"}, 1],
     "pattern": [".*"], "regex": ["^x"], "state": ["APPROVED"], "verdict": ["pass"],
 }.items():
     for value in values:
         invalid.append((field, {"notices": [{**notice, field: value}]}))
+for code in [*range(32), *range(127, 160), 0x61c, 0x200e, 0x200f, *range(0x202a, 0x202f), *range(0x2066, 0x206a)]:
+    if code not in (9, 10):
+        invalid.append(("body", {"notices": [{**notice, "body": "a" + chr(code) + "b"}]}))
 for field in notice:
     invalid.append((field, {"notices": [{k: v for k, v in notice.items() if k != field}]}))
 for path in ["", "ready.yml", "/" + workflow, workflow + "\n", workflow + "@main", long_path.replace("x", "xx", 1)]:
     invalid.append(("workflows", {"workflows": [path]}))
 for name in ["../x.yml", "sub/x.yml", ".yml", "x.txt", "x\\y.yml", "*.yml", "a?.yml", "[ab].yml",
-             "{a,b}.yml", "x\n.yml", "x\x00.yml", "x\x7f.yml"]:
+             "{a,b}.yml", "x\n.yml", "x\x00.yml", "x\x7f.yml", "a b.yml", "a@b.yml",
+             ".x.yml", "_x.yml", "-x.yml", "x+y.yml", "é.yaml"]:
     invalid.append(("workflows", {"workflows": [".github/workflows/" + name]}))
 for table in valid:
     validate_schema({"expected_activity": table}, integration, schema)
@@ -169,11 +184,15 @@ for (const [field, table] of invalid) {
 for (const stage of ['implement', 'challenge', 'review']) {
   assert.throws(() => resolvePolicy(configured(valid[0], stage)), /expected_activity/)
 }
+const governing = resolvePolicy(base, {mergeBaseDoc: base})
+assert.equal(governing.source, 'merge-base')
+assert.ok(!Object.hasOwn(governing.stages.integration, 'expected_activity'))
+assert.deepEqual(resolvePolicy(configured(valid[0]), {mergeBaseDoc: base}), governing)
 const doc = configured(valid[0])
 const finder = doc.stage.integration.finder[0]
 finder.completion.actor_id = valid[0].notices[0].actor_id
 finder.gates = true
-assert.throws(() => resolvePolicy(doc), /expected_activity.*actor_id/)
+assert.throws(() => resolvePolicy(doc), /expected_activity\.notices\[0\]\.actor_id belongs to a finder with gates = true/)
 finder.gates = false
 resolvePolicy(doc)
 delete finder.gates
@@ -598,14 +617,28 @@ vendored_corpus="$(mktemp)"
 unsupported_v2_case="$(mktemp)"
 unsupported_v2_output="$(mktemp)"
 trap 'rm -f "$vendored_corpus" "$unsupported_v2_case" "$unsupported_v2_output"' EXIT
-# Until the pin includes harmon-devkit#1532, require its exact refusal on
-# these two cases. Remove this translation when the pin accepts the table.
-jq '
-    ["expected-activity-resolves", "self-edit-cannot-widen-expected-activity"] as $pending |
-    if ($pending - [.cases[].name]) != [] then error("missing pending activity case") end |
-    (.cases[] | select(.name as $name | $pending | index($name))).expect = {
-        exit: 1, error_diagnostics: [{code:"unsupported_key", subject:"[stage.integration].expected_activity"}]
-    }' .devflow-conformance-v2.json >"$vendored_corpus"
+# Only a pre-#1532 pin's exact refusal changes these two expectations.
+node --input-type=module >"$vendored_corpus" <<'JS'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { parseToml } from './.claude/skills/dev-flow-support/assets/lib/toml-lite.mjs'
+import { PolicyError, resolvePolicy } from './.claude/skills/dev-flow-support/assets/devflow-policy.mjs'
+const corpus = JSON.parse(readFileSync('.devflow-conformance-v2.json', 'utf8'))
+const doc = parseToml(readFileSync('.devflow.toml', 'utf8'))
+doc.stage.integration.expected_activity = {workflows: ['.github/workflows/ready.yml']}
+try {
+  const policy = resolvePolicy(doc)
+  assert.deepEqual(policy.stages.integration.expected_activity, {notices: [], workflows: ['.github/workflows/ready.yml']})
+} catch (error) {
+  if (!(error instanceof PolicyError) ||
+      error.message !== '[stage.integration] has invalid keys; unsupported: expected_activity') throw error
+  for (const name of ['expected-activity-resolves', 'self-edit-cannot-widen-expected-activity']) {
+    const test = corpus.cases.find(c => c.name === name)
+    test.expect = {exit: 1, error_diagnostics: [{code: 'unsupported_key', subject: '[stage.integration].expected_activity'}]}
+  }
+}
+console.log(JSON.stringify(corpus))
+JS
 python3 scripts/test-devflow-conformance.py \
     --fixture "$vendored_corpus" \
     --config .devflow.toml \
