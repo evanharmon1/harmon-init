@@ -367,7 +367,20 @@ for bad_val in (0, -1, 101, 1.5, "1", True, None):
         except ValueError:
             continue
         fail(f"schema accepted invalid {label} value {bad_val!r}")
+for value in ("ask", "lighter-gate"):
+    validate_schema({**sample_gates, "after_red_full_gate": value}, gates_schema, schema, "[gates]")
+for value in ("skip", True):
+    try: validate_schema({**sample_gates, "after_red_full_gate": value}, gates_schema, schema, "[gates]")
+    except ValueError: continue
+    fail(f"schema accepted invalid after_red_full_gate value {value!r}")
+if "after_red_full_gate" in schema["$defs"]["run_gate_overrides"]["properties"]:
+    fail("schema must refuse after_red_full_gate under [run.<name>.gates]")
 print("gate-budget schema cases OK")
+
+for rel in ("AGENTS.md", "template/AGENTS.md.jinja", "docs/guides/devflow.md", "template/docs/guides/devflow.md"):
+    prose = " ".join((root / rel).read_text().split())
+    if "[gates].after_red_full_gate" not in prose or "a lighter gate never clears it" in prose:
+        fail(f"{rel}: refer to the policy for fixes after a red full gate")
 
 floor_match = re.search(r'^_min_harmon_devkit_skills: "v(\d+)\.(\d+)\.(\d+)"$', (root / "copier.yml").read_text(), re.M)
 if not floor_match or tuple(map(int, floor_match.groups())) < (0, 83, 1):
@@ -504,6 +517,8 @@ for rel, text in policy_text.items():
     if not cfg["gates"].get("docs_only_paths"): fail(f"{rel}: docs_only_paths must be non-empty")
     if "max_concurrent_full_gates" in cfg["gates"]:
         fail(f"{rel}: shipped default must leave gates.max_concurrent_full_gates unset (unbounded)")
+    if "after_red_full_gate" in cfg["gates"]:
+        fail(f"{rel}: shipped default must leave gates.after_red_full_gate unset (ask)")
     if set(cfg["role"]) != roles: fail(f"{rel}: role tables must match registry roles")
     for role, value in cfg["role"].items():
         if value["tier"] not in tiers or not set(value["families"]) <= families or not set(value.get("harnesses", [])) <= harnesses: fail(f"{rel}: role.{role} has unresolved preferences")
@@ -950,7 +965,55 @@ for (const scriptPath of ['scripts/devflow-policy.mjs', '.claude/skills/dev-flow
   }
 }
 console.log('gate-budget root and vendored reader parity cases OK')
+
+// Only the root reader understands after_red_full_gate at this pin.
+const ask = clone()
+ask.gates.after_red_full_gate = 'ask'
+const lighter = clone()
+lighter.gates.after_red_full_gate = 'lighter-gate'
+assert.equal(root.resolvePolicy(lighter, { mergeBaseDoc: ask }).gates.after_red_full_gate, 'ask')
+assert.equal(root.resolvePolicy(ask, { mergeBaseDoc: lighter }).gates.after_red_full_gate, 'lighter-gate')
+assert.ok(!Object.hasOwn(root.resolvePolicy(lighter, { mergeBaseDoc: base }).gates, 'after_red_full_gate'))
+const badRun = structuredClone(ask)
+badRun.run['standardize-repo'].gates = { after_red_full_gate: 'lighter-gate' }
+assert.throws(() => root.resolvePolicy(badRun), /gates\.after_red_full_gate/)
+for (const bad of ['skip', true, null, ['ask']]) {
+  const doc = clone()
+  doc.gates.after_red_full_gate = bad
+  assert.throws(() => root.resolvePolicy(doc), root.PolicyError)
+  assert.throws(() => root.resolvePolicy(base, { afterRedFullGate: bad }), root.PolicyError)
+}
+const resolve = (...args) => execFileSync('node', [
+  'scripts/devflow-policy.mjs', 'resolve', '--policy', '.devflow.toml',
+  '--registry', 'agent-registry.json', '--taskfile-dir', '.', ...args
+], { encoding: 'utf8', stdio: 'pipe' })
+assert.ok(!Object.hasOwn(JSON.parse(resolve('--json')).gates, 'after_red_full_gate'))
+assert.doesNotMatch(resolve(), /after_red_full_gate/)
+for (const value of ['ask', 'lighter-gate']) {
+  const flag = ['--after-red-full-gate', value]
+  assert.match(resolve(...flag), new RegExp('^gates\\[.* after_red_full_gate=' + value + '$', 'm'))
+  const result = JSON.parse(resolve(...flag, '--json'))
+  assert.equal(result.gates.after_red_full_gate, value)
+  const baseline = value === 'ask' ? 'lighter-gate' : 'ask'
+  const overridden = root.resolvePolicy(value === 'ask' ? lighter : ask, { afterRedFullGate: value })
+  const disclosure = { code: 'gate-budget-override', setting: 'after_red_full_gate', value, baseline, source: 'operator' }
+  assert.equal(overridden.gates.after_red_full_gate, value)
+  assert.deepEqual(overridden.disclosures, [disclosure])
+  assert.deepEqual(result.disclosures, value === 'ask' ? [] : [disclosure])
+}
+assert.throws(() => resolve('--after-red-full-gate', 'skip'), { status: 2 })
+console.log('after_red_full_gate root reader cases OK')
 JS
+
+# Check the root CLI with the setting in the file and no operator override.
+(
+    policy_dir="$(mktemp -d "${TMPDIR:-/tmp}/after-red-full-gate.XXXXXX")"
+    trap 'rm -rf "$policy_dir"' EXIT
+    awk '{ print } $0 == "[gates]" { print "after_red_full_gate = \"lighter-gate\"" }' .devflow.toml >"$policy_dir/policy.toml"
+    node scripts/devflow-policy.mjs resolve --policy "$policy_dir/policy.toml" \
+        --registry agent-registry.json --taskfile-dir . --json |
+        jq -e '.gates.after_red_full_gate == "lighter-gate"' >/dev/null
+)
 
 # Per-reviewer settings must resolve identically in the root and pinned readers.
 node --input-type=module <<'JS'

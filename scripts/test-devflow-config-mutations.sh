@@ -139,6 +139,8 @@ rejects full-gate-runs-fractional replace_in_table rounds.standard 'wall_clock_m
 rejects max-concurrent-full-gates-zero replace_in_table gates 'round_code      = "verify"' $'round_code      = "verify"\nmax_concurrent_full_gates = 0'
 rejects max-concurrent-full-gates-too-large replace_in_table gates 'round_code      = "verify"' $'round_code      = "verify"\nmax_concurrent_full_gates = 101'
 rejects max-concurrent-full-gates-string replace_in_table gates 'round_code      = "verify"' $'round_code      = "verify"\nmax_concurrent_full_gates = "1"'
+rejects after-red-full-gate-unknown replace_in_table gates '[gates]' $'[gates]\nafter_red_full_gate = "skip"'
+rejects after-red-full-gate-boolean replace_in_table gates '[gates]' $'[gates]\nafter_red_full_gate = true'
 
 # Exercise the shipped JS parser directly. Python's tomllib also rejects
 # these mutations in test-devflow-config.sh, but that would let a regression
@@ -223,6 +225,8 @@ rejects_reader full-gate-runs-dormant-invalid replace_in_table rounds.light 'wal
 rejects_reader max-concurrent-full-gates-zero replace_in_table gates 'round_code      = "verify"' $'round_code      = "verify"\nmax_concurrent_full_gates = 0'
 rejects_reader max-concurrent-full-gates-too-large replace_in_table gates 'round_code      = "verify"' $'round_code      = "verify"\nmax_concurrent_full_gates = 101'
 rejects_reader max-concurrent-full-gates-string replace_in_table gates 'round_code      = "verify"' $'round_code      = "verify"\nmax_concurrent_full_gates = "1"'
+rejects_reader after-red-full-gate-unknown replace_in_table gates '[gates]' $'[gates]\nafter_red_full_gate = "skip"'
+rejects_reader after-red-full-gate-boolean replace_in_table gates '[gates]' $'[gates]\nafter_red_full_gate = true'
 
 # [session_defaults] is optional: deleting the table resolves cleanly to the
 # documented defaults.

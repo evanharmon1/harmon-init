@@ -215,10 +215,9 @@ description       = "Rigor: maximum scrutiny, apex challenger/reviewer — irrev
 # post a blocker report — never trim an unfinished stage to fit.
 # full_gate_runs (optional, integer 1..100): per-issue ceiling on full
 # definition-of-done gate runs ([gates].round_code). Absent (the shipped
-# default) = unbounded. A spent budget is a ceiling on work and never a
-# verdict: a gate that last ran red or indeterminate stays red. Add to a
-# [rounds.*] table to cap full gate runs (e.g. `full_gate_runs = 1`); requires
-# harmon-devkit v0.84.0 or later (older policy readers silently ignore it).
+# default) = unbounded. Add e.g. `full_gate_runs = 1` to a [rounds.*] table.
+# Requires harmon-devkit v0.84.0 or later (older policy readers ignore it).
+# A red full gate stays red. See [gates].after_red_full_gate for fix pushes.
 # A fully-disabled custom policy (all caps 0) remains schema-valid for repos
 # that want zero AI review at a level; no shipped level uses one.
 
@@ -349,6 +348,15 @@ docs_only_paths = ["docs/**", "specs/**", "*.md"]   # (allowlist)
 # absent (the shipped default) = unbounded. Requires harmon-devkit v0.84.0 or
 # later (older policy readers silently ignore it).
 # max_concurrent_full_gates = 1
+# After a red full gate with no budget left, "ask" (default) stops and asks
+# the operator. "lighter-gate" permits a fix under the conditions in AGENTS.md.
+# The vendored policy reader does not read or check this key yet; agents read it here.
+# The schema accepts only these two values. Where nothing checks the file,
+# any other value counts as "ask".
+# Once the budget is spent, an indeterminate full gate (a hang, a killed run
+# or a run with no exit line) stops the lane under either setting.
+# With budget left, the lane may run the full gate again.
+# after_red_full_gate = "ask"
 
 # ── Review guidelines — what every reviewer is told, from one file ──────────
 # Names the canonical reviewer instructions: review priorities, the P0–P3

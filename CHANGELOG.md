@@ -8,6 +8,19 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.30.0](https://github.com/evanharmon1/harmon-init/compare/v5.29.1...v5.30.0) (2026-12-28)
+
+
+### Features
+
+* **devflow:** let a repository declare the activity that promoting a pull request may cause ([#2412](https://github.com/evanharmon1/harmon-init/issues/2412)) ([90d7b06](https://github.com/evanharmon1/harmon-init/commit/90d7b06f5f7142a24f3a531e1f1df6de731ea3d5)), refs [#2370](https://github.com/evanharmon1/harmon-init/issues/2370)
+
+
+### Bug Fixes
+
+* **tasks:** prepare Terraform when task validate runs on a fresh checkout ([#2411](https://github.com/evanharmon1/harmon-init/issues/2411)) ([b7cc30f](https://github.com/evanharmon1/harmon-init/commit/b7cc30fdfcd7f83a8e997b5df76d2f95baaa9ac5))
+* **tests:** let only the child set its process group in the merge-guard helper ([#2407](https://github.com/evanharmon1/harmon-init/issues/2407)) ([0aa43f7](https://github.com/evanharmon1/harmon-init/commit/0aa43f77847fed0e5718dbba06d81d6c86671ac9))
+
 ## [5.29.1](https://github.com/evanharmon1/harmon-init/compare/v5.29.0...v5.29.1) (2026-12-27)
 
 

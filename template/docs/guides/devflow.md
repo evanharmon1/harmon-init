@@ -141,9 +141,11 @@ operator
 lane count above `max_lanes` raises `max_lanes` with it, so eight lanes under
 `max_lanes = 5` means eight. An operator value wins over the profile. A profile
 replaces a different label value with a `profile-override` warning.
-`--profile`, `--lanes`, `--max-in-flight`, `--orchestration-rigor`,
-`--risk-at-start`, `--risk-decrease-confirmed`, `--risk-accepted`, and
-`--finder-evidence` are refused against a governing policy that is not v3.
+`--profile`, `--orchestration-rigor`, `--risk-at-start`,
+`--risk-decrease-confirmed`, `--risk-accepted`, and `--finder-evidence` are
+refused against a governing policy that is not v3. So are `--lanes` and
+`--max-in-flight` before the harmon-devkit release that carries
+evanharmon1/harmon-devkit#2659.
 
 The reader resolves `challenge_finders` and `review_finders` as counts per
 round. Supply `--finder-evidence <file.json>` to identify the implementer's
@@ -513,8 +515,8 @@ own.
 It also supplies `min_rounds`, the run-wide `wall_clock_min`, and an optional
 `full_gate_runs` ceiling (integer in `1..100`; absent = unbounded, matching the
 shipped default). `full_gate_runs` caps how many full definition-of-done gate
-runs (`[gates].round_code`) one issue may spend; it is a ceiling on work and
-never a verdict, so a gate that last ran red or indeterminate stays red. A cap
+runs (`[gates].round_code`) one issue may spend. A red full gate stays red.
+See `[gates].after_red_full_gate` for what a fix requires. A cap
 is a ceiling, never a quota. Zero disables only the named heuristic activity; it
 does not weaken tests, security, CI, branch protection, or human approval.
 
@@ -527,7 +529,24 @@ parameter keys are closed by the schema and reader.
 
 ## Breadth and spend
 
-The selected `[breadth.*]` envelope bounds total agent runs and parallelism.
+Breadth profiles (`[breadth.*]`) are named defaults. Starting with the
+harmon-devkit release that carries evanharmon1/harmon-devkit#2659, the
+vendored `dev-flow-support` reader lets you override each v2 limit with a
+positive whole number. Use `--lanes` for
+`max_parallel_agents` (lanes working at once), `--max-in-flight` for
+`max_in_flight` (issues in flight), and `--max-agent-runs` for
+`max_agent_runs` (agent runs per issue). With the shipped v2 defaults,
+`--breadth standard --max-in-flight 6` raises the limit on issues in flight
+from three to six and keeps three lanes and six runs per issue. That reader
+rejects an issue limit below the lane count, so increasing `--lanes` may
+also require increasing `--max-in-flight`. From that release on, the
+`orchestrate` skill asks for these numbers when you customize a session and
+passes them to that reader each time it resolves policy for the session.
+
+In v3, `--lanes` and `--max-in-flight` control the orchestration, and only v3
+accepts `--lanes auto`. The same release adds `--max-agent-runs` in v3 to
+limit sub-agent runs within each lane.
+
 Both v2 and v3 check whether the strategy fits the numeric limits; consumers
 report the incompatibility rather than substitute another topology or widen the
 envelope. For `lead-and-workers`, v2 counts the lane lead while v3 excludes it
@@ -560,25 +579,36 @@ marker-backed prerequisite proves earlier gates ran for the current head.
 `[gates]` also accepts an optional `max_concurrent_full_gates` ceiling (integer
 in `1..100`; absent = unbounded, matching the shipped default). It caps how many
 lanes of a slate may run the full gate (`[gates].round_code`) at once. Together
-with `[rounds.<policy>].full_gate_runs`, both ceilings are policy limits the
-orchestrator and agents follow rather than a separate enforcement wrapper: the
-pre-push hook does not enforce the full-gate budget, and required CI checks on
-the pull request remain authoritative. Once an issue has spent its
-`full_gate_runs` budget after a green full gate, a fix commit the agent pushes
-itself may pass the lighter gate instead — `[gates].round_docs`, targeted tests
-for the touched files, and `[gates].secret_scan`, on a clean tree — only where
-`[gates].round_docs` names a different target than `[gates].round_code` and the
-PR's required CI will run the full gate on that exact head, with a PR-body
-disclosure naming the last full-gate commit and what changed since. Once the
-budget is spent, every other code push keeps the full round gate or stops and
-asks the operator (for example, a PR whose
-required gate jobs are skipped such as an untrusted fork PR, a push carrying a
-base merge, or a push through `review/assets/push-fix-round.sh`, which runs
-`[gates].round_code` on every code diff because it does not read
-`full_gate_runs`, unless an attributable operator instruction for the run says
-how that fix is pushed); a spent budget after a red or indeterminate full gate
-stops and blocks. Neither key is accepted under `[run.<name>.gates]`
-(run-profile gate overrides cover target slugs and `docs_only_paths` only).
+with `[rounds.<policy>].full_gate_runs`, it limits the work the orchestrator
+and agents can start. The pre-push hook does not enforce the full-gate budget.
+Required CI checks on the pull request remain authoritative.
+Once the budget is spent, an agent pushing its own fix may use the lighter
+gate if the last full gate was green. On a clean tree run `[gates].round_docs`,
+targeted tests for the touched files, then `[gates].secret_scan`. This requires
+different `round_docs` and `round_code` targets, no base merge, and required
+PR CI that will run the full gate on that exact head. Name the last full
+gate's commit and what changed since in the PR body. Other code pushes
+require the full gate or must stop and ask the operator.
+
+After a red full gate with no budget left, `[gates].after_red_full_gate`
+defaults to `ask` (stop and ask the operator). With `lighter-gate`, the agent
+may use the lighter gate under the same conditions only after identifying
+and fixing the cause and naming the red run, its commit and what changed
+since in the PR body. The lane then continues to the draft pull request.
+The schema accepts only these two values. Where nothing checks the file,
+any other value counts as `ask`.
+Once the budget is spent, an indeterminate full gate (a hang, a killed run
+or a run with no exit line) stops the lane under either setting.
+With budget left, the lane may run the full gate again.
+The merge-base copy of the setting governs unless the operator instructs
+otherwise for one run. Disclose that instruction in the PR body as an
+off-default resolution. The policy reader vendored from harmon-devkit does
+not read this key yet. It prints no `after_red_full_gate` field, does not
+check the value and has no option for it, so read the key from the merge-base
+copy of `.devflow.toml`. The harmon-devkit push tool and stage skills still
+stop after a red full gate until a release reads this key.
+
+`[run.<name>.gates]` accepts only target slugs and `docs_only_paths`.
 `scripts/ci-changes-classify.sh` accepts a bare numeric
 `max_concurrent_full_gates` token under `[gates]` while keeping every other
 `[gates]` key a quoted string, so a docs-only diff still classifies as docs-only
