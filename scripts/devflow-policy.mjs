@@ -1600,6 +1600,47 @@ export function validateFinderDisclosure(policy) {
   }
 }
 
+function resolveExpectedActivity(table, finders = []) {
+  const path = '[stage.integration].expected_activity'
+  requireClosedTable(table, [], ['notices', 'workflows'], path)
+  if (!Object.keys(table).length) throw new PolicyError(`${path} requires notices or workflows`)
+
+  function list(key, validate) {
+    const label = `${path}.${key}`
+    const values = resolveStageArray(table[key], label, [])
+    if (values.length > 16) throw new PolicyError(`${label} allows at most 16 entries`)
+    const result = values.map((value, i) => validate(value, `${label}[${i}]`))
+    if (new Set(result.map(value => JSON.stringify(value))).size !== result.length) {
+      throw new PolicyError(`${label} contains duplicate entries`)
+    }
+    return result
+  }
+
+  const notices = list('notices', (notice, label) => {
+    requireClosedTable(notice, ['actor_id', 'surface', 'body'], [], label)
+    const { actor_id, surface, body } = notice
+    if (!Number.isSafeInteger(actor_id) || actor_id < 1) {
+      throw new PolicyError(`${label}.actor_id must be a positive safe integer`)
+    }
+    if (finders.some(f => f.gates !== false && f.completion?.actor_id === actor_id)) {
+      throw new PolicyError(`${label}.actor_id belongs to a finder that gates; only gates = false opts out`)
+    }
+    if (!['review', 'comment'].includes(surface)) throw new PolicyError(`${label}.surface must be review or comment`)
+    const literal = /^(?![\s\S]*[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Bidi_Control}])[\s\S]*(?![\p{Default_Ignorable_Code_Point}\u2800])[\p{L}\p{N}\p{P}\p{S}]/u
+    if (typeof body !== 'string' || [...body].length > 2048 || !literal.test(body)) {
+      throw new PolicyError(`${label}.body must include visible text (max 2048 characters), with no bidi controls or controls except LF and tab`)
+    }
+    return { actor_id, surface, body }
+  })
+  const workflows = list('workflows', (file, label) => {
+    if (typeof file !== 'string' || file.length > 255 || !/^\.github\/workflows\/[A-Za-z0-9][A-Za-z0-9._-]*\.ya?ml$/u.test(file)) {
+      throw new PolicyError(`${label} must match .github/workflows/[A-Za-z0-9][A-Za-z0-9._-]*.yml or .yaml (no spaces, max 255 characters)`)
+    }
+    return file
+  })
+  return { notices, workflows }
+}
+
 function resolveStages(doc) {
   try {
     requireClosedTable(doc.stage, STAGES, [], '[stage]')
@@ -1615,7 +1656,7 @@ function resolveStages(doc) {
     // review_trigger is integration's alone: no other stage requests a review
     // on a PR, so the key anywhere else is a misplaced setting, not a no-op.
     const keys = ['finders', 'finder_fallbacks', 'pool']
-    if (stage === 'integration') keys.push('review_trigger', 'finder')
+    if (stage === 'integration') keys.push('review_trigger', 'finder', 'expected_activity')
     requireClosedTable(table, [], keys, `[stage.${stage}]`)
     const finders = [...resolveStageArray(table?.finders, `[stage.${stage}].finders`, [])]
     const entries = stage === 'integration' && table?.finder !== undefined
@@ -1679,6 +1720,9 @@ function resolveStages(doc) {
     if (stage === 'integration') {
       result[stage].review_trigger = resolveReviewTrigger(table?.review_trigger)
       if (entries !== undefined) result[stage].finder = entries
+      if (table.expected_activity !== undefined) {
+        result[stage].expected_activity = resolveExpectedActivity(table.expected_activity, entries)
+      }
     }
   }
   return result
