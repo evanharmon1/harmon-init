@@ -507,6 +507,33 @@
         }
       ]
     },
+    "expected_activity": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "notices": {
+          "type": "array", "maxItems": 16, "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["actor_id", "surface", "body"],
+            "properties": {
+              "actor_id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "surface": { "enum": ["review", "comment"] },
+              "body": { "type": "string", "maxLength": 2048, "pattern": "\\S" }
+            }
+          }
+        },
+        "workflows": {
+          "type": "array", "maxItems": 16, "uniqueItems": true,
+          "items": {
+            "type": "string", "maxLength": 255,
+            "pattern": "^\\.github/workflows/[^/\\\\\\x00-\\x1f\\x7f-\\x9f*?\\[\\]{}@]+\\.ya?ml(?![\\s\\S])"
+          }
+        }
+      }
+    },
     "integration_stage_profile": {
       "type": "object",
       "additionalProperties": false,
@@ -515,7 +542,8 @@
         "finders": { "$ref": "#/$defs/strings_allow_empty" },
         "finder_fallbacks": { "$ref": "#/$defs/strings_allow_empty" },
         "pool": { "$ref": "#/$defs/strings_allow_empty" },
-        "review_trigger": { "$ref": "#/$defs/review_trigger" }
+        "review_trigger": { "$ref": "#/$defs/review_trigger" },
+        "expected_activity": { "$ref": "#/$defs/expected_activity" }
       }
     },
     "stage_profiles": {

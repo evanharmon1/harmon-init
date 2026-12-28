@@ -2888,6 +2888,13 @@ guide_text = pathlib.Path("docs/guides/devflow.md").read_text()
 agents_text = pathlib.Path("AGENTS.md").read_text()
 schema_text = pathlib.Path(".devflow.schema.json").read_text()
 policy_text = pathlib.Path(".devflow.toml").read_text()
+assert "expected_activity" not in policy["stage"]["integration"]
+assert "# [stage.integration.expected_activity]" in policy_text
+for text in (policy_text, guide_text):
+    assert "harmon-devkit#1532" in text and "unsupported_key" in text
+for phrase in ("[stage.integration.expected_activity]", "[stage.lane_pr.expected_activity]",
+               "Only an exact match counts", "Never excuse a finding, a verdict, human activity or a change of the head"):
+    assert phrase in " ".join(guide_text.split()), phrase
 assert "## Session defaults" in guide_text
 assert "session end condition is a per-slate answer" in " ".join(guide_text.split())
 assert "[session_defaults]" in agents_text

@@ -555,6 +555,13 @@ finder = [
 # stage implements it; until then every request waits for CI, as after-ci.
 review_trigger = "after-ci"
 
+# Optional activity caused by marking a PR ready. Wait for a skills pin with
+# evanharmon1/harmon-devkit#1532. Older readers reject the entire policy
+# (unsupported_key). See docs/guides/devflow.md before enabling either list.
+# [stage.integration.expected_activity]
+# notices = [{ actor_id = 424242, surface = "review", body = "[Demo] *paused*" }]
+# workflows = [".github/workflows/ready.yml"]
+
 # ── Strategies — how the work is organized ──────────────────────────────────
 # topology/planning/delegation/coordination semantics and the
 # strategy-x-rigor compatibility rules are unchanged from schema v1

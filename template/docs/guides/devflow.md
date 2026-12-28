@@ -698,6 +698,40 @@ finder surfaces and stage eligibility, harness capabilities, and each model's
 tier. A configured slug that is present but ineligible for the requested
 stage is an error just like an unknown slug.
 
+### Expected activity on promotion
+
+Set `[stage.integration.expected_activity]` in v2 only with a skills pin that
+includes evanharmon1/harmon-devkit#1532. Older readers reject the entire file
+(`unsupported_key`). In v3 the single location is `[stage.lane_pr.expected_activity]`
+for both lane and batch PR promotions. The root reference reader still rejects v3.
+
+```toml
+[stage.integration.expected_activity]
+notices = [{ actor_id = 424242, surface = "review", body = "[Demo] *paused*\nTry later." }]
+workflows = [".github/workflows/ready.yml"]
+```
+
+Supply at least one list. Each accepts up to 16 unique entries. The reader
+reports both lists under `stages.integration.expected_activity` in v2 JSON,
+using an empty list for a missing one. The shipped policy omits the table.
+Without it the output omits the member and no activity is excused.
+
+- A notice requires a positive numeric actor ID (integer up to 9007199254740991),
+  a surface (`review` or top-level `comment`) and a nonblank body of at most
+  2048 Unicode code points. Only an exact match counts. The brackets and
+  stars above are literal, as is a string like `"^ok.*"`. Use `\n` for a line
+  break. No trimming, pattern keys or other fields are allowed.
+- Use an exact path of at most 255 Unicode code points to one `.yml` or `.yaml`
+  file directly under `.github/workflows/`. The filename excludes control
+  characters, backslashes and `* ? [ ] { } @`. New runs on the same head
+  must still finish successfully or be skipped within the allowed time.
+
+The reader rejects a completion actor of a finder with explicit `gates = true`
+in the same file. The handoff check in harmon-devkit#1532 verifies the actual
+gating reviewers, bot account type and live trigger. Only a new notice can
+qualify, and a review must be `COMMENTED` with no inline comments. Never
+excuse a finding, a verdict, human activity or a change of the head.
+
 ## Strategy
 
 Each `[strategy.*]` table defines topology, planning, delegation, optional

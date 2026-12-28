@@ -301,7 +301,10 @@ def v2_normalize(resolved: dict, sources: dict, basis: str) -> dict:
                 "finder_fallbacks": entry.get("finder_fallbacks"),
                 "pool": entry.get("pool"),
                 **(
-                    {"review_trigger": entry.get("review_trigger")}
+                    {
+                        "review_trigger": entry.get("review_trigger"),
+                        "expected_activity": entry.get("expected_activity", _MISSING),
+                    }
                     if stage == "integration"
                     else {}
                 ),
