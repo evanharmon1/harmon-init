@@ -9,7 +9,12 @@ node scripts/devflow-policy.mjs resolve \
     --taskfile-dir . \
     --json >/dev/null
 
-python3 - <<'PY'
+vendored_corpus="$(mktemp "${TMPDIR:-/tmp}/vendored-corpus.XXXXXX")"
+unsupported_v2_case="$(mktemp)"
+unsupported_v2_output="$(mktemp)"
+trap 'rm -f "$vendored_corpus" "$unsupported_v2_case" "$unsupported_v2_output"' EXIT
+
+python3 - "$vendored_corpus" <<'PY'
 import itertools, json, pathlib, re, shutil, subprocess, sys, tempfile, tomllib
 
 root = pathlib.Path.cwd()
@@ -36,7 +41,7 @@ def validate_schema(value, spec, schema, where="$"):
         if not spec: raise ValueError(f"{where}: false schema")
         return
     supported = {"$schema", "$id", "$defs", "$ref", "title", "description", "type", "const", "enum",
-                 "required", "properties", "additionalProperties", "minProperties", "items", "minItems",
+                 "required", "properties", "additionalProperties", "minProperties", "items", "minItems", "maxItems",
                  "uniqueItems", "minLength", "maxLength", "pattern", "minimum", "maximum", "exclusiveMinimum",
                  "allOf", "anyOf", "oneOf", "not", "if", "then", "else"}
     unknown = set(spec) - supported
@@ -72,13 +77,24 @@ def validate_schema(value, spec, schema, where="$"):
             check(item, rule, f"{where}.{key}")
     if types["array"]:
         if len(value) < spec.get("minItems", 0): raise ValueError(f"{where}: minItems")
+        if len(value) > spec.get("maxItems", float("inf")): raise ValueError(f"{where}: maxItems")
         if spec.get("uniqueItems") and len({json.dumps(v, sort_keys=True) for v in value}) != len(value):
             raise ValueError(f"{where}: uniqueItems")
         for i, item in enumerate(value): check(item, spec.get("items", {}), f"{where}[{i}]")
     if types["string"]:
         if not spec.get("minLength", 0) <= len(value) <= spec.get("maxLength", float("inf")):
             raise ValueError(f"{where}: string length")
-        if "pattern" in spec and not re.search(spec["pattern"], value): raise ValueError(f"{where}: pattern")
+        if "pattern" in spec:
+            pattern = spec["pattern"]
+            if r"\p{" in pattern:
+                # JSON Schema uses ECMAScript Unicode properties, absent from Python re.
+                match = subprocess.check_output(
+                    ["node", "-e", """const [pattern, text] = JSON.parse(require('node:fs').readFileSync(0))
+                    console.log(new RegExp(pattern, 'u').test(text))"""],
+                    input=json.dumps([pattern, value]), text=True).strip() == "true"
+            else:
+                match = re.search(pattern, value)
+            if not match: raise ValueError(f"{where}: pattern")
     if types["number"]:
         if not spec.get("minimum", -float("inf")) <= value <= spec.get("maximum", float("inf")):
             raise ValueError(f"{where}: numeric bounds")
@@ -87,6 +103,131 @@ def validate_schema(value, spec, schema, where="$"):
 schema = json.loads((root / ".devflow.schema.json").read_text())
 # TOML values are converted through JSON so this exercises the published schema.
 validate_schema(json.loads(json.dumps(tomllib.loads((root / ".devflow.toml").read_text()))), schema, schema)
+
+# Run the same structural cases against the shipped schema and the root reader.
+integration = schema["$defs"]["integration_stage_profile"]
+notice = {"actor_id": 424242, "surface": "review", "body": " [Build]\n*queued* "}
+workflow = ".github/workflows/ready.yml"
+long_path = ".github/workflows/" + "x" * (255 - len(".github/workflows/.yaml")) + ".yaml"
+notices = [{**notice, "actor_id": i} for i in range(1, 18)]
+workflows = [f".github/workflows/{i}.yml" for i in range(17)]
+valid = [
+    {"notices": [notice], "workflows": [workflow]},
+    {"notices": [], "workflows": []}, {"notices": []}, {"workflows": []},
+    {"notices": notices[:16], "workflows": workflows[:16]},
+    {"notices": [{**notice, "actor_id": 9007199254740991, "surface": "comment", "body": "^a.*$"}]},
+    {"notices": [{**notice, "body": "🚀" * 2048}, {**notice, "body": "*"}]},
+    {"workflows": [long_path, ".github/workflows/2-X_ready.1.yaml"]},
+    {"notices": [{**notice, "body": "\t界\n"}, {**notice, "body": "👩‍💻"}]},
+]
+invalid = [
+    ("expected_activity", {}), ("expected_activity", []), ("extra", {"workflows": [], "extra": 1}),
+    ("notices", {"notices": notice}), ("workflows", {"workflows": workflow}),
+    ("notices", {"notices": notices}), ("workflows", {"workflows": workflows}),
+    ("notices", {"notices": [notice, dict(reversed(list(notice.items())))]}),
+    ("workflows", {"workflows": [workflow, workflow]}), ("notices", {"notices": [None]}),
+    ("workflows", {"workflows": [1]}),
+]
+for field, values in {
+    "actor_id": ["example[bot]", "424242", 0, -1, 1.5, True, 9007199254740992],
+    "surface": ["inline", "COMMENTED", 1],
+    "body": ["", " \n\t", "\u00a0\u200b\ufeff", "\u0300", "\u2800", "\u3164", "🚀" * 2049, {"pattern": ".*"}, 1],
+    "pattern": [".*"], "regex": ["^x"], "state": ["APPROVED"], "verdict": ["pass"],
+}.items():
+    for value in values:
+        invalid.append((field, {"notices": [{**notice, field: value}]}))
+for code in [*range(32), *range(127, 160), 0x61c, 0x200e, 0x200f, *range(0x202a, 0x202f), *range(0x2066, 0x206a)]:
+    if code not in (9, 10):
+        invalid.append(("body", {"notices": [{**notice, "body": "a" + chr(code) + "b"}]}))
+for field in notice:
+    invalid.append((field, {"notices": [{k: v for k, v in notice.items() if k != field}]}))
+for path in ["", "ready.yml", "/" + workflow, workflow + "\n", workflow + "@main", long_path.replace("x", "xx", 1)]:
+    invalid.append(("workflows", {"workflows": [path]}))
+for name in ["../x.yml", "sub/x.yml", ".yml", "x.txt", "x\\y.yml", "*.yml", "a?.yml", "[ab].yml",
+             "{a,b}.yml", "x\n.yml", "x\x00.yml", "x\x7f.yml", "a b.yml", "a@b.yml",
+             ".x.yml", "_x.yml", "-x.yml", "x+y.yml", "é.yaml"]:
+    invalid.append(("workflows", {"workflows": [".github/workflows/" + name]}))
+for table in valid:
+    validate_schema({"expected_activity": table}, integration, schema)
+for field, table in invalid:
+    try: validate_schema({"expected_activity": table}, integration, schema)
+    except ValueError as error:
+        if field not in str(error): fail(f"expected {field} refusal, got {error}")
+    else: fail(f"schema accepted invalid expected_activity {field}: {table}")
+for stage in stages - {"integration"}:
+    try: validate_schema({"expected_activity": valid[0]}, schema["$defs"]["stage_profiles"]["properties"][stage], schema, stage)
+    except ValueError as error:
+        if "expected_activity" not in str(error): fail(str(error))
+    else: fail(f"{stage} accepted expected_activity")
+
+subprocess.run(["node", "--input-type=module", "-e", r"""
+import assert from 'node:assert/strict'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { parseToml } from './scripts/lib/toml-lite.mjs'
+import * as root from './scripts/devflow-policy.mjs'
+import * as vendored from './.claude/skills/dev-flow-support/assets/devflow-policy.mjs'
+const {valid, invalid} = JSON.parse(readFileSync(0, 'utf8'))
+const base = parseToml(readFileSync('.devflow.toml', 'utf8'))
+function configured(table, stage = 'integration') {
+  const doc = structuredClone(base)
+  doc.stage[stage].expected_activity = table
+  return doc
+}
+
+// Only a pre-#1532 pin's exact refusal changes the corpus and reader selection.
+const corpus = JSON.parse(readFileSync('.devflow-conformance-v2.json', 'utf8'))
+const readers = [root]
+try {
+  const policy = vendored.resolvePolicy(configured({workflows: ['.github/workflows/ready.yml']}))
+  assert.deepEqual(policy.stages.integration.expected_activity, {notices: [], workflows: ['.github/workflows/ready.yml']})
+  readers.push(vendored)
+} catch (error) {
+  if (!(error instanceof vendored.PolicyError) ||
+      error.message !== '[stage.integration] has invalid keys; unsupported: expected_activity') throw error
+  for (const name of ['expected-activity-resolves', 'self-edit-cannot-widen-expected-activity',
+                      'expected-activity-wrong-notice-key-is-refused']) {
+    const test = corpus.cases.find(c => c.name === name)
+    test.expect = {exit: 1, error_diagnostics: [{code: 'unsupported_key', subject: '[stage.integration].expected_activity'}]}
+  }
+}
+writeFileSync(process.argv[1], JSON.stringify(corpus))
+
+for (const {PolicyError, resolvePolicy, resolveAbsentPolicy} of readers) {
+  const ordinary = resolvePolicy(structuredClone(base))
+  for (const policy of [ordinary, resolveAbsentPolicy()]) {
+    assert.ok(!Object.hasOwn(policy.stages.integration, 'expected_activity'))
+  }
+  for (const table of valid) {
+    const result = resolvePolicy(configured(table))
+    assert.deepEqual(result.stages.integration.expected_activity, {notices: [], workflows: [], ...table})
+    delete result.stages.integration.expected_activity
+    assert.deepEqual(result, ordinary)
+  }
+  for (const [field, table] of invalid) {
+    assert.throws(() => resolvePolicy(configured(table)),
+      e => e instanceof PolicyError && e.message.includes('expected_activity') && e.message.includes(field), field)
+  }
+  for (const stage of ['implement', 'challenge', 'review']) {
+    assert.throws(() => resolvePolicy(configured(valid[0], stage)), /expected_activity/)
+  }
+  const governing = resolvePolicy(base, {mergeBaseDoc: base})
+  assert.equal(governing.source, 'merge-base')
+  assert.ok(!Object.hasOwn(governing.stages.integration, 'expected_activity'))
+  assert.deepEqual(resolvePolicy(configured(valid[0]), {mergeBaseDoc: base}), governing)
+  const doc = configured(valid[0])
+  const finder = doc.stage.integration.finder[0]
+  finder.completion.actor_id = valid[0].notices[0].actor_id
+  const actorError = e => e instanceof PolicyError && /\bexpected_activity\.notices\[0\]\.actor_id\b/.test(e.message)
+  finder.gates = true
+  assert.throws(() => resolvePolicy(doc), actorError)
+  delete finder.gates
+  assert.throws(() => resolvePolicy(doc), actorError)
+  finder.gates = false
+  resolvePolicy(doc)
+}
+assert.throws(() => root.resolvePolicy({...base, schema_version: 3}), /not schema_version 2/)
+""", sys.argv[1]], input=json.dumps({"valid": valid, "invalid": invalid}), text=True, check=True)
+print("expected_activity schema and reader cases OK")
 
 # [review_guidelines] (harmon-init#1530): the schema refuses the same inputs
 # scripts/devflow-policy.mjs refuses — unknown keys, both sources, an unsafe
@@ -404,6 +545,8 @@ for label, options in render_options.items():
     # The shipped timing is today's serial order on every render.
     if cfg["stage"]["integration"].get("review_trigger") != "after-ci":
         fail(f"{label}: stage.integration.review_trigger must ship as after-ci")
+    if "expected_activity" in cfg["stage"]["integration"]:
+        fail(f"{label}: expected_activity must be opt-in")
 
 with tempfile.TemporaryDirectory() as tmp:
     for label, text in policy_text.items():
@@ -460,7 +603,7 @@ if schema["$defs"]["rigor_profile"]["properties"].get("spend", {}).get("type") !
 stage_schema = schema["$defs"]["stage_profiles"]
 if schema["$defs"].get("review_trigger", {}).get("enum") != review_triggers: fail("v2 schema's review_trigger enum must be exactly after-ci, with-push, after-ci-first")
 integration_schema = schema["$defs"].get("integration_stage_profile", {})
-if stage_schema.get("properties", {}).get("integration", {}).get("$ref") != "#/$defs/integration_stage_profile" or integration_schema.get("additionalProperties") is not False or set(integration_schema.get("properties", {})) != {"finders", "finder_fallbacks", "pool", "review_trigger", "finder"}: fail("v2 schema must admit review_trigger on [stage.integration] alone")
+if stage_schema.get("properties", {}).get("integration", {}).get("$ref") != "#/$defs/integration_stage_profile" or integration_schema.get("additionalProperties") is not False or set(integration_schema.get("properties", {})) != {"finders", "finder_fallbacks", "pool", "review_trigger", "finder", "expected_activity"}: fail("unexpected v2 integration stage keys")
 if "review_trigger" in schema["$defs"]["stage_profile"].get("properties", {}): fail("v2 schema must not admit review_trigger outside [stage.integration]")
 if stage_schema.get("additionalProperties") is not False or set(stage_schema.get("required", [])) != stages or set(stage_schema.get("properties", {})) != stages: fail("v2 schema must close the exact four-stage catalog")
 role_schema = schema["$defs"]["role_profiles"]
@@ -498,16 +641,11 @@ if [ -n "$shipped_conformance" ]; then
     echo "FAIL: the template must not ship a policy conformance file: $shipped_conformance" >&2
     exit 1
 fi
-# Both readers answer the corpus alike: the one vendored at the skills pin is
-# held to the same cases, the bottom-rung alias ones included (ADR 2026-12-20).
 python3 scripts/test-devflow-conformance.py \
-    --fixture .devflow-conformance-v2.json \
+    --fixture "$vendored_corpus" \
     --config .devflow.toml \
     --reader .claude/skills/dev-flow-support/assets/devflow-policy.mjs
 
-unsupported_v2_case="$(mktemp)"
-unsupported_v2_output="$(mktemp)"
-trap 'rm -f "$unsupported_v2_case" "$unsupported_v2_output"' EXIT
 jq '.cases[0].labels = ["rigor:standard"]' \
     .devflow-conformance-v2.json >"$unsupported_v2_case"
 if python3 scripts/test-devflow-conformance.py \

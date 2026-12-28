@@ -192,6 +192,11 @@ rejects_reader non-string-review-trigger replace_in_table stage.integration \
 rejects_reader review-trigger-outside-integration replace_in_table stage.review \
     '[stage.review]' \
     $'[stage.review]\nreview_trigger = "after-ci"'
+rejects_reader empty-expected-activity append_text $'\n[stage.integration.expected_activity]\n'
+rejects_reader pattern-notice append_text \
+    $'\n[stage.integration.expected_activity]\nnotices = [{ actor_id = 424242, surface = "comment", pattern = ".*" }]\n'
+rejects_reader workflow-outside-directory append_text \
+    $'\n[stage.integration.expected_activity]\nworkflows = [".github/workflows/../elsewhere.yml"]\n'
 rejects_reader non-string-default-strategy replace_once \
     'default_strategy = "plan"' \
     'default_strategy = 1'
@@ -532,6 +537,7 @@ historical_resolved="$(node scripts/devflow-policy.mjs resolve \
 # exists to prevent.
 printf '%s' "$historical_resolved" | jq -e '
     .source == "merge-base-historical-decode:v1" and
+    (.stages.integration | has("expected_activity") | not) and
     .rigor.level == "trivial" and
     .rigor.tier_escalation == true and
     .rounds.wall_clock_min == 77 and
@@ -582,6 +588,7 @@ legacy_resolved="$(node scripts/devflow-policy.mjs resolve \
     --json)"
 printf '%s' "$legacy_resolved" | jq -e '
     .source == "merge-base-historical-decode:legacy" and
+    (.stages.integration | has("expected_activity") | not) and
     .rounds.integration == 4 and
     .rounds.integration_exempt == 0 and
     (.rounds | has("full_gate_runs")) and .rounds.full_gate_runs == null and
