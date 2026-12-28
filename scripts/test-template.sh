@@ -3974,15 +3974,16 @@ if [ "$2" = validate ] && [ -n "${TF_TEST_FAIL:-}" ]; then
     echo "invalid resource reference" >&2
     exit 1
 fi
-[ "${TF_TEST_FAIL:-}" != init ] || exit 1
 case "$2" in
     validate) [ -d terraform/.terraform ] && echo "Terraform validation passed" ;;
     init)
         [ "${GIT_TERMINAL_PROMPT:-}" = 0 ] || exit 1
-        [[ $GIT_SSH_COMMAND == *" -oBatchMode=yes" ]] || exit 1
         if [ "${TF_TEST_LOG##*/}" = fresh ]; then
-            [ "$GIT_SSH_COMMAND" = "ssh -i key -oBatchMode=yes" ] || exit 1
+            [ "$GIT_SSH_COMMAND" = "ssh -i key" ] || exit 1
+        else
+            [ "$GIT_SSH_COMMAND" = "ssh -oBatchMode=yes" ] || exit 1
         fi
+        [ "${TF_TEST_FAIL:-}" != init ] || exit 1
         mkdir -p terraform/.terraform
         ;;
     *) exit 1 ;;
@@ -3992,10 +3993,10 @@ EOF
             [ ! -e terraform/.terraform ] || err "expected a fresh Terraform checkout"
             tf_validate="-chdir=terraform validate -no-color"
             tf_init="-chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color"
-            unset TF_DATA_DIR
+            unset TF_DATA_DIR GIT_SSH GIT_SSH_COMMAND
             for tf_run in fresh offline; do
                 GIT_DIR=caller GIT_WORK_TREE=caller GIT_INDEX_FILE=caller GIT_SSH_COMMAND="ssh -i key" \
-                    PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/$tf_run" task validate >"$tf_bin/output" 2>&1 ||
+                    GIT_CONFIG_GLOBAL=/dev/null PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/$tf_run" task validate >"$tf_bin/output" 2>&1 ||
                     err "task validate failed on the $tf_run Terraform checkout"
             done
             [ "$(cat "$tf_bin/fresh")" = "$(printf '%s\n' "$tf_validate" "$tf_init" "$tf_validate")" ] ||
@@ -4010,7 +4011,7 @@ EOF
                 mkdir -p "$tf_dir"
                 touch "$tf_dir/terraform.tfstate"
                 : >"$tf_bin/backend"
-                if PATH="$tf_bin:$PATH" TF_DATA_DIR="$tf_data" TF_TEST_LOG="$tf_bin/backend" TF_TEST_FAIL=validate task validate >"$tf_bin/output" 2>&1; then
+                if GIT_CONFIG_GLOBAL=/dev/null PATH="$tf_bin:$PATH" TF_DATA_DIR="$tf_data" TF_TEST_LOG="$tf_bin/backend" TF_TEST_FAIL=validate task validate >"$tf_bin/output" 2>&1; then
                     err "task validate ignored invalid configuration with a configured backend"
                 fi
                 grep -qF 'invalid resource reference' "$tf_bin/output" || err "missing configured backend validation error"
@@ -4019,12 +4020,12 @@ EOF
                 rm "$tf_dir/terraform.tfstate"
                 rmdir "$tf_dir"
             done
-            if PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/failed" TF_TEST_FAIL=init task validate >"$tf_bin/output" 2>&1; then
+            if GIT_CONFIG_GLOBAL=/dev/null PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/failed" TF_TEST_FAIL=init task validate >"$tf_bin/output" 2>&1; then
                 err "task validate ignored a failed init"
             fi
             grep -qxF -- "$tf_init" "$tf_bin/failed" || err "missing failed init attempt"
             grep -qF 'invalid resource reference' "$tf_bin/output" || err "init hid the validation error"
-            if PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/invalid" TF_TEST_FAIL=validate task validate >"$tf_bin/output" 2>&1; then
+            if GIT_CONFIG_GLOBAL=/dev/null PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/invalid" TF_TEST_FAIL=validate task validate >"$tf_bin/output" 2>&1; then
                 err "task validate ignored invalid configuration after successful init"
             fi
             [ "$(cat "$tf_bin/invalid")" = "$(printf '%s\n' "$tf_validate" "$tf_init" "$tf_validate")" ] ||
