@@ -20,12 +20,9 @@ if [ -f "$data/terraform.tfstate" ]; then
     exit 1
 fi
 
-# A pre-push hook hides a Git or SSH question, so init must fail instead of waiting.
-# An SSH command that somebody has configured stays as it is. Module clones do not read
-# this repository's own configuration, so look outside of it.
+# A pre-push hook hides Git's login prompt, so init must fail instead of waiting.
+# lefthook.yml handles SSH prompts separately.
 export GIT_TERMINAL_PROMPT="${GIT_TERMINAL_PROMPT:-0}"
-[ -n "${GIT_SSH_COMMAND:-}${GIT_SSH:-}$(git -C / config core.sshCommand || true)" ] ||
-    export GIT_SSH_COMMAND="ssh -oBatchMode=yes"
 if ! terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color; then
     printf '%s\n' "$diagnostics" >&2
     exit 1
