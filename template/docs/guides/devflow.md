@@ -562,6 +562,7 @@ in `1..100`; absent = unbounded, matching the shipped default). It caps how many
 lanes of a slate may run the full gate (`[gates].round_code`) at once. Together
 with `[rounds.<policy>].full_gate_runs`, it limits the work the orchestrator
 and agents can start. The pre-push hook does not enforce the full-gate budget.
+Required CI checks on the pull request remain authoritative.
 Once the budget is spent, an agent pushing its own fix may use the lighter
 gate if the last full gate was green. On a clean tree run `[gates].round_docs`,
 targeted tests for the touched files, then `[gates].secret_scan`. This requires
@@ -575,6 +576,8 @@ defaults to `ask` (stop and ask the operator). With `lighter-gate`, the agent
 may use the lighter gate under the same conditions only after identifying
 and fixing the cause and naming the red run, its commit and what changed
 since in the PR body. The lane then continues to the draft pull request.
+The schema accepts only these two values. Where nothing checks the file,
+any other value counts as `ask`.
 Once the budget is spent, an indeterminate full gate (a hang, a killed run
 or a run with no exit line) stops the lane under either setting.
 With budget left, the lane may run the full gate again.
