@@ -54,6 +54,11 @@ pre-commit:
 [% if include_terraform %]
     terraform:
       glob: "*.{tf,tfvars}"
+      # The provider lock check downloads modules, and Lefthook hides SSH and Git prompts.
+      # See terraform-validate below for how force handles SSH prompts.
+      env:
+        SSH_ASKPASS_REQUIRE: force
+        GIT_TERMINAL_PROMPT: "0"
       run: task lint:terraform
 [% endif %]
     hygiene:
