@@ -218,7 +218,8 @@ for (const {PolicyError, resolvePolicy, resolveAbsentPolicy} of readers) {
   const finder = doc.stage.integration.finder[0]
   finder.completion.actor_id = valid[0].notices[0].actor_id
   finder.gates = true
-  assert.throws(() => resolvePolicy(doc), /expected_activity\.notices\[0\]\.actor_id belongs to a finder with gates = true/)
+  assert.throws(() => resolvePolicy(doc),
+    e => e instanceof PolicyError && /\bexpected_activity\.notices\[0\]\.actor_id\b/.test(e.message))
   finder.gates = false
   resolvePolicy(doc)
   delete finder.gates
