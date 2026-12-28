@@ -3962,6 +3962,80 @@ if grep -Eq '^include_terraform:[[:space:]]+(true|yes)$' .copier-answers.yml; th
         err "composite setup action does not provision TFLint — the gate job would fail on 'tflint: command not found'"
     grep -q '^brew "tflint"' Brewfile || err "Brewfile is missing tflint (local half of the lint contract)"
     if have task; then
+        if [ "$profile" = iac ]; then
+            # Start without providers. A second validation must work offline.
+            tf_bin="$job_tmp/tf-bin"
+            mkdir -p "$tf_bin"
+            cat >"$tf_bin/terraform" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$TF_TEST_LOG"
+[ -z "${GIT_DIR+x}${GIT_WORK_TREE+x}${GIT_INDEX_FILE+x}" ] || exit 1
+if [ "$2" = validate ] && [ -n "${TF_TEST_FAIL:-}" ]; then
+    echo "invalid resource reference" >&2
+    exit 1
+fi
+case "$2" in
+    validate) [ -d terraform/.terraform ] && echo "Terraform validation passed" ;;
+    init)
+        [ "${GIT_TERMINAL_PROMPT:-}" = 0 ] || exit 1
+        if [ "${TF_TEST_LOG##*/}" = fresh ]; then
+            [ "$GIT_SSH_COMMAND" = "ssh -i key" ] || exit 1
+        else
+            [ "$GIT_SSH_COMMAND" = "ssh -oBatchMode=yes" ] || exit 1
+        fi
+        [ "${TF_TEST_FAIL:-}" != init ] || exit 1
+        mkdir -p terraform/.terraform
+        ;;
+    *) exit 1 ;;
+esac
+EOF
+            chmod +x "$tf_bin/terraform"
+            [ ! -e terraform/.terraform ] || err "expected a fresh Terraform checkout"
+            tf_validate="-chdir=terraform validate -no-color"
+            tf_init="-chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color"
+            unset TF_DATA_DIR GIT_SSH GIT_SSH_COMMAND GIT_TERMINAL_PROMPT
+            git config --local core.sshCommand 'ssh -i repo-only'
+            for tf_run in fresh offline; do
+                GIT_DIR=caller GIT_WORK_TREE=caller GIT_INDEX_FILE=caller GIT_SSH_COMMAND="ssh -i key" \
+                    GIT_CONFIG_GLOBAL=/dev/null PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/$tf_run" task validate >"$tf_bin/output" 2>&1 ||
+                    err "task validate failed on the $tf_run Terraform checkout"
+            done
+            [ "$(cat "$tf_bin/fresh")" = "$(printf '%s\n' "$tf_validate" "$tf_init" "$tf_validate")" ] ||
+                err "fresh validation must install locked providers without backend access"
+            [ "$(cat "$tf_bin/offline")" = "$tf_validate" ] ||
+                err "working Terraform checkout must validate once without init"
+            [ "$(grep -cF 'Terraform validation passed' "$tf_bin/output")" = 1 ] ||
+                err "task validate must show successful validation once"
+
+            for tf_data in "" "$tf_bin/custom-data"; do
+                tf_dir=${tf_data:-terraform/.terraform}
+                mkdir -p "$tf_dir"
+                touch "$tf_dir/terraform.tfstate"
+                : >"$tf_bin/backend"
+                if GIT_CONFIG_GLOBAL=/dev/null PATH="$tf_bin:$PATH" TF_DATA_DIR="$tf_data" TF_TEST_LOG="$tf_bin/backend" TF_TEST_FAIL=validate task validate >"$tf_bin/output" 2>&1; then
+                    err "task validate ignored invalid configuration with a configured backend"
+                fi
+                grep -qF 'invalid resource reference' "$tf_bin/output" || err "missing configured backend validation error"
+                grep -qF 'run `terraform -chdir=terraform init`' "$tf_bin/output" || err "missing manual init hint"
+                [ "$(cat "$tf_bin/backend")" = "$tf_validate" ] || err "configured backend must prevent automatic init"
+                rm "$tf_dir/terraform.tfstate"
+                rmdir "$tf_dir"
+            done
+            if GIT_CONFIG_GLOBAL=/dev/null PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/failed" TF_TEST_FAIL=init task validate >"$tf_bin/output" 2>&1; then
+                err "task validate ignored a failed init"
+            fi
+            grep -qxF -- "$tf_init" "$tf_bin/failed" || err "missing failed init attempt"
+            grep -qF 'invalid resource reference' "$tf_bin/output" || err "init hid the validation error"
+            if GIT_CONFIG_GLOBAL=/dev/null PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/invalid" TF_TEST_FAIL=validate task validate >"$tf_bin/output" 2>&1; then
+                err "task validate ignored invalid configuration after successful init"
+            fi
+            [ "$(cat "$tf_bin/invalid")" = "$(printf '%s\n' "$tf_validate" "$tf_init" "$tf_validate")" ] ||
+                err "task validate must recheck the configuration after init"
+            grep -qF 'invalid resource reference' "$tf_bin/output" || err "missing validation error after init"
+            git config --local --unset core.sshCommand
+            rmdir terraform/.terraform
+        fi
+
         for tf_task in lint:terraform check; do
             tf_dry="$(task --color=false --dry "$tf_task" 2>&1 || true)"
             for tf_contract in 'terraform fmt -check' 'tflint --recursive' 'checkov==' 'checkov -d'; do

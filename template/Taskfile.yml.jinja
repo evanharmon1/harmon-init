@@ -423,8 +423,8 @@ tasks:
 
   # Aggregate reached by `check` (and the pre-commit hook), so the local gate and
   # CI can never enforce different Terraform rules. `lint:terraform:validate`
-  # deliberately stays OUT of it: a full validate wants a backend-shaped init
-  # per root, so it runs in `validate` (pre-push + CI). The lock CHECK is in,
+  # deliberately stays OUT of it: validation may need to install providers
+  # in the working tree, so it runs in `validate`. The lock CHECK is in,
   # despite also running `terraform init`: it is the only CI-reachable place for
   # it on an iac repo, which has no `build-test` job to run `task validate`.
   lint:terraform:
@@ -480,9 +480,9 @@ tasks:
       - ./scripts/terraform-provider-locks.sh check terraform
 
   lint:terraform:validate:
-    desc: Terraform validate
+    desc: Terraform validate (on failure, installs providers and modules into .terraform and retries)
     cmds:
-      - terraform -chdir=terraform validate -no-color
+      - ./scripts/terraform-validate.sh
 [% endif %]
 [% if include_ansible %]
 

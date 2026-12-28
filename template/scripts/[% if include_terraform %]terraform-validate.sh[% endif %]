@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -eu
+
+# A linked worktree's pre-push hook sets GIT_DIR. A Git module checkout
+# could then overwrite the caller's worktree instead of updating its clone.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+if diagnostics=$(terraform -chdir=terraform validate -no-color 2>&1); then
+    printf '%s\n' "$diagnostics"
+    exit 0
+fi
+
+# Even with -backend=false, init can read state from a configured backend.
+data=${TF_DATA_DIR:-.terraform}
+case $data in
+/*) ;;
+*) data=terraform/$data ;;
+esac
+if [ -f "$data/terraform.tfstate" ]; then
+    printf '%s\n' "$diagnostics" 'This checkout has a configured backend, so nothing was initialized. If a provider or module is missing, run `terraform -chdir=terraform init`.' >&2
+    exit 1
+fi
+
+# A pre-push hook hides a Git or SSH question, so init must fail instead of waiting.
+# An SSH command that somebody has configured stays as it is. Module clones do not read
+# this repository's own configuration, so look outside of it.
+export GIT_TERMINAL_PROMPT="${GIT_TERMINAL_PROMPT:-0}"
+[ -n "${GIT_SSH_COMMAND:-}${GIT_SSH:-}$(git -C / config core.sshCommand || true)" ] ||
+    export GIT_SSH_COMMAND="ssh -oBatchMode=yes"
+if ! terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color; then
+    printf '%s\n' "$diagnostics" >&2
+    exit 1
+fi
+exec terraform -chdir=terraform validate -no-color
