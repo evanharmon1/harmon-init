@@ -3969,6 +3969,8 @@ if grep -Eq '^include_terraform:[[:space:]]+(true|yes)$' .copier-answers.yml; th
     grep -q 'terraform-linters/setup-tflint@' .github/actions/setup/action.yml ||
         err "composite setup action does not provision TFLint — the gate job would fail on 'tflint: command not found'"
     grep -q '^brew "tflint"' Brewfile || err "Brewfile is missing tflint (local half of the lint contract)"
+    yq -e '.pre-push.commands.terraform-validate.env.SSH_ASKPASS_REQUIRE == "force"' lefthook.yml >/dev/null ||
+        err "terraform-validate must force SSH askpass in the pre-push hook"
     if have task; then
         if [ "$profile" = iac ]; then
             # Start without providers. A second validation must work offline.
@@ -3986,6 +3988,7 @@ case "$2" in
     validate) [ -d terraform/.terraform ] && echo "Terraform validation passed" ;;
     init)
         [ "${GIT_TERMINAL_PROMPT:-}" = 0 ] || exit 1
+        [ -z "${GIT_SSH_COMMAND+x}" ] || exit 1
         [ "${TF_TEST_FAIL:-}" != init ] || exit 1
         mkdir -p terraform/.terraform
         ;;
@@ -3996,7 +3999,7 @@ EOF
             [ ! -e terraform/.terraform ] || err "expected a fresh Terraform checkout"
             tf_validate="-chdir=terraform validate -no-color"
             tf_init="-chdir=terraform init -backend=false -input=false -lockfile=readonly -no-color"
-            unset TF_DATA_DIR GIT_TERMINAL_PROMPT
+            unset TF_DATA_DIR GIT_TERMINAL_PROMPT GIT_SSH_COMMAND GIT_SSH
             for tf_run in fresh offline; do
                 GIT_DIR=caller GIT_WORK_TREE=caller GIT_INDEX_FILE=caller \
                     PATH="$tf_bin:$PATH" TF_TEST_LOG="$tf_bin/$tf_run" task validate >"$tf_bin/output" 2>&1 ||
