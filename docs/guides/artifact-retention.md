@@ -51,9 +51,9 @@ an artifact checklist.
 
 ### Lighthouse and failed runs
 
-The [pinned Lighthouse action](https://github.com/treosh/lighthouse-ci-action/blob/f7e634c1119b73c70851271c2182a2be93d762a1/action.yml)
+The [pinned Lighthouse action](https://github.com/treosh/lighthouse-ci-action/blob/f7fbad214a576787230bb9581f4137bc3cbef008/action.yml)
 has no retention input. Its
-[artifact helper](https://github.com/treosh/lighthouse-ci-action/blob/f7e634c1119b73c70851271c2182a2be93d762a1/src/utils/artifacts.js)
+[artifact helper](https://github.com/treosh/lighthouse-ci-action/blob/f7fbad214a576787230bb9581f4137bc3cbef008/src/utils/artifacts.js)
 uploads without retention options. Set `uploadArtifacts: false` and use the
 explicit bounded upload instead. Keep the same action/config, assertions,
 `temporaryPublicStorage`, outputs and comment integration. Temporary public
