@@ -10,7 +10,7 @@ description: >-
   .devflow.toml's review policy). Use when a draft PR exists and the dev loop
   calls for integrating it to ready-for-review. Invoke as /integrate [PR # or
   URL].
-allowed-tools: Read, Glob, Grep, Bash(git status:*), Bash(git branch --show-current), Bash(git remote), Bash(git remote get-url:*), Bash(gh pr view:*), Bash(gh pr checks:*), Bash(gh pr list:*), Bash(gh run view:*), Bash(gh run list:*), Bash(${CLAUDE_SKILL_DIR}/assets/gh-ro.sh:*), Bash(${CLAUDE_SKILL_DIR}/assets/readiness-gate.sh:*), Bash(${CLAUDE_SKILL_DIR}/../dev-flow-support/assets/settle-wait.sh checks:*), Bash(.claude/skills/dev-flow-support/assets/settle-wait.sh checks:*), Bash(ai/skills/universal/dev-flow-support/assets/settle-wait.sh checks:*)
+allowed-tools: Read, Glob, Grep, Bash(git status:*), Bash(git branch --show-current), Bash(git remote), Bash(git remote get-url:*), Bash(gh pr view:*), Bash(gh pr checks:*), Bash(gh pr list:*), Bash(gh run view:*), Bash(gh run list:*), Bash(${CLAUDE_SKILL_DIR}/assets/gh-ro.sh:*), Bash(node ${CLAUDE_SKILL_DIR}/assets/ci-failure-sightings.mjs:*), Bash(${CLAUDE_SKILL_DIR}/assets/readiness-gate.sh:*), Bash(${CLAUDE_SKILL_DIR}/../dev-flow-support/assets/settle-wait.sh checks:*), Bash(.claude/skills/dev-flow-support/assets/settle-wait.sh checks:*), Bash(ai/skills/universal/dev-flow-support/assets/settle-wait.sh checks:*)
 ---
 
 # Integrate
@@ -920,7 +920,7 @@ land here — carried in the PR description, per step 2 — alongside whatever
 the PR reviewers raise. Nothing is waved through for being minor: every
 finding is fixed, declined with reasoning in its thread, or filed as a
 follow-up issue. An orchestrator settles them, replies in threads, re-runs a
-flaked job once, and posts reviewer triggers without asking the maintainer, as
+flaked job only under the CI failure check below, and posts reviewer triggers without asking the maintainer, as
 `orchestrate` § Orchestrator autonomy contract and `track-work`
 § Orchestrator-owned slate writes state; nothing here restates those rows.
 
@@ -968,7 +968,7 @@ adjudication cycle follows the same numbered entry rule.
 
 Only write-incapable reads are pre-approved (`git log`/`diff`/`show` accept
 `--output=<file>`, `git fetch` accepts `--upload-pack=<cmd>` — those prompt),
-plus exactly two of this skill's asset scripts by skill-directory path:
+plus the CI failure check below and these two scripts by skill-directory path:
 `assets/gh-ro.sh`, the GET-only front door for the raw `gh api` reads below,
 and `assets/readiness-gate.sh`, which reads GitHub and — beyond the transient
 advisory lock its own `--codex-recheck` path takes beside that flag's state
@@ -1667,6 +1667,7 @@ timing (§2's first bullet), then begin the checks watch. Leave Project fields u
   Checker-only evidence is a **clean-run fast path**: the active stage must
   be integration, with no run-level integration `finder_selection`;
   the record holds no integrator pass; it holds no integration adjudication;
+  apart from exact notices declared by the run's own policy,
   every top-level PR comment and every non-empty review body is authored by
   Codex bot `199175422` or is exactly `@codex review` after whitespace
   trimming; resolved `policy.json` requires only `codex-cloud` in
@@ -1854,11 +1855,23 @@ timing (§2's first bullet), then begin the checks watch. Leave Project fields u
      returned JSON envelope to an owner-owned output file outside the sandbox:
 
      ```sh
+     case "$(codex exec --help)" in
+       *--effort*) set -- --effort '<effort>' ;;
+       *) set -- -c 'model_reasoning_effort="<effort>"' ;;
+     esac
      codex -a never exec -s read-only -C "<checkout>" \
        --model "<operator-chosen-model>" \
-       -c 'model_reasoning_effort="<effort>"' \
-       -o "<result-file>" - < "<snapshot-brief-file>"
+       "$@" -o "<result-file>" - < "<snapshot-brief-file>" 2> "<stderr-file>"
      ```
+
+     The owner keeps `<stderr-file>` beside the result outside the sandbox and
+     reads the level that Codex reports in its startup banner: the lines above
+     the first `user` line that begin with `reasoning effort:`. If the banner
+     does not report exactly one level, or that level differs from the requested
+     level, discard the result, record no receipt, and report the blocker to
+     the operator with the requested level and the reported level or levels
+     (or `missing`). When the level is missing, also report the path of
+     `<stderr-file>` and its error lines.
 
      Stamp `producer` as `{harness: "codex-cli", model: "<operator-chosen-model>", tier: "<resolved tier>"}`.
      The collector follows `ai/agents/integrator.md` ("Read-only snapshot
@@ -2193,9 +2206,20 @@ noise behind the reviewer:
   (`task <target>`, a heavy one through the gate runner) rather than the whole
   `task ci`: it contains a full `verify` that nobody counts. If there is a reasonable fix — a real lint/test/build issue,
   a missing wiring step, a broken workflow file — fix it in this round.
+- **CI failure check.** If the PR could have caused the failure, fix it without a lookup and never re-run it.
+  Record any re-run in a PR comment naming the job ID and failing test or, for an orchestrated run, where `orchestrate` specifies.
+  Check that record first. A recorded re-run or sighting of the same failure rules out a re-run.
+  Before any other re-run, check every failed or timed-out job except those that only report others' results.
+  Use each `databaseId` from `gh run view <run-id> --repo "$repo" --json jobs` in
+  `node ${CLAUDE_SKILL_DIR}/assets/ci-failure-sightings.mjs --repo "$repo" --job <job-id>`.
+  Without the helper's JSON output, treat any exit status as 2.
+  Only 0 for every such job permits one re-run for untouched files. On 1, never re-run. File and fix the flake under the second sighting rule.
+  On 2, no qualifying jobs, or an answer that omits a test you see failing, do not re-run. Report what could not be read alongside the failure.
+  If a read failed and the helper returned 2, you may repeat the lookup once.
 - Distinguish unfixable failures: external-service quotas, runner or
   infra outages, and permissions/secrets only the maintainer controls are
   **not** yours to fix. One re-run for a plainly transient infra failure
+  allowed by the CI failure check above on this head and attempt
   is fine — but only after checking the **whole workflow graph** is safe
   to repeat: a run whose earlier jobs mutated external state is unsafe,
   and so is one where a newly-passing job would unleash a downstream
@@ -3338,6 +3362,36 @@ that loops indefinitely:
    that cannot be established, stop blocked and leave the PR draft; reconfigure
    the automation rather than promoting speculatively.
 
+   **Expected activity in the post-promotion compare.** Without
+   `[stage.integration.expected_activity]` nothing changes. For a hand-run
+   AGENTS.md gate use the same base policy and `gh-ro.sh --paginate --slurp`.
+   Even a `notices`-only table counts every new `pull_request` or `pull_request_target`
+   run on the head, so list every workflow that starts on `ready_for_review`.
+   Check every listed workflow at the base for `ready_for_review` in a
+   `types` inline or block list. GitHub reports only the event. This cannot
+   prove the action or catch late registration. `review_requested` alone does not qualify.
+   With notices, refuse a listed or unidentified required reviewer.
+   Before promotion save `.fingerprint` from `readiness-gate.sh fingerprint --repo "$repo" --pr "$pr"`.
+   Snapshot every `pull_request` and `pull_request_target` head run ID and attempt,
+   plus review and top-level comment IDs separately. Compare after polling.
+   Set `$table` to the resolved policy's `.stages.integration.expected_activity`
+   with both lists, and `$reviews` and `$comments` to flat JSON arrays of numeric IDs.
+   `jq -n --argjson expected_activity "$table" --argjson review "$reviews" --argjson comment "$comments" '{expected_activity:$expected_activity,old:{review:$review,comment:$comment}}' >activity.json`
+   `readiness-gate.sh fingerprint --repo "$repo" --pr "$pr" --promotion-activity activity.json`
+   Match new Bot entries by numeric `actor_id`, surface and exact raw text.
+   Require COMMENTED reviews (REST misses edits between reads) or unedited comments
+   with equal timestamps. Never list findings or verdicts. Inline and thread activity counts.
+   Poll every 10s for a complete sample at or after 30s and before 300s including
+   reads. Skip unreadable samples. Reject retries, vanished runs and unlisted paths.
+   Require success or skipped for every new run. Record excused IDs and paths.
+   Recheck the base. By hand, compare `.fingerprint` with the pre-promotion
+   value, keep `.full_fingerprint` and repeat the same read a moment later.
+   Require the same full value, then the original head on an open, non-draft PR.
+   On failure undo once and confirm draft. With a record, if a promoted check
+   reports `content-moved` or passes with a different digest, read again.
+   Require the original filtered value, then repeat that check once. It must
+   pass with the new full value or readiness is withdrawn.
+
    Run the sibling command in the background, or under a supervisor, with a
    timeout at or above the documented bound (including gate/runtime overhead).
    Use the same resolved gate inputs and the run's existing owner identity:
@@ -3370,23 +3424,26 @@ that loops indefinitely:
    the issue and PR, passing `--skip-cross-repository` on its precheck,
    `unpromote`, and `promote` calls (so cross-repository fork PRs emit a `NOTE:`
    without failing, while any post-record label or promoted-check failure
-   withdraws `merge-ready` via `unpromote` and exits 11). Every GitHub call is bounded by
+   withdraws `merge-ready` via `unpromote` and exits 11). GitHub calls use at most
    `timeout -k 1 60` (or `gtimeout`); the fingerprint uses the gate's five
-   individually bounded network reads. There are no read retries: after mutation
-   there are at most ten network calls (ready, scalar read, five fingerprint
+   individually bounded network reads. The core transaction has at most
+   ten network calls (ready, scalar read, five fingerprint
    reads, head re-read, one undo, one confirm read). Including the record
    writer's two mutex waits of up to 15s each, the bound is
    10 × 60s + 10 × 1s kill grace + 2 × 15s = 640s.
    The pre-mutation gate is bounded by its own per-read limits. Callers must
    allow at least 640s after that gate completes and add gate/runtime overhead
-   to their tool timeout. A run killed
+   to their tool timeout. With a table, also allow 300s for polling plus
+   baseline reads, the base check, fresh gates and labels. The driver's default
+   supervisor limit (720s, or 1,080s with a table) can expire before completion.
+   A run killed
    before it exits is treated as exit 14 (remote state unknown). Re-run the
    command on resumption: if promotion landed, exit 17 routes an unrecorded
    promotion to reconciliation, or exit 12 routes a recorded promotion to `promoted`.
 
    The command runs check → promotion precheck → ready (exactly once) → scalar
-   read → fingerprint → head re-read → record. Both scalar reads require an
-   open PR, the expected head and `isDraft == false`; the fingerprint must be
+   read → poll and recheck base if configured → fingerprint → head re-read → record. Both scalar reads
+   require the expected open, non-draft head. The filtered fingerprint must be
    identical to the passing gate's.
    The head re-read follows the fingerprint because the hash excludes the head.
    The command will re-read the content fingerprint using
@@ -3421,8 +3478,8 @@ that loops indefinitely:
    The following marker documents the command's internal record call; it is
    not a second caller-side step. `head` and `gate_fingerprint` come verbatim
    from the confirmed reads. `promoted_at` is captured before the writer
-   precheck, then passed unchanged to the real writer after remote
-   confirmation; it is not the confirmation time. With `support_dir` resolved
+   precheck. With an activity table the command takes it again after the
+   wait and uses that value for the write. With `support_dir` resolved
    physically, the command invokes:
 
    <!-- promotion-record-command -->
