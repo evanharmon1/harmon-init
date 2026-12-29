@@ -8,6 +8,22 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.31.0](https://github.com/evanharmon1/harmon-init/compare/v5.30.0...v5.31.0) (2026-12-29)
+
+
+### Features
+
+* **devflow:** let policy decide what follows a failed full gate once the budget is spent ([#2414](https://github.com/evanharmon1/harmon-init/issues/2414)) ([422e9ba](https://github.com/evanharmon1/harmon-init/commit/422e9ba2ec5292f8876f0174a5b6b68fd5f7ddeb))
+
+
+### Bug Fixes
+
+* **devcontainer:** update shared image to 40e224f9 ([#2422](https://github.com/evanharmon1/harmon-init/issues/2422)) ([9fbaefd](https://github.com/evanharmon1/harmon-init/commit/9fbaefd749b23e09a6ea6c86a0e1e005edd9f7b7))
+* **devcontainer:** update shared image to ff4f7f53 ([#2391](https://github.com/evanharmon1/harmon-init/issues/2391)) ([8b03ac6](https://github.com/evanharmon1/harmon-init/commit/8b03ac636890d02b253e0fc20925cd9ca6ff63c7))
+* **devflow:** describe how to override one session limit in the guide ([#2417](https://github.com/evanharmon1/harmon-init/issues/2417)) ([5505442](https://github.com/evanharmon1/harmon-init/commit/55054425bd652ab6f47ff69c436c3eb18076e407))
+* **tasks:** leave the SSH command to Git when task validate prepares Terraform ([#2418](https://github.com/evanharmon1/harmon-init/issues/2418)) ([8196bea](https://github.com/evanharmon1/harmon-init/commit/8196bea7c4db814fb5255447b2c2437dfa972701))
+* **template:** sync harmon-devkit skills to v0.88.0 ([#2426](https://github.com/evanharmon1/harmon-init/issues/2426)) ([f2a18cb](https://github.com/evanharmon1/harmon-init/commit/f2a18cbc810ce0043cc88344988409e8c413a560))
+
 ## [5.30.0](https://github.com/evanharmon1/harmon-init/compare/v5.29.1...v5.30.0) (2026-12-28)
 
 
