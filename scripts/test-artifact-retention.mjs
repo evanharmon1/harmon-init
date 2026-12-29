@@ -67,11 +67,9 @@ function webContract(workflow, astro) {
   assert.ok(workflow.jobs.verify.needs.includes('e2e'))
   if (astro) {
     const job = workflow.jobs.lighthouse
-    const action = job.steps.find(lighthouse)
-    // This immutable action runs assertions and sets failure annotations. Keep
-    // that contract instead of replacing audits with a non-gating collect step.
-    assert.equal(action.uses, 'treosh/lighthouse-ci-action@f7fbad214a576787230bb9581f4137bc3cbef008')
-    assert.equal(action.id, 'lighthouse')
+    const action = job.steps.find(step => step.id === 'lighthouse')
+    // Renovate owns the commit in the workflow. Keep the action and its pin format fixed.
+    assert.match(action?.uses, /^treosh\/lighthouse-ci-action@[0-9a-f]{40}$/)
     assert.equal(action.with.configPath, './lighthouserc.json')
     assert.equal(action.with.temporaryPublicStorage, true)
     assert.equal(action.with.uploadArtifacts, false)
@@ -107,6 +105,22 @@ for (const profile of ['web-astro', 'web-app', 'general']) {
     webContract(build, profile === 'web-astro')
   }
   console.log(`PASS: ${profile} artifact inventory and report contract`)
+}
+// A Renovate update should require only the workflow pin to change.
+const updated = structuredClone(rendered['web-astro'])
+updated.jobs.lighthouse.steps.find(lighthouse).uses = `treosh/lighthouse-ci-action@${'a'.repeat(40)}`
+webContract(updated, true)
+for (const uses of [
+  'treosh/lighthouse-ci-action@main',
+  'treosh/lighthouse-ci-action@v1',
+  'treosh/lighthouse-ci-action@abcdef0',
+  `treosh/lighthouse-ci-action@${'a'.repeat(41)}`,
+  `treosh/lighthouse-ci-action@${'g'.repeat(40)}`,
+  `other/lighthouse-ci-action@${'a'.repeat(40)}`,
+]) {
+  rejectsMutation(updated, w => {
+    w.jobs.lighthouse.steps.find(lighthouse).uses = uses
+  }, w => webContract(w, true))
 }
 for (const days of [undefined, 0, -1, 30, '${{ github.retention_days }}']) {
   rejectsMutation([{ file: 'build.yml', workflow: rendered['web-astro'] }], entries => {
