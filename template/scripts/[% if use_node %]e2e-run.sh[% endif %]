@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # e2e-run.sh — run the Playwright end-to-end suite for `task test:e2e`.
 #
-# Two responsibilities, in order:
+# In order:
 #   1. Skip cleanly when the app has no playwright.config.* yet, so a freshly
 #      scaffolded repo keeps `task ci` (and the blocking `e2e` CI job) green.
 #   2. Once a config exists, run the FAIL-CLOSED environment guard before
@@ -17,9 +17,76 @@
 # it is kept out of `check`/`test`/`verify`. It does NOT build: `task ci` runs
 # `build` earlier, and a direct run relies on the app's playwright.config.ts
 # `webServer`. See docs/architecture/tests.md.
+# The Vitest and accessibility tasks use dedicated modes with their own setup.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+
+playwright_test() {
+    local limit=${DEVFLOW_GATE_WORKERS:-}
+    if [ -z "$limit" ]; then
+        exec "$@"
+    fi
+
+    # Playwright accepts both `--workers` and `-j`. Keep a lower CLI
+    # limit. Insert the cap as the last option so it wins over a higher one,
+    # including when the caller ends options with `--`.
+    local args=("$@") index requested='' insert_at=$#
+    for ((index = 0; index < $#; index++)); do
+        case "${args[index]}" in
+        --)
+            insert_at=$index
+            break
+            ;;
+        --workers | -j)
+            index=$((index + 1))
+            requested=${args[index]:-}
+            ;;
+        --workers=*) requested=${args[index]#*=} ;;
+        -j?*) requested=${args[index]#-j} ;;
+        esac
+    done
+
+    if [[ $requested =~ ^[0-9]{1,9}%$ ]]; then
+        local cpus
+        cpus=$(node -p 'require("node:os").cpus().length')
+        requested=$((10#${requested%\%} * cpus / 100))
+    fi
+    if [[ $requested =~ ^[0-9]{1,9}$ && $limit =~ ^[1-9][0-9]{0,8}$ ]] &&
+        ((10#$requested <= limit)); then
+        exec "$@"
+    fi
+    exec "${args[@]:0:insert_at}" "--workers=$limit" "${args[@]:insert_at}"
+}
+
+# Taskfile callers supply the mode before any caller arguments.
+case ${1:-} in
+--vitest-task)
+    if [ ! -f vitest.config.ts ] && [ ! -f vitest.config.mts ] && [ ! -f vitest.config.js ]; then
+        echo "TODO: wire tests — scaffold the framework first (see docs/CHECKLIST.md and docs/architecture/tests.md)"
+        exit 0
+    fi
+    workers=${DEVFLOW_GATE_WORKERS:-}
+    # Vitest 4 gives VITEST_MAX_WORKERS precedence over the CLI flag.
+    if [ -n "$workers" ] && [ -n "${VITEST_MAX_WORKERS:-}" ]; then
+        workers=$(node -p 'Math.min(Number(process.env.DEVFLOW_GATE_WORKERS), Number.parseInt(process.env.VITEST_MAX_WORKERS) || Infinity)')
+        export VITEST_MAX_WORKERS="$workers"
+    fi
+    exec npx vitest run ${workers:+"--maxWorkers=$workers"}
+    ;;
+--a11y-task)
+    shift
+    if [ -z "$(find . -maxdepth 1 -name 'playwright.config.*' -print 2>/dev/null)" ]; then
+        echo "test:a11y: no Playwright config yet -- skipping (add playwright.config.ts after scaffolding the app)"
+    elif [ ! -x node_modules/.bin/playwright ]; then
+        echo "test:a11y: deps not installed yet -- skipping (install deps; add @playwright/test + @axe-core/playwright as devDependencies if missing)"
+    else
+        playwright_test node_modules/.bin/playwright test --grep @a11y "$@"
+    fi
+    exit
+    ;;
+--e2e-task) shift ;;
+esac
 
 if ! playwright_config="$(find . -maxdepth 1 -name 'playwright.config.*' -print -quit 2>/dev/null)"; then
     echo "test:e2e: could not inspect the project root for a Playwright config" >&2
@@ -69,4 +136,4 @@ fi
 # and Playwright treats "no tests found" as an error — wedging the blocking e2e
 # check for following the checklist. No e2e specs yet means nothing to gate on,
 # which is the same rule as every other skip-cleanly gate here.
-exec npx playwright test --grep-invert @a11y --pass-with-no-tests "$@"
+playwright_test npx playwright test --grep-invert @a11y --pass-with-no-tests "$@"

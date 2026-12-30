@@ -806,12 +806,7 @@ tasks:
     desc: Run all tests
     cmds:
 [% if use_node %]
-      - |
-        if [ -f vitest.config.ts ] || [ -f vitest.config.mts ] || [ -f vitest.config.js ]; then
-          npx vitest run
-        else
-          echo "TODO: wire tests — scaffold the framework first (see docs/CHECKLIST.md and docs/architecture/tests.md)"
-        fi
+      - ./scripts/e2e-run.sh --vitest-task
 [% else %]
       - 'echo "TODO: wire tests for this project (see docs/architecture/tests.md); test files live in tests/"'
 [% endif %]
@@ -1223,7 +1218,7 @@ tasks:
     dotenv:
       - .env.local
     cmds:
-      - ./scripts/e2e-run.sh {{.CLI_ARGS}}
+      - ./scripts/e2e-run.sh --e2e-task {{.CLI_ARGS}}
 
   test:e2e:screenshot:
     desc: "Playwright screenshot (usage: task test:e2e:screenshot -- <url> <output.png>)"
@@ -1244,14 +1239,7 @@ tasks:
     # scaffold. a11y tests are tagged `@a11y` (see tests/a11y.spec.ts).
     desc: Accessibility tests (axe-core via Playwright)
     cmds:
-      - |
-        if [ -z "$(find . -maxdepth 1 -name 'playwright.config.*' -print 2>/dev/null)" ]; then
-          echo "test:a11y: no Playwright config yet -- skipping (add playwright.config.ts after scaffolding the app)"
-        elif [ ! -x node_modules/.bin/playwright ]; then
-          echo "test:a11y: deps not installed yet -- skipping (install deps; add @playwright/test + @axe-core/playwright as devDependencies if missing)"
-        else
-          node_modules/.bin/playwright test --grep @a11y {{.CLI_ARGS}}
-        fi
+      - ./scripts/e2e-run.sh --a11y-task {{.CLI_ARGS}}
 [% endif %]
 [% endif %]
 

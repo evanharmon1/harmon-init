@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-template.sh — render the Copier template into a temp dir and validate it.
 #
-# Usage: ./scripts/test-template.sh <profile> [full|renovate-config|ruleset-matrix]
+# Usage: ./scripts/test-template.sh <profile> [full|renovate-config|ruleset-matrix|test-workers]
 #        ./scripts/test-template.sh <profile> render-only <destination> <source>
 # Profiles: minimal | web | webapp | iac | full | meta
 #
@@ -36,7 +36,7 @@ export GIT_CONFIG_KEY_1=gc.autoDetach GIT_CONFIG_VALUE_1=false
 profile="${1:-minimal}"
 validation_scope="${2:-full}"
 case "$validation_scope" in
-full | renovate-config | ruleset-matrix) ;;
+full | renovate-config | ruleset-matrix | test-workers) ;;
 render-only)
     if [ "$#" -ne 4 ]; then
         echo "render-only needs a destination and a Copier source" >&2
@@ -154,6 +154,85 @@ run_quiet() {
     [ "$rq_status" -eq 0 ] || dump_log "$rq_name" "$rq_status"
     return "$rq_status"
 }
+
+test_runner_workers() (
+    local_dest="$job_tmp/test-workers"
+    mkdir -p "$local_dest/scripts" "$local_dest/bin" "$local_dest/node_modules/.bin"
+    cp "$dest/Taskfile.yml" "$local_dest/"
+    cp "$dest/scripts/e2e-run.sh" "$dest/scripts/e2e-env-guard.sh" "$local_dest/scripts/"
+    if [ -d "$dest/taskfiles" ]; then cp -R "$dest/taskfiles" "$local_dest/"; fi
+    cd "$local_dest"
+
+    # Exercise the rendered Taskfile and wrappers without installing packages,
+    # downloading browsers, or binding ports. Record the entire invocation.
+    cat >bin/npx <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' npx "$@" >>"$TEST_WORKER_ARGS"
+if [ "$1" = vitest ] && [ -n "${VITEST_MAX_WORKERS:-}" ]; then
+    printf 'VITEST_MAX_WORKERS=%s\n' "$VITEST_MAX_WORKERS" >>"$TEST_WORKER_ARGS"
+fi
+EOF
+    cat >node_modules/.bin/playwright <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' playwright "$@" >>"$TEST_WORKER_ARGS"
+EOF
+    chmod +x bin/npx node_modules/.bin/playwright
+    export PATH="$local_dest/bin:$PATH" TEST_WORKER_ARGS="$local_dest/argv"
+    export PLAYWRIGHT_BROWSERS_PATH="$local_dest/browsers"
+    unset VITEST_MAX_WORKERS
+
+    check_runner_args() {
+        local limit=$1 target=$2 expected=$3
+        shift 3
+        : >"$TEST_WORKER_ARGS"
+        if ! (
+            unset DEVFLOW_GATE_WORKERS
+            if [ -n "$limit" ]; then export DEVFLOW_GATE_WORKERS="$limit"; fi
+            task --color=false "$target" "$@"
+        ); then
+            return 1
+        fi
+        if [ "$(cat "$TEST_WORKER_ARGS")" != "$expected" ]; then
+            printf '%s with worker limit %s\nExpected:\n%s\nObserved:\n' "$target" "${limit:-unset}" "$expected" >&2
+            cat "$TEST_WORKER_ARGS" >&2
+            return 1
+        fi
+    }
+
+    check_runner_args 4 test '' || return 1
+    check_runner_args 4 test:e2e '' || return 1
+    check_runner_args 4 test:a11y '' || return 1
+
+    touch vitest.config.ts playwright.config.ts
+    export HARMON_NODE_TEST_TASK=a11y
+    printf 'HARMON_NODE_TEST_TASK=a11y\n' >.env.local
+    if DEVFLOW_GATE_WORKERS=4 task --color=false test:e2e -- --a11y-task; then
+        echo 'test:e2e passed with an unconfigured environment guard' >&2
+        return 1
+    fi
+    [ ! -s "$TEST_WORKER_ARGS" ] || return 1
+    printf '#!/usr/bin/env bash\nexit 0\n' >scripts/e2e-env-guard.sh
+
+    check_runner_args '' test $'npx\nvitest\nrun' || return 1
+    check_runner_args 4 test $'npx\nvitest\nrun\n--maxWorkers=4' || return 1
+    VITEST_MAX_WORKERS=8 check_runner_args '' test $'npx\nvitest\nrun\nVITEST_MAX_WORKERS=8' || return 1
+    VITEST_MAX_WORKERS=8 check_runner_args 4 test $'npx\nvitest\nrun\n--maxWorkers=4\nVITEST_MAX_WORKERS=4' || return 1
+    VITEST_MAX_WORKERS=1 check_runner_args 4 test $'npx\nvitest\nrun\n--maxWorkers=1\nVITEST_MAX_WORKERS=1' || return 1
+
+    local_e2e=$'npx\nplaywright\ninstall\nnpx\nplaywright\ntest\n--grep-invert\n@a11y\n--pass-with-no-tests'
+    check_runner_args '' test:e2e "$local_e2e"$'\n--project\nDesktop Chromium' -- --project 'Desktop Chromium' || return 1
+    check_runner_args 4 test:e2e "$local_e2e"$'\n--workers=4' || return 1
+    check_runner_args 4 test:e2e "$local_e2e"$'\n-j\n1' -- -j 1 || return 1
+    check_runner_args 4 test:e2e "$local_e2e"$'\n--a11y-task\n--workers=8\n--workers=4\n--\n--fixture' -- --a11y-task --workers=8 -- --fixture || return 1
+
+    export HARMON_NODE_TEST_TASK=e2e
+    local_a11y=$'playwright\ntest\n--grep\n@a11y'
+    check_runner_args '' test:a11y "$local_a11y" || return 1
+    check_runner_args 4 test:a11y "$local_a11y"$'\n--workers=4' || return 1
+    check_runner_args 4 test:a11y "$local_a11y"$'\n--workers=1' -- --workers=1 || return 1
+    chmod -x node_modules/.bin/playwright
+    check_runner_args 4 test:a11y ''
+)
 
 # copier itself is not optional here, unlike the tools gated behind
 # required() above: this script IS the template-render gate, so a local skip
@@ -613,8 +692,19 @@ if [ -n "$(git -C "$repo_root" status --porcelain)" ]; then
     echo "NOTE: dirty working tree — copier will include dirty/untracked changes (DirtyLocalWarning)."
 fi
 
+if [ "$validation_scope" = test-workers ]; then copier_flags+=(--quiet --skip-tasks); fi
 echo "Rendering profile '${profile}' into ${dest}"
 copier copy --trust --defaults --vcs-ref=HEAD "${copier_flags[@]+"${copier_flags[@]}"}" "${data_args[@]}" "$repo_root" "$dest"
+
+if [ "$validation_scope" = test-workers ] || { [ "$profile" = web ] && [ "$validation_scope" = full ]; }; then
+    if [ ! -x "$dest/scripts/e2e-run.sh" ]; then
+        echo 'test-workers needs a Node profile (web, webapp, full, or meta)' >&2
+        exit 2
+    fi
+    run_quiet test-workers test_runner_workers || exit 1
+    echo 'Rendered test runner arguments passed'
+    if [ "$validation_scope" = test-workers ]; then exit 0; fi
+fi
 
 if [ "$profile" = "full" ]; then
     invalid_id_dest="$job_tmp/render-invalid-integration-id"
