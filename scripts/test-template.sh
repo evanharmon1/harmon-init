@@ -228,19 +228,21 @@ test_runner_workers() (
 EOF
     cat >node_modules/vitest/node.mjs <<'EOF' || return 1
 import { appendFileSync, readFileSync } from 'node:fs';
-export class TestsNotFoundError extends Error {}
-export async function createVitest() {
-    const { default: { test: config } } = await import('../../vitest.config.js');
+export class VitestPackageInstaller {}
+export async function startVitest(_mode, _filters, _options, { plugins }) {
+    const { default: config } = await import('../../vitest.config.js');
+    for (const plugin of plugins) plugin.config(config);
     let closed = false;
-    return {
-        version: '4.1.12', config, projects: [],
-        start() {
-            appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest workers=' + config.maxWorkers + '\n');
-            if (process.env.TEST_WORKER_STDIN) appendFileSync(process.env.TEST_WORKER_ARGS, readFileSync(0));
-        },
+    const vitest = {
+        version: '4.1.12', config: config.test, projects: [],
+        shouldKeepServer() { return false; },
         close() { closed = true; },
         exit() { if (!closed) throw new Error('Vitest exited before closing'); },
     };
+    for (const reporter of config.test.reporters) reporter.onInit?.(vitest);
+    appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest workers=' + config.test.maxWorkers + '\n');
+    if (process.env.TEST_WORKER_STDIN) appendFileSync(process.env.TEST_WORKER_ARGS, readFileSync(0));
+    return vitest;
 }
 EOF
     printf '#!/bin/sh\nexit 0\n' >node_modules/.bin/vitest || return 1
@@ -570,7 +572,26 @@ EOF
     fi
     runner_exit 1 vitest-failure env DEVFLOW_GATE_WORKERS=2 FORCE_FAILURE=1 LINGER=1 ./scripts/e2e-run.sh --vitest-task || return 1
     runner_exit 1 vitest-empty env DEVFLOW_GATE_WORKERS=2 EMPTY=1 ./scripts/e2e-run.sh --vitest-task || return 1
-    runner_exit 0 vitest-allowed-empty env DEVFLOW_GATE_WORKERS=2 EMPTY=1 ALLOW_EMPTY=1 ./scripts/e2e-run.sh --vitest-task
+    runner_exit 0 vitest-allowed-empty env DEVFLOW_GATE_WORKERS=2 EMPTY=1 ALLOW_EMPTY=1 ./scripts/e2e-run.sh --vitest-task || return 1
+
+    cat >vitest.config.mts <<'EOF' || return 1
+export default { test: { environment: 'devflow-missing-fixture', include: ['node-only.test.mjs'] } };
+EOF
+    cat >node-only.test.mjs <<'EOF' || return 1
+// @vitest-environment node
+import { test } from 'vitest';
+test('a passing Node test cannot mask a missing configured environment', () => {});
+EOF
+    unset VITEST_SKIP_INSTALL_CHECKS
+    for limit in '' 2; do
+        runner_exit 1 "vitest-missing-env-${limit:-native}" env CI=true DEVFLOW_GATE_WORKERS="$limit" \
+            ./scripts/e2e-run.sh --vitest-task || return 1
+        if ! grep -F 'MISSING DEPENDENCY' "vitest-missing-env-${limit:-native}.log" |
+            grep -qF 'vitest-environment-devflow-missing-fixture'; then
+            cat "vitest-missing-env-${limit:-native}.log" >&2
+            return 1
+        fi
+    done
 )
 
 # copier itself is not optional here, unlike the tools gated behind
