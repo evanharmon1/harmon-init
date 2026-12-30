@@ -53,18 +53,17 @@ capped_vitest() {
 import { createRequire } from 'node:module';
 import { availableParallelism } from 'node:os';
 import { realpathSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const limit = Number(process.env.DEVFLOW_GATE_WORKERS);
 if (!Number.isSafeInteger(limit)) throw new Error('DEVFLOW_GATE_WORKERS must be a safe integer');
 process.execArgv = [];
-process.env.TEST = process.env.VITEST = 'true';
-process.env.NODE_ENV ??= 'test';
-
 const fromRunner = createRequire(realpathSync(process.argv[1]));
-const { createVitest, TestsNotFoundError } = await import(pathToFileURL(fromRunner.resolve('vitest/node')));
-const vitest = await createVitest('test', { run: true, watch: false });
-try {
+const nodeEntry = fromRunner.resolve('vitest/node');
+const { startVitest, VitestPackageInstaller, AgentReporter } = await import(pathToFileURL(nodeEntry));
+
+function capWorkers(vitest) {
     const root = vitest.config;
     const projects = vitest.projects.map(project => project.config);
     const defaults = Math.max(1, availableParallelism() - 1);
@@ -123,15 +122,39 @@ try {
             }
         }
     }
-    await vitest.start();
-} catch (error) {
-    // Vitest reports and sets the status for empty suites before throwing.
-    if (!(error instanceof TestsNotFoundError)) {
-        process.exitCode = 1;
-        console.error(error);
-    }
-} finally {
-    // Finish global teardown before starting the lingering-handle watchdog.
+}
+
+const fromVitest = createRequire(nodeEntry);
+const agent = AgentReporter && (await import(pathToFileURL(fromVitest.resolve('std-env')))).isAgent;
+const defaultReporters = [agent ? 'agent' : 'default'];
+if (process.env.GITHUB_ACTIONS === 'true') defaultReporters.push('github-actions');
+const admission = {
+    name: 'devflow-worker-limit',
+    enforce: 'post',
+    config(config) {
+        const test = config.test ??= {};
+        const reporters = [test.reporters ?? []].flat();
+        // Vitest initializes reporters after startup checks and before creating pools.
+        test.reporters = [{ onInit: capWorkers }, ...(reporters.length ? reporters : defaultReporters)];
+    },
+};
+
+// Let native startup select the dependencies to check. An admitted run
+// must report failures even at a terminal without offering to install them.
+let packageInstaller;
+if (process.stdout.isTTY) {
+    packageInstaller = new VitestPackageInstaller();
+    packageInstaller.ensureInstalled = async (dependency, root) => {
+        if (process.env.VITEST_SKIP_INSTALL_CHECKS ||
+            packageInstaller.isPackageExists(dependency, { paths: [root, dirname(nodeEntry)] })) return true;
+        console.error(`MISSING DEPENDENCY  Cannot find dependency '${dependency}'`);
+        return false;
+    };
+}
+
+const vitest = await startVitest('test', [], { run: true }, { plugins: [admission] }, { packageInstaller });
+if (vitest && !vitest.shouldKeepServer()) {
+    // Older versions can return early without having finished closing.
     await vitest.close();
     await vitest.exit();
 }
