@@ -231,10 +231,12 @@ import { appendFileSync } from 'node:fs';
 export class TestsNotFoundError extends Error {}
 export async function createVitest() {
     const { default: { test: config } } = await import('../../vitest.config.js');
+    let closed = false;
     return {
         version: '4.1.12', config, projects: [],
         start() { appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest workers=' + config.maxWorkers + '\n'); },
-        exit() {},
+        close() { closed = true; },
+        exit() { if (!closed) throw new Error('Vitest exited before closing'); },
     };
 }
 EOF
@@ -440,6 +442,16 @@ import { strictEqual } from 'node:assert';
 strictEqual(process.env.npm_config_call, process.env.EXPECT_NPM_CALL);
 strictEqual(process.env.npm_config_offline, process.env.EXPECT_NPM_OFFLINE);
 EOF
+    cat >slow-teardown.mjs <<'EOF' || return 1
+import { appendFileSync } from 'node:fs';
+export default function setup() {
+    return async () => {
+        appendFileSync('teardown-status', 'started\n');
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        appendFileSync('teardown-status', 'complete\n');
+    };
+}
+EOF
     cat >vitest.config.mts <<'EOF' || return 1
 import './npm-env-fixture.mjs';
 import { execFileSync } from 'node:child_process';
@@ -449,12 +461,13 @@ execFileSync('ancestor-worker-fixture');
 export default { test: {
     name: 'root',
     setupFiles: ['npm-env-fixture.mjs'],
+    globalSetup: process.env.SLOW_TEARDOWN ? ['slow-teardown.mjs'] : undefined,
     teardownTimeout: 400,
     passWithNoTests: process.env.ALLOW_EMPTY === '1',
     include: [process.env.EMPTY ? 'missing.test.mjs' : 'root-*.test.mjs'],
     ...(process.env.LOWER ? { maxWorkers: 1, pool: 'forks', poolOptions: { threads: { maxThreads: 8 } } } : {}),
     ...(process.env.PROJECT_LIMITS ? { maxWorkers: 8 } : {}),
-    projects: process.env.EMPTY ? undefined : [
+    projects: process.env.EMPTY || process.env.SLOW_TEARDOWN ? undefined : [
         './vitest.config.mts',
         { test: { name: 'peer', include: ['peer.test.mjs'], ...(process.env.PROJECT_LIMITS ? { maxWorkers: 8 } : {}) } },
         { test: { name: 'one', include: ['one.test.mjs'], sequence: { groupOrder: 1 } } },
@@ -521,6 +534,12 @@ EOF
     check_worker_slots 2 1 LOWER=1 npm_config_call= EXPECT_NPM_CALL= npm_config_offline=true EXPECT_NPM_OFFLINE=true || return 1
     check_worker_slots 2 1,2 PROJECT_LIMITS=1 || return 1
     [ "$(cat lower-project)" = $'one\none' ] || return 1
+    runner_exit 0 vitest-slow-teardown env DEVFLOW_GATE_WORKERS=2 SLOW_TEARDOWN=1 ./scripts/e2e-run.sh --vitest-task || return 1
+    if [ "$(cat teardown-status)" != $'started\ncomplete' ]; then
+        cat vitest-slow-teardown.log >&2
+        echo 'Vitest exited before global teardown completed' >&2
+        return 1
+    fi
     runner_exit 1 vitest-failure env DEVFLOW_GATE_WORKERS=2 FORCE_FAILURE=1 LINGER=1 ./scripts/e2e-run.sh --vitest-task || return 1
     runner_exit 1 vitest-empty env DEVFLOW_GATE_WORKERS=2 EMPTY=1 ./scripts/e2e-run.sh --vitest-task || return 1
     runner_exit 0 vitest-allowed-empty env DEVFLOW_GATE_WORKERS=2 EMPTY=1 ALLOW_EMPTY=1 ./scripts/e2e-run.sh --vitest-task
