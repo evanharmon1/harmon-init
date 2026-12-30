@@ -266,8 +266,8 @@ EOF
     ln -s ../playwright/cli.js node_modules/.bin/playwright || return 1
     cat >bin/npx <<'EOF' || return 1
 #!/usr/bin/env bash
-if [ "$1" = --offline ] && [ "$2" = -c ]; then
-    PATH="$PWD/node_modules/.bin:$PATH" exec sh -c "$3"
+if [ "$1" = -c ]; then
+    npm_config_call="$2" PATH="$PWD/node_modules/.bin:$PATH" exec sh -c "$2"
 fi
 printf '%s\n' npx "$@" >>"$TEST_WORKER_ARGS"
 if [ "$1" = vitest ] && [ -n "${VITEST_MAX_WORKERS:-}" ]; then
@@ -370,20 +370,24 @@ test_installed_playwright() (
     ln -s "$deps" node_modules || return 1
     printf '#!/bin/sh\nexit 0\n' >../node_modules/.bin/ancestor-worker-fixture || return 1
     chmod +x ../node_modules/.bin/ancestor-worker-fixture || return 1
-    export npm_config_offline=true
+    unset npm_config_call NPM_CONFIG_CALL NPM_CONFIG_OFFLINE EXPECT_NPM_CALL
+    export npm_config_offline=false EXPECT_NPM_OFFLINE=false
 
     printf 'node-options=--require=./preload.cjs\n' >.npmrc || return 1
     cat >preload.cjs <<'EOF' || return 1
 if (process.argv[2] === 'test') {
+    const { strictEqual } = require('node:assert');
     const { execFileSync } = require('node:child_process');
     const { appendFileSync } = require('node:fs');
+    strictEqual(process.env.npm_config_call, process.env.EXPECT_NPM_CALL);
+    strictEqual(process.env.npm_config_offline, process.env.EXPECT_NPM_OFFLINE);
     execFileSync(process.execPath, ['-e', '']);
     appendFileSync('preload-ran', 'yes\n');
 }
 EOF
     cat >playwright.config.cjs <<'EOF' || return 1
 const { execFileSync } = require('node:child_process');
-execFileSync('playwright', ['--version']);
+execFileSync('npx', ['--no', 'playwright', '--version']);
 execFileSync('ancestor-worker-fixture');
 module.exports = { testMatch: 'workers.spec.cjs', workers: Number(process.env.PW_FIXTURE_WORKERS ?? 8) };
 EOF
@@ -396,7 +400,8 @@ test("name's profile -j1 @a11y", ({}, info) => {
 EOF
 
     runner_exit 0 playwright-config env DEVFLOW_GATE_WORKERS=4 PW_FIXTURE_WORKERS=1 EXPECT_WORKERS=1 ./scripts/e2e-run.sh --a11y-task || return 1
-    runner_exit 0 playwright-cli-low env DEVFLOW_GATE_WORKERS=4 EXPECT_WORKERS=1 ./scripts/e2e-run.sh --a11y-task -j1 --grep "name's profile" || return 1
+    runner_exit 0 playwright-cli-low env npm_config_call= EXPECT_NPM_CALL= npm_config_offline=true EXPECT_NPM_OFFLINE=true \
+        DEVFLOW_GATE_WORKERS=4 EXPECT_WORKERS=1 ./scripts/e2e-run.sh --a11y-task -j1 --grep "name's profile" || return 1
     runner_exit 0 playwright-cli-high env DEVFLOW_GATE_WORKERS=2 EXPECT_WORKERS=2 ./scripts/e2e-run.sh --a11y-task --workers 8 --grep -j1 || return 1
     runner_exit 1 playwright-failure env DEVFLOW_GATE_WORKERS=2 EXPECT_WORKERS=2 FORCE_FAILURE=1 ./scripts/e2e-run.sh --a11y-task || return 1
     runner_exit 1 playwright-empty env DEVFLOW_GATE_WORKERS=2 ./scripts/e2e-run.sh --a11y-task --grep 'no matching test' || return 1
@@ -427,15 +432,23 @@ EOF
     printf '#!/bin/sh\nexit 0\n' >node_modules/.bin/local-worker-fixture || return 1
     printf '#!/bin/sh\nexit 0\n' >../node_modules/.bin/ancestor-worker-fixture || return 1
     chmod +x node_modules/.bin/local-worker-fixture ../node_modules/.bin/ancestor-worker-fixture || return 1
-    export npm_config_offline=true
-    unset DEVFLOW_GATE_WORKERS VITEST_MAX_WORKERS
+    unset DEVFLOW_GATE_WORKERS VITEST_MAX_WORKERS npm_config_call NPM_CONFIG_CALL NPM_CONFIG_OFFLINE EXPECT_NPM_CALL
+    export npm_config_offline=false EXPECT_NPM_OFFLINE=false
 
+    cat >npm-env-fixture.mjs <<'EOF' || return 1
+import { strictEqual } from 'node:assert';
+strictEqual(process.env.npm_config_call, process.env.EXPECT_NPM_CALL);
+strictEqual(process.env.npm_config_offline, process.env.EXPECT_NPM_OFFLINE);
+EOF
     cat >vitest.config.mts <<'EOF' || return 1
+import './npm-env-fixture.mjs';
 import { execFileSync } from 'node:child_process';
+execFileSync('npx', ['--no', 'vitest', '--version']);
 execFileSync('local-worker-fixture');
 execFileSync('ancestor-worker-fixture');
 export default { test: {
     name: 'root',
+    setupFiles: ['npm-env-fixture.mjs'],
     teardownTimeout: 400,
     passWithNoTests: process.env.ALLOW_EMPTY === '1',
     include: [process.env.EMPTY ? 'missing.test.mjs' : 'root-*.test.mjs'],
@@ -505,7 +518,7 @@ EOF
     fi
     check_worker_slots 2 1,2 VITEST_MAX_WORKERS=8 || return 1
     check_worker_slots 3 1,2,3 VITEST_MAX_WORKERS=8 || return 1
-    check_worker_slots 2 1 LOWER=1 || return 1
+    check_worker_slots 2 1 LOWER=1 npm_config_call= EXPECT_NPM_CALL= npm_config_offline=true EXPECT_NPM_OFFLINE=true || return 1
     check_worker_slots 2 1,2 PROJECT_LIMITS=1 || return 1
     [ "$(cat lower-project)" = $'one\none' ] || return 1
     runner_exit 1 vitest-failure env DEVFLOW_GATE_WORKERS=2 FORCE_FAILURE=1 LINGER=1 ./scripts/e2e-run.sh --vitest-task || return 1
