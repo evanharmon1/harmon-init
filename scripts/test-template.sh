@@ -193,41 +193,42 @@ test_task_tiers() {
         fi
     }
 
-    cp Taskfile.yml Taskfile.original.yml
-    sed '/^      - task: test:e2e$/d' Taskfile.original.yml >Taskfile.yml
+    cp Taskfile.yml Taskfile.original.yml || return 1
+    sed '/^      - task: test:e2e$/d' Taskfile.original.yml >Taskfile.yml || return 1
     expect_tier_failure ci 'task ci does not reach test:e2e' || return 1
-    sed 's/--e2e-task /--a11y-task /' Taskfile.original.yml >Taskfile.yml
+    sed 's/--e2e-task /--a11y-task /' Taskfile.original.yml >Taskfile.yml || return 1
     expect_tier_failure ci 'task ci does not reach test:e2e' || return 1
 
     for mode in '' '--e2e-task --vitest-task' '--a11y-task --vitest-task'; do
-        sed "s/--vitest-task\$/$mode/" Taskfile.original.yml >Taskfile.yml
+        sed "s/--vitest-task\$/$mode/" Taskfile.original.yml >Taskfile.yml || return 1
         expect_tier_failure test 'task test reaches a browser test mode' || return 1
     done
-    sed 's/^      - task: check$/      - task: test:e2e/' Taskfile.original.yml >Taskfile.yml
+    sed 's/^      - task: check$/      - task: test:e2e/' Taskfile.original.yml >Taskfile.yml || return 1
     expect_tier_failure verify 'task verify reaches a browser test mode' || return 1
-    sed 's/^      - lint$/      - test:a11y/' Taskfile.original.yml >Taskfile.yml
+    sed 's/^      - lint$/      - test:a11y/' Taskfile.original.yml >Taskfile.yml || return 1
     expect_tier_failure check 'task check reaches a browser test mode' || return 1
-    sed 's/^      - task: check$/      - task: missing-check-for-tier-test/' Taskfile.original.yml >Taskfile.yml
+    sed 's/^      - task: check$/      - task: missing-check-for-tier-test/' Taskfile.original.yml >Taskfile.yml || return 1
     expect_tier_failure verify 'could not read the dry-run plan for task verify' || return 1
     mv Taskfile.original.yml Taskfile.yml
 }
 
 test_runner_workers() (
-    local_dest="$job_tmp/test-workers"
-    mkdir -p "$local_dest/scripts" "$local_dest/bin" "$local_dest/node_modules/.bin"
-    cp "$dest/Taskfile.yml" "$local_dest/"
-    cp "$dest/scripts/e2e-run.sh" "$dest/scripts/e2e-env-guard.sh" "$local_dest/scripts/"
-    if [ -d "$dest/taskfiles" ]; then cp -R "$dest/taskfiles" "$local_dest/"; fi
-    cd "$local_dest"
+    local_dest=$(mktemp -d "$job_tmp/test-workers.XXXXXX") || return 1
+    cd "$local_dest" || return 1
+    mkdir -p scripts bin node_modules/.bin || return 1
+    cp "$dest/Taskfile.yml" . || return 1
+    cp "$dest/scripts/e2e-run.sh" "$dest/scripts/e2e-env-guard.sh" scripts/ || return 1
+    if [ -d "$dest/taskfiles" ]; then cp -R "$dest/taskfiles" . || return 1; fi
     test_task_tiers || return 1
 
     # Check offline routing and ceiling application without runner dependencies.
-    mkdir -p node_modules/vitest node_modules/playwright/lib/common
-    cat >node_modules/vitest/package.json <<'EOF'
+    mkdir -p node_modules/vitest node_modules/playwright/lib/common || return 1
+    cat >node_modules/vitest/package.json <<'EOF' || return 1
 {"exports":{"./node":"./node.mjs"}}
 EOF
-    cat >node_modules/vitest/node.mjs <<'EOF'
+    cat >node_modules/vitest/node.mjs <<'EOF' || return 1
 import { appendFileSync } from 'node:fs';
+export const version = '4.1.12';
 export class TestsNotFoundError extends Error {}
 export async function createVitest() {
     const { default: { test: config } } = await import('../../vitest.config.js');
@@ -238,18 +239,18 @@ export async function createVitest() {
     };
 }
 EOF
-    printf '#!/bin/sh\nexit 0\n' >node_modules/.bin/vitest
-    cat >node_modules/playwright/package.json <<'EOF'
+    printf '#!/bin/sh\nexit 0\n' >node_modules/.bin/vitest || return 1
+    cat >node_modules/playwright/package.json <<'EOF' || return 1
 {"name":"playwright","exports":{"./package.json":"./package.json"}}
 EOF
-    cat >node_modules/playwright/lib/common/configLoader.js <<'EOF'
+    cat >node_modules/playwright/lib/common/configLoader.js <<'EOF' || return 1
 async function loadConfig() {
     const config = require(process.cwd() + '/playwright.config.cjs');
     return { config, configCLIOverrides: {}, projects: [] };
 }
 module.exports = { loadConfig, loadConfigFromFile: loadConfig };
 EOF
-    cat >node_modules/playwright/cli.js <<'EOF'
+    cat >node_modules/playwright/cli.js <<'EOF' || return 1
 #!/usr/bin/env node
 const { appendFileSync } = require('node:fs');
 async function main() {
@@ -263,22 +264,18 @@ async function main() {
 }
 main();
 EOF
-    ln -s ../playwright/cli.js node_modules/.bin/playwright
-    cat >bin/npx <<'EOF'
+    ln -s ../playwright/cli.js node_modules/.bin/playwright || return 1
+    cat >bin/npx <<'EOF' || return 1
 #!/usr/bin/env bash
-if [ "$1" = --offline ]; then
-    shift
-    export PATH="$PWD/node_modules/.bin:$PATH"
-    if [ "$1" = -c ]; then exec sh -c "$2"; fi
-    shift 2
-    exec "$@"
+if [ "$1" = --offline ] && [ "$2" = -c ]; then
+    PATH="$PWD/node_modules/.bin:$PATH" exec sh -c "$3"
 fi
 printf '%s\n' npx "$@" >>"$TEST_WORKER_ARGS"
 if [ "$1" = vitest ] && [ -n "${VITEST_MAX_WORKERS:-}" ]; then
     printf 'VITEST_MAX_WORKERS=%s\n' "$VITEST_MAX_WORKERS" >>"$TEST_WORKER_ARGS"
 fi
 EOF
-    chmod +x bin/npx node_modules/.bin/vitest node_modules/playwright/cli.js
+    chmod +x bin/npx node_modules/.bin/vitest node_modules/playwright/cli.js || return 1
     export PATH="$local_dest/bin:$PATH" TEST_WORKER_ARGS="$local_dest/argv"
     export PLAYWRIGHT_BROWSERS_PATH="$local_dest/browsers"
     unset VITEST_MAX_WORKERS
@@ -286,7 +283,7 @@ EOF
     check_runner_args() {
         local limit=$1 target=$2 expected=$3
         shift 3
-        : >"$TEST_WORKER_ARGS"
+        : >"$TEST_WORKER_ARGS" || return 1
         if ! (
             unset DEVFLOW_GATE_WORKERS
             if [ -n "$limit" ]; then export DEVFLOW_GATE_WORKERS="$limit"; fi
@@ -309,16 +306,16 @@ EOF
     check_runner_args 4 test:e2e '' || return 1
     check_runner_args 4 test:a11y '' || return 1
 
-    printf 'module.exports = { test: { maxWorkers: 8 } };\n' >vitest.config.js
-    printf 'module.exports = { workers: 8 };\n' >playwright.config.cjs
+    printf 'module.exports = { test: { maxWorkers: 8 } };\n' >vitest.config.js || return 1
+    printf 'module.exports = { workers: 8 };\n' >playwright.config.cjs || return 1
     export HARMON_NODE_TEST_TASK=a11y
-    printf 'HARMON_NODE_TEST_TASK=a11y\n' >.env.local
+    printf 'HARMON_NODE_TEST_TASK=a11y\n' >.env.local || return 1
     if DEVFLOW_GATE_WORKERS=4 task --color=false test:e2e -- --a11y-task; then
         echo 'test:e2e passed with an unconfigured environment guard' >&2
         return 1
     fi
     [ ! -s "$TEST_WORKER_ARGS" ] || return 1
-    printf '#!/usr/bin/env bash\nexit 0\n' >scripts/e2e-env-guard.sh
+    printf '#!/usr/bin/env bash\nexit 0\n' >scripts/e2e-env-guard.sh || return 1
 
     check_runner_args '' test $'npx\nvitest\nrun' || return 1
     VITEST_MAX_WORKERS=8 check_runner_args '' test $'npx\nvitest\nrun\nVITEST_MAX_WORKERS=8' || return 1
@@ -327,6 +324,8 @@ EOF
     check_runner_args '' test:e2e "$local_e2e"$'\n--project\nDesktop Chromium' -- --project 'Desktop Chromium' || return 1
     check_runner_args '' e2e-direct "$local_e2e" || return 1
     check_runner_args 3 test:e2e $'npx\nplaywright\ninstall\nplaywright workers=3\ntest\n--grep-invert\n@a11y\n--pass-with-no-tests' || return 1
+    local literal='a quote '\'' and $(exit 77)'
+    check_runner_args 3 e2e-direct $'npx\nplaywright\ninstall\nplaywright workers=3\ntest\n--grep-invert\n@a11y\n--pass-with-no-tests\n--grep\n'"$literal" --grep "$literal" || return 1
 
     export HARMON_NODE_TEST_TASK=e2e
     check_runner_args '' test:a11y $'playwright\ntest\n--grep\n@a11y' || return 1
@@ -337,7 +336,7 @@ EOF
         printf 'test:e2e did not reject a malformed gate worker count\n%s\n' "$invalid_output" >&2
         return 1
     fi
-    chmod -x node_modules/.bin/playwright
+    chmod -x node_modules/.bin/playwright || return 1
     check_runner_args 4 test:a11y ''
 )
 
@@ -351,63 +350,77 @@ test_installed_runners() (
         return 1
     fi
 
-    fixture="$job_tmp/installed-runners/project"
-    mkdir -p "$fixture/scripts" "$fixture/node_modules/.bin" "$fixture/../node_modules/.bin" \
-        "$fixture/../node_modules/@playwright/test"
-    cp "$dest/scripts/e2e-run.sh" "$fixture/scripts/"
-    cd "$fixture"
+    fixture=$(mktemp -d "$job_tmp/installed-runners.XXXXXX") || return 1
+    mkdir -p "$fixture/project/scripts" "$fixture/project/node_modules/.bin" "$fixture/node_modules/.bin" \
+        "$fixture/node_modules/@playwright/test" || return 1
+    cd "$fixture/project" || return 1
+    cp "$dest/scripts/e2e-run.sh" scripts/ || return 1
     # pnpm installs a shell shim beside the package symlink.
-    cat >node_modules/.bin/vitest <<'EOF'
+    cat >node_modules/.bin/vitest <<'EOF' || return 1
 #!/bin/sh
 exec node "$(dirname "$0")/../vitest/vitest.mjs" "$@"
 EOF
-    chmod +x node_modules/.bin/vitest
-    ln -s "$deps/.bin/playwright" node_modules/.bin/playwright
-    ln -s "$deps/vitest" node_modules/vitest
-    ln -s "$deps/playwright" node_modules/playwright
-    printf '{"name":"@playwright/test"}\n' >../node_modules/@playwright/test/package.json
-    printf '#!/bin/sh\nexit 0\n' >node_modules/.bin/local-worker-fixture
-    printf '#!/bin/sh\nexit 0\n' >../node_modules/.bin/ancestor-worker-fixture
-    chmod +x node_modules/.bin/local-worker-fixture ../node_modules/.bin/ancestor-worker-fixture
+    chmod +x node_modules/.bin/vitest || return 1
+    ln -s "$deps/.bin/playwright" node_modules/.bin/playwright || return 1
+    ln -s "$deps/vitest" node_modules/vitest || return 1
+    ln -s "$deps/playwright" node_modules/playwright || return 1
+    printf '{"name":"@playwright/test"}\n' >../node_modules/@playwright/test/package.json || return 1
+    printf '#!/bin/sh\nexit 0\n' >node_modules/.bin/local-worker-fixture || return 1
+    printf '#!/bin/sh\nexit 0\n' >../node_modules/.bin/ancestor-worker-fixture || return 1
+    chmod +x node_modules/.bin/local-worker-fixture ../node_modules/.bin/ancestor-worker-fixture || return 1
     export npm_config_offline=true
     unset DEVFLOW_GATE_WORKERS VITEST_MAX_WORKERS
 
-    cat >playwright.config.cjs <<'EOF'
+    printf 'node-options=--max-old-space-size=4096\n' >.npmrc || return 1
+    mkdir bin || return 1
+    cat >bin/cli.js <<'EOF' || return 1
+require('node:assert/strict').equal(process.env.NODE_OPTIONS, '--max-old-space-size=4096');
+EOF
+    cat >playwright.config.cjs <<'EOF' || return 1
 const { execFileSync } = require('node:child_process');
 execFileSync('local-worker-fixture');
 execFileSync('ancestor-worker-fixture');
+execFileSync(process.execPath, ['bin/cli.js', 'test']);
 module.exports = { testMatch: 'workers.spec.cjs', workers: Number(process.env.PW_FIXTURE_WORKERS ?? 8) };
 EOF
-    cat >workers.spec.cjs <<'EOF'
+    cat >workers.spec.cjs <<'EOF' || return 1
 const { test, expect } = require('playwright/test');
 test('grep value -j1 @a11y', ({}, info) => {
     expect(info.config.workers).toBe(Number(process.env.EXPECT_WORKERS));
     expect(process.env.FORCE_FAILURE).toBeUndefined();
 });
 EOF
-    cat >vitest.config.mts <<'EOF'
+    cat >vitest.config.mts <<'EOF' || return 1
 import { execFileSync } from 'node:child_process';
 execFileSync('local-worker-fixture');
 execFileSync('ancestor-worker-fixture');
 export default { test: {
+    name: 'root',
     teardownTimeout: 400,
     passWithNoTests: process.env.ALLOW_EMPTY === '1',
-    ...(process.env.EMPTY ? { include: ['missing.test.mjs'] } : { projects: [
-        { test: { name: 'zero', include: ['zero.test.mjs'], sequence: { groupOrder: 0 } } },
+    include: [process.env.EMPTY ? 'missing.test.mjs' : 'root-*.test.mjs'],
+    ...(process.env.LOWER ? { maxWorkers: 1, pool: 'forks', poolOptions: { threads: { maxThreads: 8 } } } : {}),
+    projects: process.env.EMPTY ? undefined : [
+        './vitest.config.mts',
+        { test: { name: 'peer', include: ['peer.test.mjs'] } },
         { test: { name: 'one', include: ['one.test.mjs'], sequence: { groupOrder: 1 } } },
-    ] }),
+    ],
     reporters: [{ onInit() { if (process.env.LINGER) setInterval(() => {}, 1000); } }],
 } };
 EOF
-    cat >zero.test.mjs <<'EOF'
+    cat >peer.test.mjs <<'EOF' || return 1
 import { appendFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 test('first group', () => {
     appendFileSync('project-order', 'zero\n');
+    appendFileSync('worker-slots', `${process.env.VITEST_POOL_ID}\n`);
     expect(process.env.FORCE_FAILURE).toBeUndefined();
 });
 EOF
-    cat >one.test.mjs <<'EOF'
+    for file in root-{1,2,3,4}.test.mjs; do
+        cp peer.test.mjs "$file" || return 1
+    done
+    cat >one.test.mjs <<'EOF' || return 1
 import { appendFileSync } from 'node:fs';
 import { test } from 'vitest';
 test('second group', () => appendFileSync('project-order', 'one\n'));
@@ -431,12 +444,28 @@ EOF
     runner_exit 1 playwright-empty env DEVFLOW_GATE_WORKERS=2 ./scripts/e2e-run.sh --a11y-task --grep 'no matching test' || return 1
     runner_exit 0 playwright-allowed-empty env DEVFLOW_GATE_WORKERS=2 ./scripts/e2e-run.sh --a11y-task --grep 'no matching test' --pass-with-no-tests || return 1
 
-    runner_exit 0 vitest-serial env DEVFLOW_GATE_WORKERS=1 LINGER=1 ./scripts/e2e-run.sh --vitest-task || return 1
-    if [ "$(cat project-order)" != $'zero\none' ] || ! grep -qF 'close timed out after 400ms' vitest-serial.log; then
-        cat project-order vitest-serial.log >&2
+    check_worker_slots() {
+        local limit=$1 expected=$2 actual
+        shift 2
+        : >project-order && : >worker-slots || return 1
+        runner_exit 0 "vitest-$limit-${expected//,/-}" env DEVFLOW_GATE_WORKERS="$limit" "$@" ./scripts/e2e-run.sh --vitest-task || return 1
+        actual=$(sort -nu worker-slots | paste -sd, -) || return 1
+        if [ "$actual" != "$expected" ] || [ "$(wc -l <worker-slots | tr -d '[:space:]')" != 5 ]; then
+            printf 'Vitest admission %s expected five files in slots %s, observed:\n' "$limit" "$expected" >&2
+            cat worker-slots >&2
+            return 1
+        fi
+    }
+
+    check_worker_slots 1 1 LINGER=1 || return 1
+    if [ "$(cat project-order)" != $'zero\nzero\nzero\nzero\nzero\none' ] || ! grep -qF 'close timed out after 400ms' vitest-1-1.log; then
+        cat project-order vitest-1-1.log >&2
         echo 'Vitest did not retain project order and bounded shutdown' >&2
         return 1
     fi
+    check_worker_slots 2 1,2 VITEST_MAX_WORKERS=8 || return 1
+    check_worker_slots 3 1,2,3 VITEST_MAX_WORKERS=8 || return 1
+    check_worker_slots 2 1 LOWER=1 || return 1
     runner_exit 1 vitest-failure env DEVFLOW_GATE_WORKERS=2 FORCE_FAILURE=1 LINGER=1 ./scripts/e2e-run.sh --vitest-task || return 1
     runner_exit 1 vitest-empty env DEVFLOW_GATE_WORKERS=2 EMPTY=1 ./scripts/e2e-run.sh --vitest-task || return 1
     runner_exit 0 vitest-allowed-empty env DEVFLOW_GATE_WORKERS=2 EMPTY=1 ALLOW_EMPTY=1 ./scripts/e2e-run.sh --vitest-task
