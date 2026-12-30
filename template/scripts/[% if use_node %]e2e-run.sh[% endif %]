@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# e2e-run.sh — run the Playwright end-to-end suite for `task test:e2e`.
+# e2e-run.sh — entry point for Vitest and both Playwright test tiers.
 #
-# In order:
+# The default e2e mode, in order:
 #   1. Skip cleanly when the app has no playwright.config.* yet, so a freshly
 #      scaffolded repo keeps `task ci` (and the blocking `e2e` CI job) green.
 #   2. Once a config exists, run the FAIL-CLOSED environment guard before
@@ -13,50 +13,110 @@
 #   4. Run the suite WITHOUT the @a11y specs: accessibility is its own,
 #      deliberately non-blocking tier (`task test:a11y`).
 #
-# This is the port-binding test tier (Playwright serves the app), which is why
-# it is kept out of `check`/`test`/`verify`. It does NOT build: `task ci` runs
+# The Playwright modes can bind ports, so they stay out of `check`, `test`,
+# and `verify`. The wrapper leaves builds to their caller: `task ci` runs
 # `build` earlier, and a direct run relies on the app's playwright.config.ts
 # `webServer`. See docs/architecture/tests.md.
-# The Vitest and accessibility tasks use dedicated modes with their own setup.
+# The Vitest and accessibility modes skip the e2e setup. Admitted runs use
+# the installed runners so worker ceilings can be applied after resolution.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-playwright_test() {
-    local limit=${DEVFLOW_GATE_WORKERS:-}
-    if [ -z "$limit" ]; then
-        exec "$@"
-    fi
+worker_limit=${DEVFLOW_GATE_WORKERS:-}
+if [ -n "$worker_limit" ] && ! [[ $worker_limit =~ ^[1-9][0-9]*$ ]]; then
+    echo 'DEVFLOW_GATE_WORKERS must be a positive integer' >&2
+    exit 2
+fi
 
-    # Playwright accepts both `--workers` and `-j`. Keep a lower CLI
-    # limit. Insert the cap as the last option so it wins over a higher one,
-    # including when the caller ends options with `--`.
-    local args=("$@") index requested='' insert_at=$#
-    for ((index = 0; index < $#; index++)); do
-        case "${args[index]}" in
-        --)
-            insert_at=$index
-            break
-            ;;
-        --workers | -j)
-            index=$((index + 1))
-            requested=${args[index]:-}
-            ;;
-        --workers=*) requested=${args[index]#*=} ;;
-        -j?*) requested=${args[index]#-j} ;;
-        esac
-    done
+capped_test() {
+    exec node --input-type=module -e "$(cat <<'JS'
+import { createRequire } from 'node:module';
+import { availableParallelism } from 'node:os';
+import { dirname, resolve } from 'node:path';
 
-    if [[ $requested =~ ^[0-9]{1,9}%$ ]]; then
-        local cpus
-        cpus=$(node -p 'require("node:os").cpus().length')
-        requested=$((10#${requested%\%} * cpus / 100))
-    fi
-    if [[ $requested =~ ^[0-9]{1,9}$ && $limit =~ ^[1-9][0-9]{0,8}$ ]] &&
-        ((10#$requested <= limit)); then
-        exec "$@"
-    fi
-    exec "${args[@]:0:insert_at}" "--workers=$limit" "${args[@]:insert_at}"
+const [runner, ...args] = process.argv.slice(1);
+const limit = Number(process.env.DEVFLOW_GATE_WORKERS);
+if (!Number.isSafeInteger(limit)) throw new Error('DEVFLOW_GATE_WORKERS must be a safe integer');
+// This inline bootstrap is for the runner process, not the workers it forks.
+process.execArgv = [];
+function cap(workers) {
+    if (!Number.isSafeInteger(workers) || workers < 1) {
+        throw new Error(`${runner} resolved an invalid worker count: ${workers}`);
+    }
+    return Math.min(workers, limit);
+}
+
+if (runner === 'vitest') {
+    // Use the same resolved project objects that the Vitest pools will use.
+    process.env.TEST = process.env.VITEST = 'true';
+    process.env.NODE_ENV ??= 'test';
+    const { createVitest, TestsNotFoundError } = await import('vitest/node');
+    const vitest = await createVitest('test', { run: true, watch: false });
+    try {
+        const configuredRootWorkers = vitest.config.maxWorkers;
+        const defaults = Math.max(1, availableParallelism() - 1);
+        const configs = new Set([vitest.config, ...vitest.projects.map(project => project.config)]);
+        for (const config of configs) {
+            // Vitest's browser pool uses a separate default of at most 12.
+            const inherited = config.browser?.enabled ? Math.min(defaults, 12) : configuredRootWorkers ?? defaults;
+            config.maxWorkers = cap(config.maxWorkers ?? inherited);
+        }
+        await vitest.start();
+    } catch (error) {
+        // The CLI handles this sentinel after Vitest has reported the outcome
+        // and set the exit code according to passWithNoTests.
+        if (!(error instanceof TestsNotFoundError)) throw error;
+    } finally {
+        await vitest.close();
+    }
+} else {
+    const require = createRequire(resolve('package.json'));
+    let fromPlaywright = require;
+    try {
+        fromPlaywright = createRequire(require.resolve('@playwright/test/package.json'));
+    } catch (error) {
+        if (error.code !== 'MODULE_NOT_FOUND') throw error;
+    }
+    const manifest = fromPlaywright.resolve('playwright/package.json');
+    const packageInfo = fromPlaywright(manifest);
+    const directory = dirname(manifest);
+
+    // Playwright has no public pre-scheduling worker hook. Wrap its config
+    // loader in this process, keeping its CLI parser and single config load.
+    // Newer releases export the loader through the common module.
+    const entry = resolve(directory, packageInfo.exports?.['./lib/common'] ?? 'lib/common/configLoader.js');
+    const api = fromPlaywright(entry);
+    const loader = api.configLoader ?? api;
+    const loadFromFile = loader.loadConfigFromFile ? 'loadConfigFromFile' : 'loadConfigFromFileRestartIfNeeded';
+    if (loadFromFile === 'loadConfigFromFileRestartIfNeeded' && !require('node:module').register) {
+        throw new Error('This Playwright version needs an in-process ESM loader to enforce DEVFLOW_GATE_WORKERS');
+    }
+    const bounded = { ...loader };
+    for (const method of ['loadConfig', loadFromFile]) {
+        if (typeof loader[method] !== 'function') throw new Error(`Unsupported Playwright config loader: ${method}`);
+        bounded[method] = async (...options) => {
+            const resolved = await loader[method](...options);
+            const workers = cap(resolved.config.workers);
+            resolved.config.workers = workers;
+            // Playwright gives this override to its worker processes. Copy it
+            // so a later UI config load still starts with the user's options.
+            resolved.configCLIOverrides = { ...resolved.configCLIOverrides, workers };
+            for (const project of resolved.projects) {
+                for (const config of [project, project.project]) {
+                    if (config.workers !== undefined) config.workers = cap(config.workers);
+                }
+            }
+            return resolved;
+        };
+    }
+    require.cache[entry].exports = api.configLoader ? { ...api, configLoader: bounded } : bounded;
+    const cli = resolve(directory, packageInfo.bin.playwright);
+    process.argv = [process.argv[0], cli, 'test', ...args];
+    fromPlaywright(cli);
+}
+JS
+    )" -- "$@"
 }
 
 # Taskfile callers supply the mode before any caller arguments.
@@ -66,13 +126,8 @@ case ${1:-} in
         echo "TODO: wire tests — scaffold the framework first (see docs/CHECKLIST.md and docs/architecture/tests.md)"
         exit 0
     fi
-    workers=${DEVFLOW_GATE_WORKERS:-}
-    # Vitest 4 gives VITEST_MAX_WORKERS precedence over the CLI flag.
-    if [ -n "$workers" ] && [ -n "${VITEST_MAX_WORKERS:-}" ]; then
-        workers=$(node -p 'Math.min(Number(process.env.DEVFLOW_GATE_WORKERS), Number.parseInt(process.env.VITEST_MAX_WORKERS) || Infinity)')
-        export VITEST_MAX_WORKERS="$workers"
-    fi
-    exec npx vitest run ${workers:+"--maxWorkers=$workers"}
+    if [ -n "$worker_limit" ]; then capped_test vitest; fi
+    exec npx vitest run
     ;;
 --a11y-task)
     shift
@@ -81,7 +136,8 @@ case ${1:-} in
     elif [ ! -x node_modules/.bin/playwright ]; then
         echo "test:a11y: deps not installed yet -- skipping (install deps; add @playwright/test + @axe-core/playwright as devDependencies if missing)"
     else
-        playwright_test node_modules/.bin/playwright test --grep @a11y "$@"
+        if [ -n "$worker_limit" ]; then capped_test playwright --grep @a11y "$@"; fi
+        exec node_modules/.bin/playwright test --grep @a11y "$@"
     fi
     exit
     ;;
@@ -136,4 +192,5 @@ fi
 # and Playwright treats "no tests found" as an error — wedging the blocking e2e
 # check for following the checklist. No e2e specs yet means nothing to gate on,
 # which is the same rule as every other skip-cleanly gate here.
-playwright_test npx playwright test --grep-invert @a11y --pass-with-no-tests "$@"
+if [ -n "$worker_limit" ]; then capped_test playwright --grep-invert @a11y --pass-with-no-tests "$@"; fi
+exec npx playwright test --grep-invert @a11y --pass-with-no-tests "$@"
