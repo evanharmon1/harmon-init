@@ -44,7 +44,7 @@ process.env.TEST = process.env.VITEST = 'true';
 process.env.NODE_ENV ??= 'test';
 
 const fromRunner = createRequire(realpathSync(process.argv[1]));
-const { createVitest, TestsNotFoundError, version } = await import(pathToFileURL(fromRunner.resolve('vitest/node')));
+const { createVitest, TestsNotFoundError } = await import(pathToFileURL(fromRunner.resolve('vitest/node')));
 const vitest = await createVitest('test', { run: true, watch: false });
 try {
     const root = vitest.config;
@@ -54,20 +54,24 @@ try {
     const rootWorkers = root.maxWorkers ?? defaults;
     const rootIsBrowser = root.browser?.enabled && projects.includes(root);
     const rootLimit = Math.min(root.maxWorkers ?? (rootIsBrowser ? browserDefault : defaults), limit);
-    const usesLegacyPools = Number(version.split('.')[0]) < 4;
+    const usesLegacyPools = Number(vitest.version.split('.')[0]) < 4;
 
     // Older Vitest reads overrides for the selected pools from the root config.
-    if (usesLegacyPools && root.fileParallelism !== false) {
+    if (usesLegacyPools) {
         const pools = new Set(projects.flatMap(config => config.browser?.enabled ? [] :
             [config.pool, ...(config.poolMatchGlobs ?? []).map(([, pool]) => pool)]));
+        const rootMin = root.minWorkers ?? defaults;
+        root.minWorkers = Math.min(rootMin, rootLimit);
         for (const pool of pools) {
-            const options = root.poolOptions?.[pool];
+            if (!['forks', 'vmForks', 'threads', 'vmThreads'].includes(pool)) continue;
+            const options = ((root.poolOptions ??= {})[pool] ??= {});
             const forks = pool === 'forks' || pool === 'vmForks';
-            if (forks ? options?.singleFork : options?.singleThread) continue;
-            const max = forks ? options?.maxForks : options?.maxThreads;
-            const min = pool === 'vmForks' ? max : forks ? options?.minForks : options?.minThreads;
-            if (max > limit || (min ?? root.minWorkers) > limit) {
-                throw new Error(`Vitest ${pool} pool options exceed DEVFLOW_GATE_WORKERS`);
+            const maxKey = forks ? 'maxForks' : 'maxThreads';
+            const minKey = forks ? 'minForks' : 'minThreads';
+            if (options[maxKey] != null) options[maxKey] = Math.min(options[maxKey], limit);
+            // vmForks uses maxForks as both bounds when that override exists.
+            if (pool !== 'vmForks') {
+                options[minKey] = Math.min(options[minKey] ?? rootMin, options[maxKey] ?? rootLimit);
             }
         }
     }
@@ -96,7 +100,9 @@ try {
         // Vitest moves explicit one-worker projects at order zero to the end.
         // Shift ordinary groups together and leave any existing tail in place.
         for (const config of ordered) {
-            config.sequence = { ...config.sequence, groupOrder: config.sequence.groupOrder + 1 };
+            if (config.sequence.groupOrder >= 0) {
+                config.sequence = { ...config.sequence, groupOrder: config.sequence.groupOrder + 1 };
+            }
         }
     }
     await vitest.start();
@@ -125,65 +131,77 @@ playwright_test() {
     fi
 
     shift
-    local hook args='' arg
-    # npm's -c takes a shell command, so keep each test argument a quoted word.
-    for arg in "$@"; do
-        args+=" '${arg//\'/\'\\\'\'}'"
-    done
-    hook=$(base64 <<'JS' | tr -d '\n'
-import { createRequire } from 'node:module';
-import { realpathSync } from 'node:fs';
+    local args
+    args=$(printf '%s\0' test "$@" | base64 | tr -d '\n')
+    DEVFLOW_PLAYWRIGHT_ARGS="$args" DEVFLOW_PLAYWRIGHT_RUN="$(cat <<'JS'
+import { spawnSync } from 'node:child_process';
+import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
-// The preload belongs to this CLI only. Restore npm's options before loading
-// config, launching a web server, or starting any worker processes.
-const saved = process.env.DEVFLOW_PLAYWRIGHT_NODE_OPTIONS;
-if (saved) process.env.NODE_OPTIONS = saved.slice(1);
-else delete process.env.NODE_OPTIONS;
-delete process.env.DEVFLOW_PLAYWRIGHT_NODE_OPTIONS;
-delete process.env.DEVFLOW_PLAYWRIGHT_HOOK;
+const bin = realpathSync(process.argv[1]);
+const script = readFileSync(bin, 'utf8');
+// npm links the CLI directly. pnpm records the same target in its shell shim.
+const target = script.match(/^# cmd-shim-target=([^\r\n]+)$/m)?.[1]
+    ?? script.match(/"\$basedir\/([^"]+)"\s+"\$@"/)?.[1];
+const cli = target ? resolve(dirname(bin), target) : bin;
+const args = Buffer.from(process.env.DEVFLOW_PLAYWRIGHT_ARGS, 'base64').toString().split('\0');
+args.pop();
+delete process.env.DEVFLOW_PLAYWRIGHT_ARGS;
+delete process.env.DEVFLOW_PLAYWRIGHT_RUN;
 
-const fromRunner = createRequire(realpathSync(process.argv[1]));
-const limit = Number(process.env.DEVFLOW_GATE_WORKERS);
-if (!Number.isSafeInteger(limit)) throw new Error('DEVFLOW_GATE_WORKERS must be a safe integer');
+// Use startup arguments only for this invocation. Neither npm nor Node
+// processes started by project code inherit a Playwright preload.
+const result = spawnSync(process.execPath, ['-e', '(' + startPlaywright + ')()', '--', cli, ...args], { stdio: 'inherit' });
+if (result.error) throw result.error;
+if (result.signal) process.kill(process.pid, result.signal);
+process.exitCode = result.status;
 
-// Cap the native CLI's resolved settings before it schedules tests.
-const manifest = fromRunner.resolve('playwright/package.json');
-const packageInfo = fromRunner(manifest);
-const entry = resolve(dirname(manifest), packageInfo.exports?.['./lib/common'] ?? 'lib/common/configLoader.js');
-const api = fromRunner(entry);
-const loader = api.configLoader ?? api;
-const loadFromFile = loader.loadConfigFromFile ? 'loadConfigFromFile' : 'loadConfigFromFileRestartIfNeeded';
-if (loadFromFile === 'loadConfigFromFileRestartIfNeeded' && !fromRunner('node:module').register) {
-    throw new Error('This Playwright version needs an in-process ESM loader to enforce DEVFLOW_GATE_WORKERS');
-}
-const bounded = { ...loader };
-const cap = workers => {
-    if (!Number.isSafeInteger(workers) || workers < 1) {
-        throw new Error(`playwright resolved an invalid worker count: ${workers}`);
+function startPlaywright() {
+    const { createRequire } = require('node:module');
+    const { dirname, resolve } = require('node:path');
+    const cli = process.argv[1];
+    const fromRunner = createRequire(cli);
+    const limit = Number(process.env.DEVFLOW_GATE_WORKERS);
+    if (!Number.isSafeInteger(limit)) throw new Error('DEVFLOW_GATE_WORKERS must be a safe integer');
+    process.execArgv = [];
+
+    // Cap the native CLI's resolved settings before it schedules tests.
+    const manifest = fromRunner.resolve('playwright/package.json');
+    const packageInfo = fromRunner(manifest);
+    const entry = resolve(dirname(manifest), packageInfo.exports?.['./lib/common'] ?? 'lib/common/configLoader.js');
+    const api = fromRunner(entry);
+    const loader = api.configLoader ?? api;
+    const loadFromFile = loader.loadConfigFromFile ? 'loadConfigFromFile' : 'loadConfigFromFileRestartIfNeeded';
+    if (loadFromFile === 'loadConfigFromFileRestartIfNeeded' && !fromRunner('node:module').register) {
+        throw new Error('This Playwright version needs an in-process ESM loader to enforce DEVFLOW_GATE_WORKERS');
     }
-    return Math.min(workers, limit);
-};
-for (const method of ['loadConfig', loadFromFile]) {
-    if (typeof loader[method] !== 'function') throw new Error(`Unsupported Playwright config loader: ${method}`);
-    bounded[method] = async (...options) => {
-        const resolved = await loader[method](...options);
-        const workers = cap(resolved.config.workers);
-        resolved.config.workers = workers;
-        resolved.configCLIOverrides = { ...resolved.configCLIOverrides, workers };
-        for (const project of resolved.projects) {
-            for (const config of [project, project.project]) {
-                if (config.workers !== undefined) config.workers = cap(config.workers);
-            }
+    const bounded = { ...loader };
+    const cap = workers => {
+        if (!Number.isSafeInteger(workers) || workers < 1) {
+            throw new Error(`playwright resolved an invalid worker count: ${workers}`);
         }
-        return resolved;
+        return Math.min(workers, limit);
     };
+    for (const method of ['loadConfig', loadFromFile]) {
+        if (typeof loader[method] !== 'function') throw new Error(`Unsupported Playwright config loader: ${method}`);
+        bounded[method] = async (...options) => {
+            const resolved = await loader[method](...options);
+            const workers = cap(resolved.config.workers);
+            resolved.config.workers = workers;
+            resolved.configCLIOverrides = { ...resolved.configCLIOverrides, workers };
+            for (const project of resolved.projects) {
+                for (const config of [project, project.project]) {
+                    if (config.workers !== undefined) config.workers = cap(config.workers);
+                }
+            }
+            return resolved;
+        };
+    }
+    fromRunner.cache[entry].exports = api.configLoader ? { ...api, configLoader: bounded } : bounded;
+    fromRunner(cli);
 }
-fromRunner.cache[entry].exports = api.configLoader ? { ...api, configLoader: bounded } : bounded;
 JS
-    )
-    DEVFLOW_PLAYWRIGHT_HOOK="data:text/javascript;base64,$hook" exec npx --offline -c \
-        'DEVFLOW_PLAYWRIGHT_NODE_OPTIONS=${NODE_OPTIONS+=${NODE_OPTIONS}} NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$DEVFLOW_PLAYWRIGHT_HOOK" exec playwright test'"$args"
+    )" exec npx --offline -c 'runner=$(command -v playwright) && exec node --input-type=module -e "$DEVFLOW_PLAYWRIGHT_RUN" -- "$runner"'
 }
 
 # Taskfile callers supply the mode before any caller arguments.
