@@ -227,14 +227,17 @@ test_runner_workers() (
 {"exports":{"./node":"./node.mjs"}}
 EOF
     cat >node_modules/vitest/node.mjs <<'EOF' || return 1
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 export class TestsNotFoundError extends Error {}
 export async function createVitest() {
     const { default: { test: config } } = await import('../../vitest.config.js');
     let closed = false;
     return {
         version: '4.1.12', config, projects: [],
-        start() { appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest workers=' + config.maxWorkers + '\n'); },
+        start() {
+            appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest workers=' + config.maxWorkers + '\n');
+            if (process.env.TEST_WORKER_STDIN) appendFileSync(process.env.TEST_WORKER_ARGS, readFileSync(0));
+        },
         close() { closed = true; },
         exit() { if (!closed) throw new Error('Vitest exited before closing'); },
     };
@@ -253,7 +256,7 @@ module.exports = { loadConfig, loadConfigFromFile: loadConfig };
 EOF
     cat >node_modules/playwright/cli.js <<'EOF' || return 1
 #!/usr/bin/env node
-const { appendFileSync } = require('node:fs');
+const { appendFileSync, readFileSync } = require('node:fs');
 async function main() {
     let label = 'playwright';
     if (process.env.DEVFLOW_GATE_WORKERS) {
@@ -262,6 +265,7 @@ async function main() {
         label += ' workers=' + config.workers;
     }
     appendFileSync(process.env.TEST_WORKER_ARGS, [label, ...process.argv.slice(2), ''].join('\n'));
+    if (process.env.TEST_WORKER_STDIN) appendFileSync(process.env.TEST_WORKER_ARGS, readFileSync(0));
 }
 main();
 EOF
@@ -288,11 +292,17 @@ EOF
         if ! (
             unset DEVFLOW_GATE_WORKERS
             if [ -n "$limit" ]; then export DEVFLOW_GATE_WORKERS="$limit"; fi
-            if [ "$target" = e2e-direct ]; then
+            case "$target" in
+            e2e-direct)
                 ./scripts/e2e-run.sh "$@"
-            else
+                ;;
+            --*)
+                ./scripts/e2e-run.sh "$target" "$@"
+                ;;
+            *)
                 task --color=false "$target" "$@"
-            fi
+                ;;
+            esac
         ); then
             return 1
         fi
@@ -331,6 +341,8 @@ EOF
     export HARMON_NODE_TEST_TASK=e2e
     check_runner_args '' test:a11y $'playwright\ntest\n--grep\n@a11y' || return 1
     check_runner_args 4 test:a11y $'playwright workers=4\ntest\n--grep\n@a11y' || return 1
+    TEST_WORKER_STDIN=1 check_runner_args 2 --vitest-task $'vitest workers=2\nrunner input' <<<"runner input" || return 1
+    TEST_WORKER_STDIN=1 check_runner_args 2 --a11y-task $'playwright workers=2\ntest\n--grep\n@a11y\nrunner input' <<<"runner input" || return 1
 
     if invalid_output=$(DEVFLOW_GATE_WORKERS=50% task --color=false test:e2e 2>&1) ||
         ! grep -qF 'DEVFLOW_GATE_WORKERS must be a positive integer' <<<"$invalid_output"; then
@@ -410,8 +422,7 @@ EOF
     runner_exit 0 playwright-allowed-empty env DEVFLOW_GATE_WORKERS=2 ./scripts/e2e-run.sh --a11y-task --grep 'no matching test' --pass-with-no-tests || return 1
     [ "$(wc -l <preload-ran | tr -d '[:space:]')" = 6 ] || return 1
 
-    # pnpm can record a shim target through the top-level @playwright/test
-    # symlink, with playwright available only from the physical package.
+    # Reproduce a relocated pnpm shim whose install-time path is stale.
     unlink node_modules || return 1
     mkdir -p node_modules/.bin node_modules/@playwright || return 1
     ln -s "$deps/@playwright/test" node_modules/@playwright/test || return 1
@@ -420,10 +431,12 @@ EOF
 basedir=$(dirname "$0")
 exec node "$basedir/../@playwright/test/cli.js" "$@"
 EOF
-    printf '# cmd-shim-target=%s/node_modules/@playwright/test/cli.js\n' "$PWD" >>node_modules/.bin/playwright || return 1
+    printf '# cmd-shim-target=%s/before-move/node_modules/@playwright/test/cli.js\n' "$fixture" >>node_modules/.bin/playwright || return 1
     chmod +x node_modules/.bin/playwright || return 1
-    unset NODE_PATH
-    runner_exit 0 playwright-logical-shim env DEVFLOW_GATE_WORKERS=2 EXPECT_WORKERS=2 ./scripts/e2e-run.sh --a11y-task
+    unset NODE_PATH DEVFLOW_GATE_WORKERS
+    runner_exit 0 playwright-relocated-native env PATH="$fixture/node_modules/.bin:$PATH" \
+        EXPECT_WORKERS=8 ./scripts/e2e-run.sh --a11y-task || return 1
+    runner_exit 0 playwright-relocated-admitted env DEVFLOW_GATE_WORKERS=2 EXPECT_WORKERS=2 ./scripts/e2e-run.sh --a11y-task
 )
 
 # Vitest is optional because the ordinary web fixtures do not install it.
