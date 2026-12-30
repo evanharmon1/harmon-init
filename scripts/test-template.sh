@@ -203,6 +203,10 @@ test_task_tiers() {
         sed "s/--vitest-task\$/$mode/" Taskfile.original.yml >Taskfile.yml
         expect_tier_failure test 'task test reaches a browser test mode' || return 1
     done
+    sed 's/^      - task: check$/      - task: test:e2e/' Taskfile.original.yml >Taskfile.yml
+    expect_tier_failure verify 'task verify reaches a browser test mode' || return 1
+    sed 's/^      - lint$/      - test:a11y/' Taskfile.original.yml >Taskfile.yml
+    expect_tier_failure check 'task check reaches a browser test mode' || return 1
     sed 's/^      - task: check$/      - task: missing-check-for-tier-test/' Taskfile.original.yml >Taskfile.yml
     expect_tier_failure verify 'could not read the dry-run plan for task verify' || return 1
     mv Taskfile.original.yml Taskfile.yml
@@ -218,7 +222,52 @@ test_runner_workers() (
     test_task_tiers || return 1
 
     # Exercise the rendered Taskfile and wrappers without installing packages,
-    # downloading browsers, or binding ports. Record the entire invocation.
+    # downloading browsers, or binding ports. The runner doubles expose the
+    # resolved configuration at the points where the runners schedule work.
+    mkdir -p node_modules/vitest node_modules/playwright/lib/common
+    cat >node_modules/vitest/package.json <<'EOF'
+{"exports":{"./node":"./node.mjs"}}
+EOF
+    cat >node_modules/vitest/node.mjs <<'EOF'
+import { appendFileSync } from 'node:fs';
+export class TestsNotFoundError extends Error {}
+export async function createVitest() {
+    const workers = process.env.VITEST_MAX_WORKERS || process.env.TEST_VITEST_WORKERS;
+    const config = { maxWorkers: workers && Number.parseInt(workers) };
+    const projects = [{ config: { maxWorkers: 8 } }, { config: { maxWorkers: 1 } }];
+    return {
+        config,
+        projects,
+        async start() {
+            const counts = [config.maxWorkers, ...projects.map(project => project.config.maxWorkers)];
+            appendFileSync(process.env.TEST_WORKER_ARGS, `vitest workers=${counts.join(',')}\n`);
+        },
+        async close() {},
+    };
+}
+EOF
+    cat >node_modules/playwright/package.json <<'EOF'
+{"bin":{"playwright":"cli.cjs"},"exports":{"./package.json":"./package.json"}}
+EOF
+    cat >node_modules/playwright/lib/common/configLoader.js <<'EOF'
+async function loadConfig() {
+    return {
+        config: { workers: Number(process.env.TEST_PLAYWRIGHT_WORKERS ?? 8) },
+        configCLIOverrides: {},
+        projects: [{ workers: 8, project: {} }, { project: { workers: 1 } }],
+    };
+}
+module.exports = { loadConfig, loadConfigFromFile: loadConfig };
+EOF
+    cat >node_modules/playwright/cli.cjs <<'EOF'
+const { appendFileSync } = require('node:fs');
+const { loadConfigFromFile } = require('./lib/common/configLoader');
+loadConfigFromFile().then(({ config, projects, configCLIOverrides }) => {
+    const counts = [config.workers, ...projects.map(p => p.workers ?? p.project.workers)];
+    if (configCLIOverrides.workers !== config.workers) throw new Error('worker processes did not receive the ceiling');
+    appendFileSync(process.env.TEST_WORKER_ARGS, [`playwright workers=${counts.join(',')}`, ...process.argv.slice(2), ''].join('\n'));
+});
+EOF
     cat >bin/npx <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' npx "$@" >>"$TEST_WORKER_ARGS"
@@ -242,7 +291,11 @@ EOF
         if ! (
             unset DEVFLOW_GATE_WORKERS
             if [ -n "$limit" ]; then export DEVFLOW_GATE_WORKERS="$limit"; fi
-            task --color=false "$target" "$@"
+            if [ "$target" = e2e-direct ]; then
+                ./scripts/e2e-run.sh "$@"
+            else
+                task --color=false "$target" "$@"
+            fi
         ); then
             return 1
         fi
@@ -268,22 +321,36 @@ EOF
     printf '#!/usr/bin/env bash\nexit 0\n' >scripts/e2e-env-guard.sh
 
     check_runner_args '' test $'npx\nvitest\nrun' || return 1
-    check_runner_args 4 test $'npx\nvitest\nrun\n--maxWorkers=4' || return 1
     VITEST_MAX_WORKERS=8 check_runner_args '' test $'npx\nvitest\nrun\nVITEST_MAX_WORKERS=8' || return 1
-    VITEST_MAX_WORKERS=8 check_runner_args 4 test $'npx\nvitest\nrun\n--maxWorkers=4\nVITEST_MAX_WORKERS=4' || return 1
-    VITEST_MAX_WORKERS=1 check_runner_args 4 test $'npx\nvitest\nrun\n--maxWorkers=1\nVITEST_MAX_WORKERS=1' || return 1
+    TEST_VITEST_WORKERS=1 check_runner_args 4 test 'vitest workers=1,4,1' || return 1
+    TEST_VITEST_WORKERS=8 check_runner_args 2 test 'vitest workers=2,2,1' || return 1
+    VITEST_MAX_WORKERS=50% check_runner_args 1 test 'vitest workers=1,1,1' || return 1
 
     local_e2e=$'npx\nplaywright\ninstall\nnpx\nplaywright\ntest\n--grep-invert\n@a11y\n--pass-with-no-tests'
     check_runner_args '' test:e2e "$local_e2e"$'\n--project\nDesktop Chromium' -- --project 'Desktop Chromium' || return 1
-    check_runner_args 4 test:e2e "$local_e2e"$'\n--workers=4' || return 1
-    check_runner_args 4 test:e2e "$local_e2e"$'\n-j\n1' -- -j 1 || return 1
-    check_runner_args 4 test:e2e "$local_e2e"$'\n--a11y-task\n--workers=8\n--workers=4\n--\n--fixture' -- --a11y-task --workers=8 -- --fixture || return 1
+    install_trace=$'npx\nplaywright\ninstall\n'
+    e2e_args=$'\ntest\n--grep-invert\n@a11y\n--pass-with-no-tests'
+    TEST_PLAYWRIGHT_WORKERS=1 check_runner_args 4 test:e2e "${install_trace}playwright workers=1,4,1${e2e_args}" || return 1
+    check_runner_args 2 test:e2e "${install_trace}playwright workers=2,2,1${e2e_args}"$'\n--workers=8\n--grep\n-j1' -- --workers=8 --grep -j1 || return 1
+    check_runner_args 1 e2e-direct "${install_trace}playwright workers=1,1,1${e2e_args}"$'\n--\n--fixture' -- --fixture || return 1
 
     export HARMON_NODE_TEST_TASK=e2e
-    local_a11y=$'playwright\ntest\n--grep\n@a11y'
-    check_runner_args '' test:a11y "$local_a11y" || return 1
-    check_runner_args 4 test:a11y "$local_a11y"$'\n--workers=4' || return 1
-    check_runner_args 4 test:a11y "$local_a11y"$'\n--workers=1' -- --workers=1 || return 1
+    a11y_args=$'\ntest\n--grep\n@a11y'
+    check_runner_args '' test:a11y "playwright${a11y_args}" || return 1
+    check_runner_args 2 test:a11y "playwright workers=2,2,1${a11y_args}"$'\n--workers\n8' -- --workers 8 || return 1
+    TEST_PLAYWRIGHT_WORKERS=1 check_runner_args 4 test:a11y "playwright workers=1,4,1${a11y_args}"$'\n-j1' -- -j1 || return 1
+
+    expect_worker_failure() {
+        local limit=$1 target=$2 expected=$3 output
+        if output=$(DEVFLOW_GATE_WORKERS="$limit" task --color=false "$target" 2>&1) || ! grep -qF -- "$expected" <<<"$output"; then
+            printf 'task %s should fail with %s\n%s\n' "$target" "$expected" "$output" >&2
+            return 1
+        fi
+    }
+    expect_worker_failure 50% test:e2e 'DEVFLOW_GATE_WORKERS must be a positive integer' || return 1
+    TEST_PLAYWRIGHT_WORKERS=0 expect_worker_failure 2 test:e2e 'playwright resolved an invalid worker count: 0' || return 1
+    VITEST_MAX_WORKERS=-2 expect_worker_failure 4 test 'vitest resolved an invalid worker count: -2' || return 1
+
     chmod -x node_modules/.bin/playwright
     check_runner_args 4 test:a11y ''
 )
@@ -755,9 +822,20 @@ if [ "$validation_scope" = test-workers ] || { [ "$profile" = web ] && [ "$valid
         echo 'test-workers needs a Node profile (web, webapp, full, or meta)' >&2
         exit 2
     fi
-    run_quiet test-workers test_runner_workers || exit 1
-    echo 'Rendered test runner arguments and task tier checks passed'
-    if [ "$validation_scope" = test-workers ]; then exit 0; fi
+    if have task && have node; then
+        if run_quiet test-workers test_runner_workers; then
+            echo 'Rendered test runner arguments, worker ceilings and task tier checks passed'
+        else
+            fail=1
+        fi
+    elif [ "$validation_scope" = test-workers ]; then
+        echo 'test-workers requires task and node' >&2
+        exit 1
+    else
+        have task || required task 'worker ceiling tests' || fail=1
+        have node || required node 'worker ceiling tests' || fail=1
+    fi
+    if [ "$validation_scope" = test-workers ]; then exit "$fail"; fi
 fi
 
 if [ "$profile" = "full" ]; then
