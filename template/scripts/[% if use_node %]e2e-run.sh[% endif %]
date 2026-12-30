@@ -160,7 +160,8 @@ const script = readFileSync(bin, 'utf8');
 // npm links the CLI directly. pnpm records the same target in its shell shim.
 const target = script.match(/^# cmd-shim-target=([^\r\n]+)$/m)?.[1]
     ?? script.match(/"\$basedir\/([^"]+)"\s+"\$@"/)?.[1];
-const cli = target ? resolve(dirname(bin), target) : bin;
+// Use the physical CLI for dependency resolution and execution.
+const cli = target ? realpathSync(resolve(dirname(bin), target)) : bin;
 const args = Buffer.from(process.env.DEVFLOW_PLAYWRIGHT_ARGS, 'base64').toString().split('\0');
 args.pop();
 delete process.env.DEVFLOW_PLAYWRIGHT_ARGS;

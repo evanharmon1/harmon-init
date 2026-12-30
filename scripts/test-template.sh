@@ -408,7 +408,22 @@ EOF
     runner_exit 1 playwright-failure env DEVFLOW_GATE_WORKERS=2 EXPECT_WORKERS=2 FORCE_FAILURE=1 ./scripts/e2e-run.sh --a11y-task || return 1
     runner_exit 1 playwright-empty env DEVFLOW_GATE_WORKERS=2 ./scripts/e2e-run.sh --a11y-task --grep 'no matching test' || return 1
     runner_exit 0 playwright-allowed-empty env DEVFLOW_GATE_WORKERS=2 ./scripts/e2e-run.sh --a11y-task --grep 'no matching test' --pass-with-no-tests || return 1
-    [ "$(wc -l <preload-ran | tr -d '[:space:]')" = 6 ]
+    [ "$(wc -l <preload-ran | tr -d '[:space:]')" = 6 ] || return 1
+
+    # pnpm can record a shim target through the top-level @playwright/test
+    # symlink, with playwright available only from the physical package.
+    unlink node_modules || return 1
+    mkdir -p node_modules/.bin node_modules/@playwright || return 1
+    ln -s "$deps/@playwright/test" node_modules/@playwright/test || return 1
+    cat >node_modules/.bin/playwright <<'EOF' || return 1
+#!/bin/sh
+basedir=$(dirname "$0")
+exec node "$basedir/../@playwright/test/cli.js" "$@"
+EOF
+    printf '# cmd-shim-target=%s/node_modules/@playwright/test/cli.js\n' "$PWD" >>node_modules/.bin/playwright || return 1
+    chmod +x node_modules/.bin/playwright || return 1
+    unset NODE_PATH
+    runner_exit 0 playwright-logical-shim env DEVFLOW_GATE_WORKERS=2 EXPECT_WORKERS=2 ./scripts/e2e-run.sh --a11y-task
 )
 
 # Vitest is optional because the ordinary web fixtures do not install it.
