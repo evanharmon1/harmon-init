@@ -252,6 +252,10 @@ export async function startVitest(_mode, _filters, _options, { plugins }, { pack
         const maxima = Object.values(config.test.poolOptions).map(pool => pool.maxThreads ?? pool.maxForks);
         appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest pool maxima=' + maxima.join(',') + '\n');
     }
+    if (config.reportProjectMaxima) {
+        const maxima = vitest.projects.map(project => project.config.maxWorkers ?? 'unset');
+        appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest project maxima=' + maxima.join(',') + '\n');
+    }
     if (process.env.TEST_WORKER_STDIN) appendFileSync(process.env.TEST_WORKER_ARGS, readFileSync(0));
     return vitest;
 }
@@ -354,12 +358,23 @@ EOF
     export HARMON_NODE_TEST_TASK=e2e
     check_runner_args '' test:a11y $'playwright\ntest\n--grep\n@a11y' || return 1
     check_runner_args 4 test:a11y $'playwright workers=4\ntest\n--grep\n@a11y' || return 1
-    cat >worker-tty.cjs <<'EOF' || return 1
-if (process.argv[1]?.endsWith('/vitest')) process.stdout.isTTY = true;
+    cat >worker-preload.cjs <<'EOF' || return 1
+const { deepStrictEqual } = require('node:assert/strict');
+if (process.argv[1]?.endsWith('/vitest')) {
+    deepStrictEqual(process.argv.slice(2), ['run']);
+    process.stdout.isTTY = true;
+    if (process.env.TEST_BROWSER_CPUS) {
+        require('node:os').availableParallelism = () => Number(process.env.TEST_BROWSER_CPUS);
+        require('node:module').syncBuiltinESMExports();
+    }
+} else if (process.argv[1]?.endsWith('/playwright')) {
+    deepStrictEqual(process.argv.slice(2), []);
+}
 EOF
-    NODE_OPTIONS="--require=./worker-tty.cjs" TEST_WORKER_STDIN=1 \
+    NODE_OPTIONS="--require=./worker-preload.cjs" TEST_WORKER_STDIN=1 \
         check_runner_args 2 --vitest-task $'vitest workers=2\nrunner input' <<<"runner input" || return 1
-    TEST_WORKER_STDIN=1 check_runner_args 2 --a11y-task $'playwright workers=2\ntest\n--grep\n@a11y\nrunner input' <<<"runner input" || return 1
+    NODE_OPTIONS="--require=./worker-preload.cjs" TEST_WORKER_STDIN=1 \
+        check_runner_args 2 --a11y-task $'playwright workers=2\ntest\n--grep\n@a11y\nrunner input' <<<"runner input" || return 1
 
     if invalid_output=$(DEVFLOW_GATE_WORKERS=50% task --color=false test:e2e 2>&1) ||
         ! grep -qF 'DEVFLOW_GATE_WORKERS must be a positive integer' <<<"$invalid_output"; then
@@ -396,7 +411,29 @@ EOF
     TEST_POOL_SELECTION=globs TEST_POOL_MAX=8 check_runner_args 2 test $'vitest workers=2\nvitest pool maxima=2,2,2,2' || return 1
     TEST_POOL_SELECTION=globs TEST_POOL_MAX=1 check_runner_args 2 test $'vitest workers=2\nvitest pool maxima=1,1,1,1' || return 1
     TEST_POOL_SELECTION=browser TEST_POOL_MAX=8 check_runner_args 2 test $'vitest workers=2\nvitest pool maxima=8,8,8,8' || return 1
-    TEST_POOL_SELECTION=node TEST_POOL_MAX=8 check_runner_args 2 test $'vitest workers=2\nvitest pool maxima=8,2,8,8'
+    TEST_POOL_SELECTION=node TEST_POOL_MAX=8 check_runner_args 2 test $'vitest workers=2\nvitest pool maxima=8,2,8,8' || return 1
+
+    cat >vitest.config.js <<'EOF' || return 1
+const workerLimit = value => value ? { maxWorkers: Number(value) } : {};
+module.exports = {
+    version: process.env.TEST_VITEST_VERSION,
+    reportProjectMaxima: true,
+    test: workerLimit(process.env.TEST_ROOT_WORKERS),
+    projects: [{ config: {
+        browser: { enabled: true },
+        ...workerLimit(process.env.TEST_BROWSER_WORKERS),
+    } }],
+};
+EOF
+    export NODE_OPTIONS="--require=./worker-preload.cjs" TEST_BROWSER_CPUS=28
+    unset TEST_ROOT_WORKERS TEST_BROWSER_WORKERS
+    TEST_VITEST_VERSION=3.2.6 check_runner_args 12 --vitest-task $'vitest workers=12\nvitest project maxima=12' || return 1
+    TEST_VITEST_VERSION=3.2.6 check_runner_args 14 --vitest-task $'vitest workers=14\nvitest project maxima=14' || return 1
+    TEST_VITEST_VERSION=3.2.6 TEST_BROWSER_WORKERS=1 \
+        check_runner_args 14 --vitest-task $'vitest workers=14\nvitest project maxima=1' || return 1
+    TEST_VITEST_VERSION=3.2.6 TEST_ROOT_WORKERS=8 \
+        check_runner_args 14 --vitest-task $'vitest workers=8\nvitest project maxima=14' || return 1
+    TEST_VITEST_VERSION=4.1.12 check_runner_args 14 --vitest-task $'vitest workers=14\nvitest project maxima=unset'
 )
 
 runner_exit() {
@@ -638,6 +675,24 @@ EOF
         if ! grep -F 'MISSING DEPENDENCY' "vitest-missing-env-${limit:-native}.log" |
             grep -qF 'vitest-environment-devflow-missing-fixture'; then
             cat "vitest-missing-env-${limit:-native}.log" >&2
+            return 1
+        fi
+    done
+
+    cat >vitest.config.mts <<'EOF' || return 1
+export default { test: {
+    include: process.argv.includes('run') ? ['node-only.test.mjs', 'integration.test.mjs'] : ['node-only.test.mjs'],
+} };
+EOF
+    cat >integration.test.mjs <<'EOF' || return 1
+import { test } from 'vitest';
+test('integration selected by run argv', () => { throw new Error('run argv integration sentinel'); });
+EOF
+    for limit in '' 2; do
+        local log="vitest-run-argv-${limit:-native}"
+        runner_exit 1 "$log" env DEVFLOW_GATE_WORKERS="$limit" ./scripts/e2e-run.sh --vitest-task || return 1
+        if ! grep -qF 'run argv integration sentinel' "$log.log"; then
+            cat "$log.log" >&2
             return 1
         fi
     done
