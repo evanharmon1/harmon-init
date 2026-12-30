@@ -42,9 +42,12 @@ run_with_npm_path() {
             unset npm_config_call
         fi
         runner=$(command -v "$DEVFLOW_RUNNER") || exit
+        set -- "$runner"
+        # Make the Vitest subcommand visible even to Node preloads.
+        if [ "$DEVFLOW_RUNNER" = vitest ]; then set -- "$@" run; fi
         script=$DEVFLOW_RUNNER_SCRIPT
         unset DEVFLOW_NPM_CALL DEVFLOW_RUNNER DEVFLOW_RUNNER_SCRIPT
-        exec node --input-type=module -e "$script" -- "$runner"
+        exec node --input-type=module -e "$script" -- "$@"
     ' 3<&-
 }
 
@@ -81,12 +84,12 @@ packageInstaller.ensureInstalled = (...args) => withoutTerminal(() => ensureInst
 function capWorkers(vitest) {
     const root = vitest.config;
     const projects = vitest.projects.map(project => project.config);
+    const usesLegacyPools = Number(vitest.version.split('.')[0]) < 4;
     const defaults = Math.max(1, availableParallelism() - 1);
-    const browserDefault = Math.min(defaults, 12);
+    const browserDefault = usesLegacyPools ? defaults : Math.min(defaults, 12);
     const rootWorkers = root.maxWorkers ?? defaults;
     const rootIsBrowser = root.browser?.enabled && projects.includes(root);
     const rootLimit = Math.min(root.maxWorkers ?? (rootIsBrowser ? browserDefault : defaults), limit);
-    const usesLegacyPools = Number(vitest.version.split('.')[0]) < 4;
 
     // Older Vitest reads pool overrides from the root and matches globs
     // before falling back to a project's default pool.
@@ -128,7 +131,8 @@ function capWorkers(vitest) {
             // not move order-zero projects to Vitest's explicit serial group.
             delete config.maxWorkers;
         } else {
-            config.maxWorkers = browser && config.maxWorkers == null ? rootLimit : limit;
+            // Legacy browser pools read the cloned project's limit directly.
+            config.maxWorkers = !usesLegacyPools && browser && config.maxWorkers == null ? rootLimit : limit;
         }
     }
     if (!usesLegacyPools && ordered.some(isSerialTail)) {
