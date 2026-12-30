@@ -210,7 +210,13 @@ the file but cannot lock out an editor during the final rename.
 Use a terminal with Python 3.10+, an authenticated GitHub CLI supporting
 `gh attestation verify` with `--source-digest` and `--signer-workflow`,
 `openssl` with CMS support and trusted CA roots, and room for both Linux
-binaries (about 800 MB for 19.8.14).
+binaries (about 800 MB for 19.8.14). The helper rejects advertised sizes
+above 1 GiB per binary or 8 MiB per verification file before downloading.
+
+The GitHub attestation binds the manifest to the release commit and upstream
+workflow. Separately, OpenSSL verifies the CMS signature against your trusted
+roots. The helper checks the signer’s organization, code signing and digital
+signature usages. It does not pin a publisher key.
 
 1. Run `task deps:oh-my-pi:prepare -- 19.8.14`, replacing the example with
    the newer stable version from the dashboard. Use digits and dots without

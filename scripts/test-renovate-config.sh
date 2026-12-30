@@ -302,7 +302,8 @@ try {
     assert.equal(omp.minimumReleaseAge, '3 days');
     assert.equal(omp.commitMessageSuffix, '(manual verification required)');
     const notes = omp.prBodyNotes.join(' ');
-    for (const text of ['provenance', 'omp-linux-x64', 'omp-linux-arm64', 'OH_MY_PI_SHA256_AMD64',
+    for (const text of ['task deps:oh-my-pi:prepare', 'If verification fails, stop',
+                        'provenance', 'omp-linux-x64', 'omp-linux-arm64', 'OH_MY_PI_SHA256_AMD64',
                         'OH_MY_PI_SHA256_ARM64', '# verified-for:', 'task lint:oh-my-pi-pin']) {
         assert.ok(notes.includes(text), `missing oh-my-pi instructions for ${text}`);
     }

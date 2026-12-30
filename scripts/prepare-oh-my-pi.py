@@ -96,6 +96,11 @@ def release_metadata(tag):
     assets = [a for a in release["assets"] if a["name"] in names]
     if len(assets) != len(names) or {a["name"] for a in assets} != names:
         raise ValueError("missing or duplicate release assets")
+    for asset in assets:
+        # Reject unexpectedly large uploads before invoking gh release download.
+        limit = 8 if asset["name"].startswith(MANIFEST) else 1024
+        if not 0 < asset["size"] <= limit * 1024 * 1024:
+            raise ValueError(f"unexpected advertised size for {asset['name']} (limit {limit} MiB)")
     return sorted(({k: a[k] for k in ("name", "id", "size", "digest")} for a in assets),
                   key=lambda asset: asset["name"])
 

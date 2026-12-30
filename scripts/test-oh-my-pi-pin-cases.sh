@@ -78,7 +78,7 @@ expect_pass match
 expect_output match "18.2.6"
 [ "$elapsed" -lt 5 ] || fail "match: guard took ${elapsed}s (budget: under 5s)"
 
-echo "==> OH_MY_PI_VERSION bumped past the verified-for marker -> fails fast, names the manual procedure"
+echo "==> OH_MY_PI_VERSION bumped past the verified-for marker -> fails fast, names the verification procedure"
 new_repo mismatch
 write_dockerfile 18.3.0 18.2.6
 start="$(date +%s)"
@@ -88,6 +88,7 @@ expect_fail mismatch
 expect_output mismatch "18.3.0"
 expect_output mismatch "18.2.6"
 expect_output mismatch "task deps:oh-my-pi:prepare -- 18.3.0"
+expect_output mismatch "If verification fails, stop"
 expect_output mismatch "Read the release notes and provenance"
 expect_output mismatch "sha256sum each binary asset (not the source archives)"
 expect_output mismatch "https://github.com/can1357/oh-my-pi/releases/download/v18.3.0/omp-linux-x64"

@@ -172,6 +172,14 @@ class PrepareTest(unittest.TestCase):
             self.reject()
         self.prompt.assert_not_called()
 
+    def test_oversized_assets_stop_before_download(self):
+        for asset in self.release["assets"]:
+            size = 1025 if asset["name"].startswith("omp-linux") else 9
+            with patch.dict(asset, size=size * 1024 * 1024):
+                with self.assertRaisesRegex(ValueError, "advertised size"):
+                    omp.release_metadata("v2.0.0")
+        self.prompt.assert_not_called()
+
     def test_binary_and_manifest_errors(self):
         for bad in ({"size": 1}, {"digest": "sha256:" + "0" * 64}):
             with patch.dict(self.release["assets"][1], bad):

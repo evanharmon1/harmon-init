@@ -47,13 +47,13 @@ oh-my-pi-pin: OH_MY_PI_VERSION (${version}) has moved past the hand-verified rel
 oh-my-pi ships unsigned release binaries, so OH_MY_PI_SHA256_AMD64/ARM64 are
 intentionally not Renovate-managed. On a fresh branch from main, run
   task deps:oh-my-pi:prepare -- ${version}
-to verify the release and review both pins together. For manual verification:
-  1. Read the release notes and provenance: https://github.com/can1357/oh-my-pi/releases/tag/v${version}
-  2. Download and sha256sum each binary asset (not the source archives):
-       https://github.com/can1357/oh-my-pi/releases/download/v${version}/omp-linux-x64   (amd64)
-       https://github.com/can1357/oh-my-pi/releases/download/v${version}/omp-linux-arm64 (arm64)
-  3. Update OH_MY_PI_SHA256_AMD64 / OH_MY_PI_SHA256_ARM64 in ${dockerfile}
-     and move the '# verified-for: ${verified}' marker to '# verified-for: ${version}'
+Read the release notes and provenance: https://github.com/can1357/oh-my-pi/releases/tag/v${version}
+The helper verifies the GitHub attestation and signed checksum manifest.
+It will download and sha256sum each binary asset (not the source archives):
+  https://github.com/can1357/oh-my-pi/releases/download/v${version}/omp-linux-x64   (amd64)
+  https://github.com/can1357/oh-my-pi/releases/download/v${version}/omp-linux-arm64 (arm64)
+If verification fails, stop. Do not move the marker by hand.
+After approval, review both hashes and '# verified-for: ${version}' in ${dockerfile}.
 EOF
     exit 1
 fi
