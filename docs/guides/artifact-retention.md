@@ -51,14 +51,14 @@ an artifact checklist.
 
 ### Lighthouse and failed runs
 
-The [pinned Lighthouse action](https://github.com/treosh/lighthouse-ci-action/blob/f7fbad214a576787230bb9581f4137bc3cbef008/action.yml)
-has no retention input. Its
-[artifact helper](https://github.com/treosh/lighthouse-ci-action/blob/f7fbad214a576787230bb9581f4137bc3cbef008/src/utils/artifacts.js)
-uploads without retention options. Set `uploadArtifacts: false` and use the
-explicit bounded upload instead. Keep the same action/config, assertions,
-`temporaryPublicStorage`, outputs and comment integration. Temporary public
-Lighthouse storage supplies existing report links; it is a separate service with
-its own lifetime, not a substitute for the retained Actions diagnostics.
+The [build workflow template](../../template/.github/workflows/build.yml.jinja)
+pins `treosh/lighthouse-ci-action` in the `lighthouse` job. When reviewing a
+pin update, check `action.yml` and `src/utils/artifacts.js` at that commit.
+The action’s built-in upload has no retention setting, so keep
+`uploadArtifacts: false` and upload the report in a separate step with explicit
+retention. Preserve the audit assertions, configuration, outputs, PR comment
+and `temporaryPublicStorage` setting. Temporary public storage provides report
+links and has its own lifetime. Keep the Actions diagnostics independently.
 
 Both report upload steps use `!cancelled()` and require files. Playwright also
 requires the detected config. These guards run after a failed test/audit when
