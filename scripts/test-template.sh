@@ -155,6 +155,59 @@ run_quiet() {
     return "$rq_status"
 }
 
+check_task_tier() {
+    local tier=$1 plan
+    if ! plan=$(task --color=false --dry "$tier" 2>&1); then
+        printf 'could not read the dry-run plan for task %s\n%s\n' "$tier" "$plan" >&2
+        return 1
+    fi
+
+    if [ "$tier" = ci ]; then
+        grep -qE '^task: \[test:e2e\] \./scripts/e2e-run\.sh --e2e-task[[:blank:]]*$' <<<"$plan" || {
+            echo 'task ci does not reach test:e2e — the port-binding tier would gate nothing' >&2
+            return 1
+        }
+        return 0
+    fi
+
+    # Exempt only the exact Vitest command. A bare wrapper call defaults to
+    # e2e, and either Playwright mode can bind a port.
+    plan=$(sed '/^task: \[test\] \.\/scripts\/e2e-run\.sh --vitest-task[[:blank:]]*$/d' <<<"$plan") || return 1
+    if grep -qF -- 'scripts/e2e-run.sh' <<<"$plan"; then
+        printf 'task %s reaches a browser test mode — the port-free tier must not serve the app\n' "$tier" >&2
+        return 1
+    fi
+}
+
+test_task_tiers() {
+    local tier mode
+    for tier in ci verify check test; do
+        check_task_tier "$tier" || return 1
+    done
+
+    expect_tier_failure() {
+        local tier=$1 expected=$2 output
+        if output=$(check_task_tier "$tier" 2>&1) || ! grep -qF -- "$expected" <<<"$output"; then
+            printf 'task %s mutation should fail with %s\n%s\n' "$tier" "$expected" "$output" >&2
+            return 1
+        fi
+    }
+
+    cp Taskfile.yml Taskfile.original.yml
+    sed '/^      - task: test:e2e$/d' Taskfile.original.yml >Taskfile.yml
+    expect_tier_failure ci 'task ci does not reach test:e2e' || return 1
+    sed 's/--e2e-task /--a11y-task /' Taskfile.original.yml >Taskfile.yml
+    expect_tier_failure ci 'task ci does not reach test:e2e' || return 1
+
+    for mode in '' '--e2e-task --vitest-task' '--a11y-task --vitest-task'; do
+        sed "s/--vitest-task\$/$mode/" Taskfile.original.yml >Taskfile.yml
+        expect_tier_failure test 'task test reaches a browser test mode' || return 1
+    done
+    sed 's/^      - task: check$/      - task: missing-check-for-tier-test/' Taskfile.original.yml >Taskfile.yml
+    expect_tier_failure verify 'could not read the dry-run plan for task verify' || return 1
+    mv Taskfile.original.yml Taskfile.yml
+}
+
 test_runner_workers() (
     local_dest="$job_tmp/test-workers"
     mkdir -p "$local_dest/scripts" "$local_dest/bin" "$local_dest/node_modules/.bin"
@@ -162,6 +215,7 @@ test_runner_workers() (
     cp "$dest/scripts/e2e-run.sh" "$dest/scripts/e2e-env-guard.sh" "$local_dest/scripts/"
     if [ -d "$dest/taskfiles" ]; then cp -R "$dest/taskfiles" "$local_dest/"; fi
     cd "$local_dest"
+    test_task_tiers || return 1
 
     # Exercise the rendered Taskfile and wrappers without installing packages,
     # downloading browsers, or binding ports. Record the entire invocation.
@@ -702,7 +756,7 @@ if [ "$validation_scope" = test-workers ] || { [ "$profile" = web ] && [ "$valid
         exit 2
     fi
     run_quiet test-workers test_runner_workers || exit 1
-    echo 'Rendered test runner arguments passed'
+    echo 'Rendered test runner arguments and task tier checks passed'
     if [ "$validation_scope" = test-workers ]; then exit 0; fi
 fi
 
@@ -4585,13 +4639,8 @@ if [ -f prettier.config.cjs ]; then # use_node profiles (web-astro / web-app)
     fi
     rm -f playwright.config.ts
     if have task; then
-        # e2e is reachable from `ci` and NOT from verify/check/test.
-        grep -qF -- 'scripts/e2e-run.sh' <<<"$(task --color=false --dry ci 2>&1 || true)" ||
-            err "task ci does not reach test:e2e — the port-binding tier would gate nothing"
-        for portfree in verify check test; do
-            ! grep -qF -- 'scripts/e2e-run.sh' \
-                <<<"$(task --color=false --dry "$portfree" 2>&1 || true)" ||
-                err "task ${portfree} reaches test:e2e — the port-free tier must not serve the app"
+        for tier in ci verify check test; do
+            check_task_tier "$tier" || fail=1
         done
     else
         required task "task tier reachability" || fail=1
