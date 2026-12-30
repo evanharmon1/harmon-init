@@ -228,12 +228,11 @@ test_runner_workers() (
 EOF
     cat >node_modules/vitest/node.mjs <<'EOF' || return 1
 import { appendFileSync } from 'node:fs';
-export const version = '4.1.12';
 export class TestsNotFoundError extends Error {}
 export async function createVitest() {
     const { default: { test: config } } = await import('../../vitest.config.js');
     return {
-        config, projects: [],
+        version: '4.1.12', config, projects: [],
         start() { appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest workers=' + config.maxWorkers + '\n'); },
         exit() {},
     };
@@ -340,19 +339,82 @@ EOF
     check_runner_args 4 test:a11y ''
 )
 
-# Use already-installed runners when supplied. These probes never install
-# packages or browsers, and the fixtures do not bind a port.
-test_installed_runners() (
+runner_exit() {
+    local expected=$1 label=$2 status=0
+    shift 2
+    if [ -n "$timeout_bin" ]; then
+        "$timeout_bin" 15s "$@" >"$label.log" 2>&1 || status=$?
+    else
+        "$@" >"$label.log" 2>&1 || status=$?
+    fi
+    if [ "$status" -ne "$expected" ]; then
+        cat "$label.log" >&2
+        printf '%s exited %s, expected %s\n' "$label" "$status" "$expected" >&2
+        return 1
+    fi
+}
+
+# Use the web-app fixture's installed dependencies without installing browsers.
+test_installed_playwright() (
     local deps fixture
-    deps=$(cd "$TEST_RUNNER_NODE_MODULES" && pwd) || return 1
-    if [ -z "$timeout_bin" ] || [ ! -x "$deps/.bin/vitest" ] || [ ! -x "$deps/.bin/playwright" ]; then
-        echo 'Installed worker tests need timeout and local Vitest and Playwright executables' >&2
+    deps=$(cd "$1" && pwd) || return 1
+    if [ ! -x "$deps/.bin/playwright" ] || [ ! -f "$deps/@playwright/test/package.json" ]; then
+        echo 'Installed Playwright tests need the local @playwright/test package' >&2
         return 1
     fi
 
-    fixture=$(mktemp -d "$job_tmp/installed-runners.XXXXXX") || return 1
-    mkdir -p "$fixture/project/scripts" "$fixture/project/node_modules/.bin" "$fixture/node_modules/.bin" \
-        "$fixture/node_modules/@playwright/test" || return 1
+    fixture=$(mktemp -d "$job_tmp/installed-playwright.XXXXXX") || return 1
+    mkdir -p "$fixture/project/scripts" "$fixture/node_modules/.bin" || return 1
+    cd "$fixture/project" || return 1
+    cp "$dest/scripts/e2e-run.sh" scripts/ || return 1
+    ln -s "$deps" node_modules || return 1
+    printf '#!/bin/sh\nexit 0\n' >../node_modules/.bin/ancestor-worker-fixture || return 1
+    chmod +x ../node_modules/.bin/ancestor-worker-fixture || return 1
+    export npm_config_offline=true
+
+    printf 'node-options=--require=./preload.cjs\n' >.npmrc || return 1
+    cat >preload.cjs <<'EOF' || return 1
+if (process.argv[2] === 'test') {
+    const { execFileSync } = require('node:child_process');
+    const { appendFileSync } = require('node:fs');
+    execFileSync(process.execPath, ['-e', '']);
+    appendFileSync('preload-ran', 'yes\n');
+}
+EOF
+    cat >playwright.config.cjs <<'EOF' || return 1
+const { execFileSync } = require('node:child_process');
+execFileSync('playwright', ['--version']);
+execFileSync('ancestor-worker-fixture');
+module.exports = { testMatch: 'workers.spec.cjs', workers: Number(process.env.PW_FIXTURE_WORKERS ?? 8) };
+EOF
+    cat >workers.spec.cjs <<'EOF' || return 1
+const { test, expect } = require('@playwright/test');
+test("name's profile -j1 @a11y", ({}, info) => {
+    expect(info.config.workers).toBe(Number(process.env.EXPECT_WORKERS));
+    expect(process.env.FORCE_FAILURE).toBeUndefined();
+});
+EOF
+
+    runner_exit 0 playwright-config env DEVFLOW_GATE_WORKERS=4 PW_FIXTURE_WORKERS=1 EXPECT_WORKERS=1 ./scripts/e2e-run.sh --a11y-task || return 1
+    runner_exit 0 playwright-cli-low env DEVFLOW_GATE_WORKERS=4 EXPECT_WORKERS=1 ./scripts/e2e-run.sh --a11y-task -j1 --grep "name's profile" || return 1
+    runner_exit 0 playwright-cli-high env DEVFLOW_GATE_WORKERS=2 EXPECT_WORKERS=2 ./scripts/e2e-run.sh --a11y-task --workers 8 --grep -j1 || return 1
+    runner_exit 1 playwright-failure env DEVFLOW_GATE_WORKERS=2 EXPECT_WORKERS=2 FORCE_FAILURE=1 ./scripts/e2e-run.sh --a11y-task || return 1
+    runner_exit 1 playwright-empty env DEVFLOW_GATE_WORKERS=2 ./scripts/e2e-run.sh --a11y-task --grep 'no matching test' || return 1
+    runner_exit 0 playwright-allowed-empty env DEVFLOW_GATE_WORKERS=2 ./scripts/e2e-run.sh --a11y-task --grep 'no matching test' --pass-with-no-tests || return 1
+    [ "$(wc -l <preload-ran | tr -d '[:space:]')" = 6 ]
+)
+
+# Vitest is optional because the ordinary web fixtures do not install it.
+test_installed_vitest() (
+    local deps fixture
+    deps=$(cd "$1" && pwd) || return 1
+    if [ -z "$timeout_bin" ] || [ ! -x "$deps/.bin/vitest" ]; then
+        echo 'Installed Vitest tests need timeout and a local Vitest executable' >&2
+        return 1
+    fi
+
+    fixture=$(mktemp -d "$job_tmp/installed-vitest.XXXXXX") || return 1
+    mkdir -p "$fixture/project/scripts" "$fixture/project/node_modules/.bin" "$fixture/node_modules/.bin" || return 1
     cd "$fixture/project" || return 1
     cp "$dest/scripts/e2e-run.sh" scripts/ || return 1
     # pnpm installs a shell shim beside the package symlink.
@@ -361,35 +423,13 @@ test_installed_runners() (
 exec node "$(dirname "$0")/../vitest/vitest.mjs" "$@"
 EOF
     chmod +x node_modules/.bin/vitest || return 1
-    ln -s "$deps/.bin/playwright" node_modules/.bin/playwright || return 1
     ln -s "$deps/vitest" node_modules/vitest || return 1
-    ln -s "$deps/playwright" node_modules/playwright || return 1
-    printf '{"name":"@playwright/test"}\n' >../node_modules/@playwright/test/package.json || return 1
     printf '#!/bin/sh\nexit 0\n' >node_modules/.bin/local-worker-fixture || return 1
     printf '#!/bin/sh\nexit 0\n' >../node_modules/.bin/ancestor-worker-fixture || return 1
     chmod +x node_modules/.bin/local-worker-fixture ../node_modules/.bin/ancestor-worker-fixture || return 1
     export npm_config_offline=true
     unset DEVFLOW_GATE_WORKERS VITEST_MAX_WORKERS
 
-    printf 'node-options=--max-old-space-size=4096\n' >.npmrc || return 1
-    mkdir bin || return 1
-    cat >bin/cli.js <<'EOF' || return 1
-require('node:assert/strict').equal(process.env.NODE_OPTIONS, '--max-old-space-size=4096');
-EOF
-    cat >playwright.config.cjs <<'EOF' || return 1
-const { execFileSync } = require('node:child_process');
-execFileSync('local-worker-fixture');
-execFileSync('ancestor-worker-fixture');
-execFileSync(process.execPath, ['bin/cli.js', 'test']);
-module.exports = { testMatch: 'workers.spec.cjs', workers: Number(process.env.PW_FIXTURE_WORKERS ?? 8) };
-EOF
-    cat >workers.spec.cjs <<'EOF' || return 1
-const { test, expect } = require('playwright/test');
-test('grep value -j1 @a11y', ({}, info) => {
-    expect(info.config.workers).toBe(Number(process.env.EXPECT_WORKERS));
-    expect(process.env.FORCE_FAILURE).toBeUndefined();
-});
-EOF
     cat >vitest.config.mts <<'EOF' || return 1
 import { execFileSync } from 'node:child_process';
 execFileSync('local-worker-fixture');
@@ -400,10 +440,15 @@ export default { test: {
     passWithNoTests: process.env.ALLOW_EMPTY === '1',
     include: [process.env.EMPTY ? 'missing.test.mjs' : 'root-*.test.mjs'],
     ...(process.env.LOWER ? { maxWorkers: 1, pool: 'forks', poolOptions: { threads: { maxThreads: 8 } } } : {}),
+    ...(process.env.PROJECT_LIMITS ? { maxWorkers: 8 } : {}),
     projects: process.env.EMPTY ? undefined : [
         './vitest.config.mts',
-        { test: { name: 'peer', include: ['peer.test.mjs'] } },
+        { test: { name: 'peer', include: ['peer.test.mjs'], ...(process.env.PROJECT_LIMITS ? { maxWorkers: 8 } : {}) } },
         { test: { name: 'one', include: ['one.test.mjs'], sequence: { groupOrder: 1 } } },
+        { test: { name: 'negative', include: ['negative.test.mjs'], sequence: { groupOrder: -1 }, maxWorkers: 1 } },
+        ...(process.env.PROJECT_LIMITS ? [
+            { test: { name: 'lower', include: ['lower-*.test.mjs'], sequence: { groupOrder: 2 }, maxWorkers: 1 } },
+        ] : []),
     ],
     reporters: [{ onInit() { if (process.env.LINGER) setInterval(() => {}, 1000); } }],
 } };
@@ -425,24 +470,19 @@ import { appendFileSync } from 'node:fs';
 import { test } from 'vitest';
 test('second group', () => appendFileSync('project-order', 'one\n'));
 EOF
-
-    runner_exit() {
-        local expected=$1 label=$2 status=0
-        shift 2
-        "$timeout_bin" 15s "$@" >"$label.log" 2>&1 || status=$?
-        if [ "$status" -ne "$expected" ]; then
-            cat "$label.log" >&2
-            printf '%s exited %s, expected %s\n' "$label" "$status" "$expected" >&2
-            return 1
-        fi
-    }
-
-    runner_exit 0 playwright-config env DEVFLOW_GATE_WORKERS=4 PW_FIXTURE_WORKERS=1 EXPECT_WORKERS=1 ./scripts/e2e-run.sh --a11y-task || return 1
-    runner_exit 0 playwright-cli-low env DEVFLOW_GATE_WORKERS=4 EXPECT_WORKERS=1 ./scripts/e2e-run.sh --a11y-task -j1 || return 1
-    runner_exit 0 playwright-cli-high env DEVFLOW_GATE_WORKERS=2 EXPECT_WORKERS=2 ./scripts/e2e-run.sh --a11y-task --workers 8 --grep -j1 || return 1
-    runner_exit 1 playwright-failure env DEVFLOW_GATE_WORKERS=2 EXPECT_WORKERS=2 FORCE_FAILURE=1 ./scripts/e2e-run.sh --a11y-task || return 1
-    runner_exit 1 playwright-empty env DEVFLOW_GATE_WORKERS=2 ./scripts/e2e-run.sh --a11y-task --grep 'no matching test' || return 1
-    runner_exit 0 playwright-allowed-empty env DEVFLOW_GATE_WORKERS=2 ./scripts/e2e-run.sh --a11y-task --grep 'no matching test' --pass-with-no-tests || return 1
+    cat >negative.test.mjs <<'EOF' || return 1
+import { test } from 'vitest';
+test('negative order stays unscheduled', () => { throw new Error('negative group was scheduled'); });
+EOF
+    cat >lower-1.test.mjs <<'EOF' || return 1
+import { appendFileSync } from 'node:fs';
+import { expect, test } from 'vitest';
+test('lower explicit project limit', () => {
+    expect(process.env.VITEST_POOL_ID).toBe('1');
+    appendFileSync('lower-project', 'one\n');
+});
+EOF
+    cp lower-1.test.mjs lower-2.test.mjs || return 1
 
     check_worker_slots() {
         local limit=$1 expected=$2 actual
@@ -466,6 +506,8 @@ EOF
     check_worker_slots 2 1,2 VITEST_MAX_WORKERS=8 || return 1
     check_worker_slots 3 1,2,3 VITEST_MAX_WORKERS=8 || return 1
     check_worker_slots 2 1 LOWER=1 || return 1
+    check_worker_slots 2 1,2 PROJECT_LIMITS=1 || return 1
+    [ "$(cat lower-project)" = $'one\none' ] || return 1
     runner_exit 1 vitest-failure env DEVFLOW_GATE_WORKERS=2 FORCE_FAILURE=1 LINGER=1 ./scripts/e2e-run.sh --vitest-task || return 1
     runner_exit 1 vitest-empty env DEVFLOW_GATE_WORKERS=2 EMPTY=1 ./scripts/e2e-run.sh --vitest-task || return 1
     runner_exit 0 vitest-allowed-empty env DEVFLOW_GATE_WORKERS=2 EMPTY=1 ALLOW_EMPTY=1 ./scripts/e2e-run.sh --vitest-task
@@ -945,10 +987,22 @@ if [ "$validation_scope" = test-workers ] || { [ "$profile" = web ] && [ "$valid
             fail=1
         fi
         if [ -n "${TEST_RUNNER_NODE_MODULES:-}" ]; then
-            if run_quiet test-installed-runners test_installed_runners; then
-                echo 'Installed runner worker ceiling and lifecycle checks passed'
-            else
-                fail=1
+            if [ ! -x "$TEST_RUNNER_NODE_MODULES/.bin/vitest" ] && [ ! -x "$TEST_RUNNER_NODE_MODULES/.bin/playwright" ]; then
+                err 'TEST_RUNNER_NODE_MODULES needs an installed Vitest or Playwright executable'
+            fi
+            if [ -x "$TEST_RUNNER_NODE_MODULES/.bin/vitest" ]; then
+                if run_quiet test-installed-vitest test_installed_vitest "$TEST_RUNNER_NODE_MODULES"; then
+                    echo 'Installed Vitest worker ceiling and lifecycle checks passed'
+                else
+                    fail=1
+                fi
+            fi
+            if [ -x "$TEST_RUNNER_NODE_MODULES/.bin/playwright" ]; then
+                if run_quiet test-installed-playwright test_installed_playwright "$TEST_RUNNER_NODE_MODULES"; then
+                    echo 'Installed Playwright worker ceiling and lifecycle checks passed'
+                else
+                    fail=1
+                fi
             fi
         fi
     elif [ "$validation_scope" = test-workers ]; then
@@ -5372,6 +5426,11 @@ if [ "$profile" = "webapp" ] && [ -f eslint.config.js ]; then
         cp -R "$repo_root/tests/fixtures/web-app/." .
         pnpm install --silent >/dev/null 2>&1 || true
         bin="node_modules/.bin"
+        if run_quiet test-webapp-playwright test_installed_playwright "$PWD/node_modules"; then
+            echo 'web-app: installed Playwright worker ceiling and lifecycle checks passed'
+        else
+            err "web-app fixture: Playwright worker ceiling tests failed"
+        fi
         if [ ! -x "$bin/eslint" ] || [ ! -x "$bin/tsc" ]; then
             err "web-app fixture: install did not provide the toolchain (see tests/fixtures/web-app/package.json)"
         elif ! "$bin/eslint" . >/dev/null 2>&1; then
