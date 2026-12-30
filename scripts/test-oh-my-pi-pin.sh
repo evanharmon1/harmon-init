@@ -40,6 +40,13 @@ if [ -z "$verified" ]; then
     exit 1
 fi
 
+# Only print stable versions from the Dockerfile in copyable commands and URLs.
+stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+if ! [[ "$version" =~ $stable && "$verified" =~ $stable ]]; then
+    echo "oh-my-pi-pin: expected X.Y.Z for OH_MY_PI_VERSION and its marker. See docs/architecture/devcontainer-image.md." >&2
+    exit 1
+fi
+
 if [ "$version" != "$verified" ]; then
     cat >&2 <<EOF
 oh-my-pi-pin: OH_MY_PI_VERSION (${version}) has moved past the hand-verified release (${verified}) in ${dockerfile}.
