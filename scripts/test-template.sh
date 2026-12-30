@@ -241,13 +241,17 @@ export async function startVitest(_mode, _filters, _options, { plugins }, { pack
     await packageInstaller.ensureInstalled();
     let closed = false;
     const vitest = {
-        version: '4.1.12', config: config.test, projects: [],
+        version: config.version ?? '4.1.12', config: config.test, projects: config.projects ?? [],
         shouldKeepServer() { return false; },
         close() { closed = true; },
         exit() { if (!closed) throw new Error('Vitest exited before closing'); },
     };
     new config.test.sequence.sequencer(vitest);
     appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest workers=' + config.test.maxWorkers + '\n');
+    if (config.test.poolOptions) {
+        const maxima = Object.values(config.test.poolOptions).map(pool => pool.maxThreads ?? pool.maxForks);
+        appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest pool maxima=' + maxima.join(',') + '\n');
+    }
     if (process.env.TEST_WORKER_STDIN) appendFileSync(process.env.TEST_WORKER_ARGS, readFileSync(0));
     return vitest;
 }
@@ -363,7 +367,36 @@ EOF
         return 1
     fi
     chmod -x node_modules/.bin/playwright || return 1
-    check_runner_args 4 test:a11y ''
+    check_runner_args 4 test:a11y '' || return 1
+
+    cat >vitest.config.js <<'EOF' || return 1
+const maximum = Number(process.env.TEST_POOL_MAX);
+const selection = process.env.TEST_POOL_SELECTION;
+module.exports = {
+    version: '3.2.6',
+    test: {
+        maxWorkers: 8,
+        poolOptions: {
+            threads: { maxThreads: maximum },
+            forks: { maxForks: maximum },
+            vmThreads: { maxThreads: maximum },
+            vmForks: { maxForks: maximum },
+        },
+    },
+    projects: [{ config: {
+        pool: 'forks',
+        browser: { enabled: selection !== 'node' },
+        poolMatchGlobs: selection === 'globs' ? [
+            ['threads/**', 'threads'], ['forks/**', 'forks'],
+            ['vmThreads/**', 'vmThreads'], ['vmForks/**', 'vmForks'],
+        ] : [],
+    } }],
+};
+EOF
+    TEST_POOL_SELECTION=globs TEST_POOL_MAX=8 check_runner_args 2 test $'vitest workers=2\nvitest pool maxima=2,2,2,2' || return 1
+    TEST_POOL_SELECTION=globs TEST_POOL_MAX=1 check_runner_args 2 test $'vitest workers=2\nvitest pool maxima=1,1,1,1' || return 1
+    TEST_POOL_SELECTION=browser TEST_POOL_MAX=8 check_runner_args 2 test $'vitest workers=2\nvitest pool maxima=8,8,8,8' || return 1
+    TEST_POOL_SELECTION=node TEST_POOL_MAX=8 check_runner_args 2 test $'vitest workers=2\nvitest pool maxima=8,2,8,8'
 )
 
 runner_exit() {

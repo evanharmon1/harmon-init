@@ -88,10 +88,13 @@ function capWorkers(vitest) {
     const rootLimit = Math.min(root.maxWorkers ?? (rootIsBrowser ? browserDefault : defaults), limit);
     const usesLegacyPools = Number(vitest.version.split('.')[0]) < 4;
 
-    // Older Vitest reads overrides for the selected pools from the root config.
+    // Older Vitest reads pool overrides from the root and matches globs
+    // before falling back to a project's default pool.
     if (usesLegacyPools) {
-        const pools = new Set(projects.flatMap(config => config.browser?.enabled ? [] :
-            [config.pool, ...(config.poolMatchGlobs ?? []).map(([, pool]) => pool)]));
+        const pools = new Set(projects.flatMap(config => [
+            ...(config.poolMatchGlobs ?? []).map(([, pool]) => pool),
+            ...(config.browser?.enabled ? [] : [config.pool]),
+        ]));
         const rootMin = root.minWorkers ?? defaults;
         root.minWorkers = Math.min(rootMin, rootLimit);
         for (const pool of pools) {
