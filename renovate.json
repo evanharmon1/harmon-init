@@ -158,13 +158,15 @@
       "groupName": "Devcontainer"
     },
     {
-      "description": "Keep Oh My Pi's manually verified Linux binaries out of the shared devcontainer batch.",
+      "description": "List oh-my-pi updates on the Dependency Dashboard. Leave the box unchecked and run task deps:oh-my-pi:prepare on a fresh branch so the first commit includes the reviewed hashes.",
       "matchFileNames": ["images/devcontainer/Dockerfile"],
       "matchPackageNames": ["can1357/oh-my-pi"],
+      "dependencyDashboardApproval": true,
+      "dependencyDashboardCategory": "Manual verification (leave unchecked, run task deps:oh-my-pi:prepare)",
       "groupName": null,
       "commitMessageSuffix": "(manual verification required)",
       "prBodyNotes": [
-        "**Manual verification required before the image build.** Review [release notes and provenance](https://github.com/can1357/oh-my-pi/releases) for the proposed version. Download the official Linux binaries, not the source archives. Compute SHA-256 for `omp-linux-x64` → `OH_MY_PI_SHA256_AMD64` and `omp-linux-arm64` → `OH_MY_PI_SHA256_ARM64`.",
+        "**Manual verification required before the image build.** Run `task deps:oh-my-pi:prepare -- X.Y.Z` on a fresh branch from main. Review [release notes and provenance](https://github.com/can1357/oh-my-pi/releases) for the proposed version. Download the official Linux binaries, not the source archives. Compute SHA-256 for `omp-linux-x64` → `OH_MY_PI_SHA256_AMD64` and `omp-linux-arm64` → `OH_MY_PI_SHA256_ARM64`.",
         "In `images/devcontainer/Dockerfile`, update both hashes and set `# verified-for:` above the amd64 hash to the exact `OH_MY_PI_VERSION`. Run `task lint:oh-my-pi-pin` and commit the reviewed pins together. A version-only change fails before Docker starts."
       ]
     },

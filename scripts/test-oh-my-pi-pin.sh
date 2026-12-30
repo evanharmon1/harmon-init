@@ -45,7 +45,9 @@ if [ "$version" != "$verified" ]; then
 oh-my-pi-pin: OH_MY_PI_VERSION (${version}) has moved past the hand-verified release (${verified}) in ${dockerfile}.
 
 oh-my-pi ships unsigned release binaries, so OH_MY_PI_SHA256_AMD64/ARM64 are
-intentionally not Renovate-managed. Before merging this bump:
+intentionally not Renovate-managed. On a fresh branch from main, run
+  task deps:oh-my-pi:prepare -- ${version}
+to verify the release and review both pins together. For manual verification:
   1. Read the release notes and provenance: https://github.com/can1357/oh-my-pi/releases/tag/v${version}
   2. Download and sha256sum each binary asset (not the source archives):
        https://github.com/can1357/oh-my-pi/releases/download/v${version}/omp-linux-x64   (amd64)

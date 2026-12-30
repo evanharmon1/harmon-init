@@ -87,6 +87,7 @@ elapsed=$(($(date +%s) - start))
 expect_fail mismatch
 expect_output mismatch "18.3.0"
 expect_output mismatch "18.2.6"
+expect_output mismatch "task deps:oh-my-pi:prepare -- 18.3.0"
 expect_output mismatch "Read the release notes and provenance"
 expect_output mismatch "sha256sum each binary asset (not the source archives)"
 expect_output mismatch "https://github.com/can1357/oh-my-pi/releases/download/v18.3.0/omp-linux-x64"

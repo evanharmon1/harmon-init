@@ -297,6 +297,9 @@ try {
     }, rootRules);
     const omp = await imagePolicy('can1357/oh-my-pi');
     assert.equal(omp.groupName, null);
+    assert.equal(omp.dependencyDashboardApproval, true);
+    assert.match(omp.dependencyDashboardCategory, /task deps:oh-my-pi:prepare/);
+    assert.equal(omp.minimumReleaseAge, '3 days');
     assert.equal(omp.commitMessageSuffix, '(manual verification required)');
     const notes = omp.prBodyNotes.join(' ');
     for (const text of ['provenance', 'omp-linux-x64', 'omp-linux-arm64', 'OH_MY_PI_SHA256_AMD64',
@@ -305,6 +308,7 @@ try {
     }
     const otherImageTool = await imagePolicy('example/other-tool');
     assert.equal(otherImageTool.groupName, 'Devcontainer');
+    assert.notEqual(otherImageTool.dependencyDashboardApproval, true);
     assert.equal(otherImageTool.commitMessageSuffix, undefined);
     assert.doesNotMatch((otherImageTool.prBodyNotes ?? []).join(' '), /OH_MY_PI/);
 

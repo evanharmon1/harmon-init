@@ -193,17 +193,50 @@ rather than falling back to an unpinned image.
    interrupted publish or pin sync recovers without selecting a different
    source revision or needing an unsafe branch-selectable `workflow_dispatch`.
 
-Renovate flags oh-my-pi updates with **manual verification required**.
-Review the proposed release's provenance and compute SHA-256 for both Linux
-binaries. In `images/devcontainer/Dockerfile`, set `OH_MY_PI_SHA256_AMD64`
-from `omp-linux-x64` and `OH_MY_PI_SHA256_ARM64` from `omp-linux-arm64`.
-Set the `# verified-for:` marker above the amd64 hash to `OH_MY_PI_VERSION`
-and run `task lint:oh-my-pi-pin`. Commit the reviewed hashes and marker together.
+### Preparing an oh-my-pi update
+
+Renovate lists new versions on the [Dependency Dashboard](https://github.com/evanharmon1/harmon-init/issues/995).
+**Leave the checkbox unchecked** and avoid bulk approval while oh-my-pi
+is pending. Either action can create a version-only PR that fails the guard.
+Dashboard approval applies to new branches. If a version-only PR such as
+[#2383](https://github.com/evanharmon1/harmon-init/pull/2383) already exists,
+review its diff for manual work and have the maintainer close it once the
+complete replacement PR is open. Renovate may keep refreshing it until then.
+
+Start from current `main` in a dedicated feature worktree. Avoid editing
+the Dockerfile concurrently. The helper checks for changes before replacing
+the file but cannot lock out an editor during the final rename.
+
+Use a terminal with Python 3.10+, an authenticated GitHub CLI supporting
+`gh attestation verify` with `--source-digest` and `--signer-workflow`,
+`openssl` with CMS support and trusted CA roots, and room for both Linux
+binaries (about 800 MB for 19.8.14).
+
+1. Run `task deps:oh-my-pi:prepare -- 19.8.14`, replacing the example with
+   the newer stable version from the dashboard. Use digits and dots without
+   the leading `v`. The three-day release age still applies.
+2. Open the release link. Review the changes and confirm the tag and source
+   commit, the upstream `ci.yml` attestation, the Stencil Labs, Inc. signature
+   on the checksum manifest, and both Linux digests. The helper downloads
+   the binaries and checks their sizes, architectures and SHA-256 values
+   without running them.
+3. Type `approve 19.8.14` with your exact version only if the evidence checks
+   out. Cancel if anything is unexpected. A failed check or declined prompt
+   leaves the Dockerfile alone. The signing chain must be valid today.
+   An expired certificate stops preparation even for a timestamped signature.
+   Wait for a release signed with a current certificate.
+4. Inspect `git diff -- images/devcontainer/Dockerfile`. Expect the version,
+   `# verified-for:` marker, x64 hash for `OH_MY_PI_SHA256_AMD64` and arm64
+   hash for `OH_MY_PI_SHA256_ARM64` together. The task runs
+   `task lint:oh-my-pi-pin`. Run `task verify` and submit all four values in
+   one commit through the usual PR process. The helper makes no GitHub writes.
 
 The candidate and publication jobs check the marker before Docker setup.
 A stale marker also fails `task check` and therefore the required `verify`
 gate. The marker records human review. The Dockerfile independently verifies
 the downloaded bytes against the hash for each architecture.
+
+### Package visibility
 
 GitHub creates a repository's first container package as private. Before the
 first run can pass anonymous validation, a repository owner must open the
