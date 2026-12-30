@@ -29,9 +29,24 @@ if [ -n "$worker_limit" ] && ! [[ $worker_limit =~ ^[1-9][0-9]*$ ]]; then
     exit 2
 fi
 
+run_with_npm_path() {
+    # npm supplies the local and ancestor .bin paths. Restore the caller's
+    # npm_config_call before Node starts, including an explicitly empty value.
+    DEVFLOW_NPM_CALL="${npm_config_call+=${npm_config_call}}" DEVFLOW_RUNNER="$1" DEVFLOW_RUNNER_SCRIPT="$2" exec npx -c '
+        if [ -n "$DEVFLOW_NPM_CALL" ]; then
+            export npm_config_call="${DEVFLOW_NPM_CALL#=}"
+        else
+            unset npm_config_call
+        fi
+        runner=$(command -v "$DEVFLOW_RUNNER") || exit
+        script=$DEVFLOW_RUNNER_SCRIPT
+        unset DEVFLOW_NPM_CALL DEVFLOW_RUNNER DEVFLOW_RUNNER_SCRIPT
+        exec node --input-type=module -e "$script" -- "$runner"
+    '
+}
+
 capped_vitest() {
-    # npm supplies the same local and ancestor .bin paths as a normal run.
-    DEVFLOW_VITEST_RUN="$(cat <<'JS'
+    run_with_npm_path vitest "$(cat <<'JS'
 import { createRequire } from 'node:module';
 import { availableParallelism } from 'node:os';
 import { realpathSync } from 'node:fs';
@@ -116,7 +131,7 @@ try {
     await vitest.exit();
 }
 JS
-    )" exec npx --offline -c 'runner=$(command -v vitest) && exec node --input-type=module -e "$DEVFLOW_VITEST_RUN" -- "$runner"'
+    )"
 }
 
 playwright_test() {
@@ -133,7 +148,7 @@ playwright_test() {
     shift
     local args
     args=$(printf '%s\0' test "$@" | base64 | tr -d '\n')
-    DEVFLOW_PLAYWRIGHT_ARGS="$args" DEVFLOW_PLAYWRIGHT_RUN="$(cat <<'JS'
+    DEVFLOW_PLAYWRIGHT_ARGS="$args" run_with_npm_path playwright "$(cat <<'JS'
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -147,7 +162,6 @@ const cli = target ? resolve(dirname(bin), target) : bin;
 const args = Buffer.from(process.env.DEVFLOW_PLAYWRIGHT_ARGS, 'base64').toString().split('\0');
 args.pop();
 delete process.env.DEVFLOW_PLAYWRIGHT_ARGS;
-delete process.env.DEVFLOW_PLAYWRIGHT_RUN;
 
 // Use startup arguments only for this invocation. Neither npm nor Node
 // processes started by project code inherit a Playwright preload.
@@ -201,7 +215,7 @@ function startPlaywright() {
     fromRunner(cli);
 }
 JS
-    )" exec npx --offline -c 'runner=$(command -v playwright) && exec node --input-type=module -e "$DEVFLOW_PLAYWRIGHT_RUN" -- "$runner"'
+    )"
 }
 
 # Taskfile callers supply the mode before any caller arguments.
