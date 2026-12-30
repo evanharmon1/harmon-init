@@ -30,9 +30,12 @@ if [ -n "$worker_limit" ] && ! [[ $worker_limit =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 run_with_npm_path() {
+    local script
+    # Keep the caller's stdin available to the runner.
+    script=$(cat <&3)
     # npm supplies the local and ancestor .bin paths. Restore the caller's
     # npm_config_call before Node starts, including an explicitly empty value.
-    DEVFLOW_NPM_CALL="${npm_config_call+=${npm_config_call}}" DEVFLOW_RUNNER="$1" DEVFLOW_RUNNER_SCRIPT="$2" exec npx -c '
+    DEVFLOW_NPM_CALL="${npm_config_call+=${npm_config_call}}" DEVFLOW_RUNNER="$1" DEVFLOW_RUNNER_SCRIPT="$script" exec npx -c '
         if [ -n "$DEVFLOW_NPM_CALL" ]; then
             export npm_config_call="${DEVFLOW_NPM_CALL#=}"
         else
@@ -42,11 +45,11 @@ run_with_npm_path() {
         script=$DEVFLOW_RUNNER_SCRIPT
         unset DEVFLOW_NPM_CALL DEVFLOW_RUNNER DEVFLOW_RUNNER_SCRIPT
         exec node --input-type=module -e "$script" -- "$runner"
-    '
+    ' 3<&-
 }
 
 capped_vitest() {
-    run_with_npm_path vitest "$(cat <<'JS'
+    run_with_npm_path vitest 3<<'JS'
 import { createRequire } from 'node:module';
 import { availableParallelism } from 'node:os';
 import { realpathSync } from 'node:fs';
@@ -133,7 +136,6 @@ try {
     await vitest.exit();
 }
 JS
-    )"
 }
 
 playwright_test() {
@@ -150,33 +152,41 @@ playwright_test() {
     shift
     local args
     args=$(printf '%s\0' test "$@" | base64 | tr -d '\n')
-    DEVFLOW_PLAYWRIGHT_ARGS="$args" run_with_npm_path playwright "$(cat <<'JS'
+    DEVFLOW_PLAYWRIGHT_ARGS="$args" run_with_npm_path playwright 3<<'JS'
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
 
 const bin = realpathSync(process.argv[1]);
-const script = readFileSync(bin, 'utf8');
-// npm links the CLI directly. pnpm records the same target in its shell shim.
-const target = script.match(/^# cmd-shim-target=([^\r\n]+)$/m)?.[1]
-    ?? script.match(/"\$basedir\/([^"]+)"\s+"\$@"/)?.[1];
-// Use the physical CLI for dependency resolution and execution.
-const cli = target ? realpathSync(resolve(dirname(bin), target)) : bin;
 const args = Buffer.from(process.env.DEVFLOW_PLAYWRIGHT_ARGS, 'base64').toString().split('\0');
 args.pop();
 delete process.env.DEVFLOW_PLAYWRIGHT_ARGS;
 
-// Use startup arguments only for this invocation. Neither npm nor Node
-// processes started by project code inherit a Playwright preload.
-const result = spawnSync(process.execPath, ['-e', '(' + startPlaywright + ')()', '--', cli, ...args], { stdio: 'inherit' });
+const bootstrap = '(' + startPlaywright + ')()';
+// Run pnpm's shim so it selects Node and the CLI from the current installation.
+// Insert the bootstrap at its exec call without changing NODE_OPTIONS.
+const runShim = `
+    launcher=$1
+    shift
+    exec() {
+        local runtime=$1
+        shift
+        builtin exec "$runtime" -e "$launcher" -- "$@"
+    }
+    . "$0"
+`;
+const result = readFileSync(bin, 'utf8').startsWith('#!/bin/sh\n')
+    ? spawnSync('bash', ['-c', runShim, bin, bootstrap, ...args], { stdio: 'inherit' })
+    : spawnSync(process.execPath, ['-e', bootstrap, '--', bin, ...args], { stdio: 'inherit' });
 if (result.error) throw result.error;
 if (result.signal) process.kill(process.pid, result.signal);
 process.exitCode = result.status;
 
 function startPlaywright() {
+    const { realpathSync } = require('node:fs');
     const { createRequire } = require('node:module');
     const { dirname, resolve } = require('node:path');
-    const cli = process.argv[1];
+    const cli = realpathSync(process.argv[1]);
+    process.argv[1] = cli;
     const fromRunner = createRequire(cli);
     const limit = Number(process.env.DEVFLOW_GATE_WORKERS);
     if (!Number.isSafeInteger(limit)) throw new Error('DEVFLOW_GATE_WORKERS must be a safe integer');
@@ -218,7 +228,6 @@ function startPlaywright() {
     fromRunner(cli);
 }
 JS
-    )"
 }
 
 # Taskfile callers supply the mode before any caller arguments.
