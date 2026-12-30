@@ -43,16 +43,14 @@ ARG COPILOT_VERSION=1.0.129
 # renovate: datasource=npm depName=@earendil-works/pi-coding-agent
 ARG PI_VERSION=1.12.0
 # renovate: datasource=github-releases depName=can1357/oh-my-pi extractVersion=^v?(?<version>.+)$
-ARG OH_MY_PI_VERSION=19.7.1
-# oh-my-pi ships unsigned release binaries: the version pin above is
-# Renovate-managed, but these architecture-specific digests are not. Before
-# moving them, a person must download the new release's omp-linux-x64 and
-# omp-linux-arm64 binaries (not the source archives), check the release notes
-# and provenance, and compute their sha256. scripts/test-oh-my-pi-pin.sh fails
-# fast until the marker below is moved to match OH_MY_PI_VERSION.
-# verified-for: 19.7.1
-ARG OH_MY_PI_SHA256_AMD64=1089af270361ddbd299e1a0720dc5c428cf237529cc991af968eb3c83f930f1d
-ARG OH_MY_PI_SHA256_ARM64=b0a48fe3b18b61249f063d5a53c2fd82c148028a2fd681250c9cef7efaacb942
+ARG OH_MY_PI_VERSION=19.8.14
+# Leave the Renovate dashboard entry unchecked. On a fresh branch run
+# task deps:oh-my-pi:prepare -- X.Y.Z and review the release notes, provenance
+# and both Linux hashes before approving. Commit all four values together.
+# See docs/architecture/devcontainer-image.md for the verification procedure.
+# verified-for: 19.8.14
+ARG OH_MY_PI_SHA256_AMD64=91383cac9bee60ff5c4c8434a4121766828c4b1e2639c5ef4e0a85637c6a725a
+ARG OH_MY_PI_SHA256_ARM64=443d295404a20375635343310c8d74aa1edb95f807e10b70ff26416da48a2432
 # renovate: datasource=npm depName=opencode-ai
 ARG OPENCODE_VERSION=1.19.6
 # Pinned from Google's per-platform release manifests. Keep the version, build,
