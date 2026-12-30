@@ -40,18 +40,27 @@ if [ -z "$verified" ]; then
     exit 1
 fi
 
+# Only print stable versions from the Dockerfile in copyable commands and URLs.
+stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+if ! [[ "$version" =~ $stable && "$verified" =~ $stable ]]; then
+    echo "oh-my-pi-pin: expected X.Y.Z for OH_MY_PI_VERSION and its marker. See docs/architecture/devcontainer-image.md." >&2
+    exit 1
+fi
+
 if [ "$version" != "$verified" ]; then
     cat >&2 <<EOF
 oh-my-pi-pin: OH_MY_PI_VERSION (${version}) has moved past the hand-verified release (${verified}) in ${dockerfile}.
 
 oh-my-pi ships unsigned release binaries, so OH_MY_PI_SHA256_AMD64/ARM64 are
-intentionally not Renovate-managed. Before merging this bump:
-  1. Read the release notes and provenance: https://github.com/can1357/oh-my-pi/releases/tag/v${version}
-  2. Download and sha256sum each binary asset (not the source archives):
-       https://github.com/can1357/oh-my-pi/releases/download/v${version}/omp-linux-x64   (amd64)
-       https://github.com/can1357/oh-my-pi/releases/download/v${version}/omp-linux-arm64 (arm64)
-  3. Update OH_MY_PI_SHA256_AMD64 / OH_MY_PI_SHA256_ARM64 in ${dockerfile}
-     and move the '# verified-for: ${verified}' marker to '# verified-for: ${version}'
+intentionally not Renovate-managed. On a fresh branch from main, run
+  task deps:oh-my-pi:prepare -- ${version}
+Read the release notes and provenance: https://github.com/can1357/oh-my-pi/releases/tag/v${version}
+The helper verifies the GitHub attestation and signed checksum manifest.
+It will download and sha256sum each binary asset (not the source archives):
+  https://github.com/can1357/oh-my-pi/releases/download/v${version}/omp-linux-x64   (amd64)
+  https://github.com/can1357/oh-my-pi/releases/download/v${version}/omp-linux-arm64 (arm64)
+If verification fails, stop. Do not move the marker by hand.
+After approval, review both hashes and '# verified-for: ${version}' in ${dockerfile}.
 EOF
     exit 1
 fi

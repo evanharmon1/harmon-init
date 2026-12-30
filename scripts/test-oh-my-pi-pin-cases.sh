@@ -78,7 +78,24 @@ expect_pass match
 expect_output match "18.2.6"
 [ "$elapsed" -lt 5 ] || fail "match: guard took ${elapsed}s (budget: under 5s)"
 
-echo "==> OH_MY_PI_VERSION bumped past the verified-for marker -> fails fast, names the manual procedure"
+echo "==> OH_MY_PI_VERSION bumped past the verified-for marker -> fails fast, names the verification procedure"
+new_repo malformed
+for bad in '18.3.0 extra' '18.3' '018.3.0' '18.3.0-rc1'; do
+    for pair in version marker; do
+        if [ "$pair" = version ]; then
+            write_dockerfile "$bad" 18.2.6
+        else
+            write_dockerfile 18.3.0 "$bad"
+        fi
+        run_guard
+        expect_fail malformed
+        expect_output malformed "expected X.Y.Z"
+        case "$output" in
+        *"$bad"* | *"task deps:"*) fail "malformed pin echoed or command suggested" ;;
+        esac
+    done
+done
+
 new_repo mismatch
 write_dockerfile 18.3.0 18.2.6
 start="$(date +%s)"
@@ -87,6 +104,8 @@ elapsed=$(($(date +%s) - start))
 expect_fail mismatch
 expect_output mismatch "18.3.0"
 expect_output mismatch "18.2.6"
+expect_output mismatch "task deps:oh-my-pi:prepare -- 18.3.0"
+expect_output mismatch "If verification fails, stop"
 expect_output mismatch "Read the release notes and provenance"
 expect_output mismatch "sha256sum each binary asset (not the source archives)"
 expect_output mismatch "https://github.com/can1357/oh-my-pi/releases/download/v18.3.0/omp-linux-x64"
@@ -124,10 +143,11 @@ yq -o=json '.jobs' "$workflow" | jq -e '
         (.steps[1] | del(.name) == {"run":"./scripts/test-oh-my-pi-pin.sh"}))
 ' >/dev/null || fail "candidate and publish must check pins immediately after checkout"
 yq -o=json '.tasks' "$repo_root/Taskfile.yml" | jq -e '
+    (.["deps:oh-my-pi:prepare"].interactive == true) and
     (.check.deps | index("lint") != null) and
     (.lint.deps | index("lint:oh-my-pi-pin") != null) and
     (.["lint:oh-my-pi-pin"].cmds == ["./scripts/test-oh-my-pi-pin.sh"])
-' >/dev/null || fail "task check must run the same guard"
+' >/dev/null || fail "preparation must be interactive and task check must run the same guard"
 
 yq -o=json '.jobs' "$repo_root/.github/workflows/build.yml" | jq -e '
     any(.check.steps[]; .run == "task check") and

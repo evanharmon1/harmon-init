@@ -822,10 +822,18 @@ tasks:
     cmds:
       - ./scripts/test-tool-pin-pairs-cases.sh
 
+  deps:oh-my-pi:prepare:
+    desc: "Verify an oh-my-pi release and approve both Linux hashes (usage: task deps:oh-my-pi:prepare -- X.Y.Z)"
+    interactive: true
+    cmds:
+      - python3 -B scripts/prepare-oh-my-pi.py {{.CLI_ARGS | shellQuote}}
+      - task: lint:oh-my-pi-pin
+
   test:oh-my-pi-pin:
-    desc: Behavioural fixtures for the oh-my-pi verified-for marker guard
+    desc: Test oh-my-pi release preparation and the verified-for marker guard
     cmds:
       - ./scripts/test-oh-my-pi-pin-cases.sh
+      - python3 -B scripts/test-prepare-oh-my-pi.py
 
   test:render-parity-cases:
     desc: Behavioural fixtures for the template's web-astro render-parity guard
