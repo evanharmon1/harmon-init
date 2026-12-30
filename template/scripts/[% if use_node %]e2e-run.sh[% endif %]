@@ -53,7 +53,6 @@ capped_vitest() {
 import { createRequire } from 'node:module';
 import { availableParallelism } from 'node:os';
 import { realpathSync } from 'node:fs';
-import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const limit = Number(process.env.DEVFLOW_GATE_WORKERS);
@@ -61,7 +60,23 @@ if (!Number.isSafeInteger(limit)) throw new Error('DEVFLOW_GATE_WORKERS must be 
 process.execArgv = [];
 const fromRunner = createRequire(realpathSync(process.argv[1]));
 const nodeEntry = fromRunner.resolve('vitest/node');
-const { startVitest, VitestPackageInstaller, AgentReporter } = await import(pathToFileURL(nodeEntry));
+
+async function withoutTerminal(action) {
+    const tty = process.stdout.isTTY;
+    if (!tty) return action();
+    process.stdout.isTTY = false;
+    try {
+        return await action();
+    } finally {
+        process.stdout.isTTY = tty;
+    }
+}
+
+// Vitest can capture terminal state at import or read it at dependency check time.
+const { startVitest, VitestPackageInstaller, BaseSequencer } = await withoutTerminal(() => import(pathToFileURL(nodeEntry)));
+const packageInstaller = new VitestPackageInstaller();
+const ensureInstalled = packageInstaller.ensureInstalled.bind(packageInstaller);
+packageInstaller.ensureInstalled = (...args) => withoutTerminal(() => ensureInstalled(...args));
 
 function capWorkers(vitest) {
     const root = vitest.config;
@@ -125,32 +140,33 @@ function capWorkers(vitest) {
 }
 
 const fromVitest = createRequire(nodeEntry);
-const agent = AgentReporter && (await import(pathToFileURL(fromVitest.resolve('std-env')))).isAgent;
-const defaultReporters = [agent ? 'agent' : 'default'];
-if (process.env.GITHUB_ACTIONS === 'true') defaultReporters.push('github-actions');
 const admission = {
     name: 'devflow-worker-limit',
     enforce: 'post',
-    config(config) {
+    async config(config) {
         const test = config.test ??= {};
-        const reporters = [test.reporters ?? []].flat();
-        // Vitest initializes reporters after startup checks and before creating pools.
-        test.reporters = [{ onInit: capWorkers }, ...(reporters.length ? reporters : defaultReporters)];
+        const sequence = test.sequence ??= {};
+        let Sequencer = sequence.sequencer ?? BaseSequencer;
+        const shuffleFiles = typeof sequence.shuffle === 'object' ? sequence.shuffle?.files : sequence.shuffle;
+        if (!sequence.sequencer && shuffleFiles) {
+            const helpers = await import(pathToFileURL(fromVitest.resolve('@vitest/utils/helpers')));
+            const shuffle = helpers.shuffle ?? (await import(pathToFileURL(fromVitest.resolve('@vitest/utils')))).shuffle;
+            sequence.seed ??= Date.now();
+            Sequencer = class extends BaseSequencer {
+                async sort(files) {
+                    return shuffle(files, this.ctx.config.sequence.seed);
+                }
+            };
+        }
+        // Vitest constructs the sequencer before dispatching to any test pool.
+        sequence.sequencer = class extends Sequencer {
+            constructor(vitest) {
+                capWorkers(vitest);
+                super(vitest);
+            }
+        };
     },
 };
-
-// Let native startup select the dependencies to check. An admitted run
-// must report failures even at a terminal without offering to install them.
-let packageInstaller;
-if (process.stdout.isTTY) {
-    packageInstaller = new VitestPackageInstaller();
-    packageInstaller.ensureInstalled = async (dependency, root) => {
-        if (process.env.VITEST_SKIP_INSTALL_CHECKS ||
-            packageInstaller.isPackageExists(dependency, { paths: [root, dirname(nodeEntry)] })) return true;
-        console.error(`MISSING DEPENDENCY  Cannot find dependency '${dependency}'`);
-        return false;
-    };
-}
 
 const vitest = await startVitest('test', [], { run: true }, { plugins: [admission] }, { packageInstaller });
 if (vitest && !vitest.shouldKeepServer()) {

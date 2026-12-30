@@ -228,10 +228,17 @@ test_runner_workers() (
 EOF
     cat >node_modules/vitest/node.mjs <<'EOF' || return 1
 import { appendFileSync, readFileSync } from 'node:fs';
-export class VitestPackageInstaller {}
-export async function startVitest(_mode, _filters, _options, { plugins }) {
+const terminalAtImport = process.stdout.isTTY;
+export class BaseSequencer {}
+export class VitestPackageInstaller {
+    async ensureInstalled() {
+        if (terminalAtImport || process.stdout.isTTY) throw new Error('Vitest would prompt to install');
+    }
+}
+export async function startVitest(_mode, _filters, _options, { plugins }, { packageInstaller }) {
     const { default: config } = await import('../../vitest.config.js');
-    for (const plugin of plugins) plugin.config(config);
+    for (const plugin of plugins) await plugin.config(config);
+    await packageInstaller.ensureInstalled();
     let closed = false;
     const vitest = {
         version: '4.1.12', config: config.test, projects: [],
@@ -239,7 +246,7 @@ export async function startVitest(_mode, _filters, _options, { plugins }) {
         close() { closed = true; },
         exit() { if (!closed) throw new Error('Vitest exited before closing'); },
     };
-    for (const reporter of config.test.reporters) reporter.onInit?.(vitest);
+    new config.test.sequence.sequencer(vitest);
     appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest workers=' + config.test.maxWorkers + '\n');
     if (process.env.TEST_WORKER_STDIN) appendFileSync(process.env.TEST_WORKER_ARGS, readFileSync(0));
     return vitest;
@@ -343,7 +350,11 @@ EOF
     export HARMON_NODE_TEST_TASK=e2e
     check_runner_args '' test:a11y $'playwright\ntest\n--grep\n@a11y' || return 1
     check_runner_args 4 test:a11y $'playwright workers=4\ntest\n--grep\n@a11y' || return 1
-    TEST_WORKER_STDIN=1 check_runner_args 2 --vitest-task $'vitest workers=2\nrunner input' <<<"runner input" || return 1
+    cat >worker-tty.cjs <<'EOF' || return 1
+if (process.argv[1]?.endsWith('/vitest')) process.stdout.isTTY = true;
+EOF
+    NODE_OPTIONS="--require=./worker-tty.cjs" TEST_WORKER_STDIN=1 \
+        check_runner_args 2 --vitest-task $'vitest workers=2\nrunner input' <<<"runner input" || return 1
     TEST_WORKER_STDIN=1 check_runner_args 2 --a11y-task $'playwright workers=2\ntest\n--grep\n@a11y\nrunner input' <<<"runner input" || return 1
 
     if invalid_output=$(DEVFLOW_GATE_WORKERS=50% task --color=false test:e2e 2>&1) ||
@@ -506,7 +517,9 @@ export default { test: {
             { test: { name: 'lower', include: ['lower-*.test.mjs'], sequence: { groupOrder: 2 }, maxWorkers: 1 } },
         ] : []),
     ],
-    reporters: [{ onInit() { if (process.env.LINGER) setInterval(() => {}, 1000); } }],
+    ...(process.env.DOT_REPORTER ? { [process.env.DOT_REPORTER]: 'dot' } : {
+        reporters: [{ onInit() { if (process.env.LINGER) setInterval(() => {}, 1000); } }],
+    }),
 } };
 EOF
     cat >peer.test.mjs <<'EOF' || return 1
@@ -564,6 +577,9 @@ EOF
     check_worker_slots 2 1 LOWER=1 npm_config_call= EXPECT_NPM_CALL= npm_config_offline=true EXPECT_NPM_OFFLINE=true || return 1
     check_worker_slots 2 1,2 PROJECT_LIMITS=1 || return 1
     [ "$(cat lower-project)" = $'one\none' ] || return 1
+    for reporter in reporter reporters; do
+        check_worker_slots 2 1,2 VITEST_MAX_WORKERS=8 DOT_REPORTER="$reporter" || return 1
+    done
     runner_exit 0 vitest-slow-teardown env DEVFLOW_GATE_WORKERS=2 SLOW_TEARDOWN=1 ./scripts/e2e-run.sh --vitest-task || return 1
     if [ "$(cat teardown-status)" != $'started\ncomplete' ]; then
         cat vitest-slow-teardown.log >&2
