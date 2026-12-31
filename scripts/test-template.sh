@@ -229,34 +229,45 @@ EOF
     cat >node_modules/vitest/node.mjs <<'EOF' || return 1
 import { appendFileSync, readFileSync } from 'node:fs';
 const terminalAtImport = process.stdout.isTTY;
-export class BaseSequencer {}
 export class VitestPackageInstaller {
     async ensureInstalled() {
         if (terminalAtImport || process.stdout.isTTY) throw new Error('Vitest would prompt to install');
     }
 }
-export async function startVitest(_mode, _filters, _options, { plugins }, { packageInstaller }) {
+class Vitest {
+    constructor(config) {
+        this.config = config.test;
+        this.version = config.version ?? '4.1.12';
+        this.projects = config.projects ?? [];
+        this.reportProjectMaxima = config.reportProjectMaxima;
+    }
+    shouldKeepServer() { return false; }
+    close() { this.closed = true; }
+    exit() { if (!this.closed) throw new Error('Vitest exited before closing'); }
+    start() {
+        appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest workers=' + this.config.maxWorkers + '\n');
+        if (this.config.poolOptions) {
+            const maxima = Object.values(this.config.poolOptions).map(pool => pool.maxThreads ?? pool.maxForks);
+            appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest pool maxima=' + maxima.join(',') + '\n');
+        }
+        if (this.reportProjectMaxima) {
+            const maxima = this.projects.map(project => project.config.maxWorkers ?? 'unset');
+            appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest project maxima=' + maxima.join(',') + '\n');
+        }
+        if (process.env.TEST_WORKER_STDIN) appendFileSync(process.env.TEST_WORKER_ARGS, readFileSync(0));
+    }
+}
+export async function createVitest(_mode, options) {
+    if (options.config !== false) throw new Error('the prototype context would load project config');
+    process.env.DEV = '1';
+    return new Vitest({});
+}
+export async function startVitest(_mode, _filters, _options, _viteOverrides, { packageInstaller }) {
+    if (process.env.DEV === '1') throw new Error('the prototype context changed the application environment');
     const { default: config } = await import('../../vitest.config.js');
-    for (const plugin of plugins) await plugin.config(config);
     await packageInstaller.ensureInstalled();
-    let closed = false;
-    const vitest = {
-        version: config.version ?? '4.1.12', config: config.test, projects: config.projects ?? [],
-        shouldKeepServer() { return false; },
-        close() { closed = true; },
-        exit() { if (!closed) throw new Error('Vitest exited before closing'); },
-    };
-    new config.test.sequence.sequencer(vitest);
-    appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest workers=' + config.test.maxWorkers + '\n');
-    if (config.test.poolOptions) {
-        const maxima = Object.values(config.test.poolOptions).map(pool => pool.maxThreads ?? pool.maxForks);
-        appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest pool maxima=' + maxima.join(',') + '\n');
-    }
-    if (config.reportProjectMaxima) {
-        const maxima = vitest.projects.map(project => project.config.maxWorkers ?? 'unset');
-        appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest project maxima=' + maxima.join(',') + '\n');
-    }
-    if (process.env.TEST_WORKER_STDIN) appendFileSync(process.env.TEST_WORKER_ARGS, readFileSync(0));
+    const vitest = new Vitest(config);
+    await vitest.start();
     return vitest;
 }
 EOF
@@ -300,7 +311,7 @@ EOF
     chmod +x bin/npx node_modules/.bin/vitest node_modules/playwright/cli.js || return 1
     export PATH="$local_dest/bin:$PATH" TEST_WORKER_ARGS="$local_dest/argv"
     export PLAYWRIGHT_BROWSERS_PATH="$local_dest/browsers"
-    unset VITEST_MAX_WORKERS
+    unset VITEST_MAX_WORKERS DEV
 
     check_runner_args() {
         local limit=$1 target=$2 expected=$3
@@ -545,7 +556,7 @@ EOF
     printf '#!/bin/sh\nexit 0\n' >node_modules/.bin/local-worker-fixture || return 1
     printf '#!/bin/sh\nexit 0\n' >../node_modules/.bin/ancestor-worker-fixture || return 1
     chmod +x node_modules/.bin/local-worker-fixture ../node_modules/.bin/ancestor-worker-fixture || return 1
-    unset DEVFLOW_GATE_WORKERS VITEST_MAX_WORKERS npm_config_call NPM_CONFIG_CALL NPM_CONFIG_OFFLINE EXPECT_NPM_CALL
+    unset DEVFLOW_GATE_WORKERS VITEST_MAX_WORKERS npm_config_call NPM_CONFIG_CALL NPM_CONFIG_OFFLINE EXPECT_NPM_CALL NODE_ENV
     export npm_config_offline=false EXPECT_NPM_OFFLINE=false
 
     cat >npm-env-fixture.mjs <<'EOF' || return 1
@@ -565,11 +576,31 @@ export default function setup() {
 EOF
     cat >vitest.config.mts <<'EOF' || return 1
 import './npm-env-fixture.mjs';
+import { strictEqual } from 'node:assert';
 import { execFileSync } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+import { BaseSequencer } from 'vitest/node';
+
+class LateSequencer extends BaseSequencer {
+    sort(files) {
+        appendFileSync('late-sequence', 'selected\n');
+        return super.sort(files);
+    }
+}
+
 execFileSync('npx', ['--no', 'vitest', '--version']);
 execFileSync('local-worker-fixture');
 execFileSync('ancestor-worker-fixture');
-export default { test: {
+const plugins = [];
+if (process.env.LATE_SEQUENCE) {
+    strictEqual(process.env.NODE_ENV, 'test');
+    appendFileSync('late-config', 'loaded\n');
+    plugins.push({
+        name: 'select-sequencer-late',
+        config: { order: 'post', handler: () => ({ test: { sequence: { sequencer: LateSequencer } } }) },
+    });
+}
+export default { plugins, test: {
     name: 'root',
     setupFiles: ['npm-env-fixture.mjs'],
     globalSetup: process.env.SLOW_TEARDOWN ? ['slow-teardown.mjs'] : undefined,
@@ -647,6 +678,9 @@ EOF
     check_worker_slots 2 1 LOWER=1 npm_config_call= EXPECT_NPM_CALL= npm_config_offline=true EXPECT_NPM_OFFLINE=true || return 1
     check_worker_slots 2 1,2 PROJECT_LIMITS=1 || return 1
     [ "$(cat lower-project)" = $'one\none' ] || return 1
+    check_worker_slots 2 1,2 PROJECT_LIMITS=1 LATE_SEQUENCE=1 || return 1
+    grep -qxF 'selected' late-sequence || return 1
+    [ "$(cat late-config)" = loaded ] || return 1
     for reporter in reporter reporters; do
         check_worker_slots 2 1,2 VITEST_MAX_WORKERS=8 DOT_REPORTER="$reporter" || return 1
     done
