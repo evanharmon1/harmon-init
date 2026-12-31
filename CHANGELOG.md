@@ -8,6 +8,30 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.32.1](https://github.com/evanharmon1/harmon-init/compare/v5.32.0...v5.32.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **tasks:** honor gate worker limits in rendered tests ([0a41e9c](https://github.com/evanharmon1/harmon-init/commit/0a41e9c4523a7cf029f43a5d14dac275910bebd2)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+* **tests:** bound glob-selected legacy Vitest pools ([cc5f0fb](https://github.com/evanharmon1/harmon-init/commit/cc5f0fb00784cb795d7d3af822edfb8a2271ce2f)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+* **tests:** bound legacy Vitest typechecker projects ([606484d](https://github.com/evanharmon1/harmon-init/commit/606484d1ca8f3ea7b2e1d29d066010b7efeeec2b)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+* **tests:** cap resolved runner worker counts ([1cc47a6](https://github.com/evanharmon1/harmon-init/commit/1cc47a6989a843b332df262e203388cffd1c4f78)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+* **tests:** cap resolved Vitest workers before native scheduling ([4f78137](https://github.com/evanharmon1/harmon-init/commit/4f7813718e85eb8c89f55e4d8401c1eb41d9a70f)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+* **tests:** clamp legacy pools and isolate Playwright launch ([b1a7bc6](https://github.com/evanharmon1/harmon-init/commit/b1a7bc60b40c41ea51743d29ede34d2fcc1ad64b)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+* **tests:** decouple Vitest admission from reporters ([c9834a0](https://github.com/evanharmon1/harmon-init/commit/c9834a0fb7ea05d9805119a012aaf1b4f5064f9f)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+* **tests:** distinguish browser modes in task tier checks ([d31e126](https://github.com/evanharmon1/harmon-init/commit/d31e12618baa57ccc8caa801520a496a485559c2)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+* **tests:** finish Vitest teardown before the exit watchdog ([bb89627](https://github.com/evanharmon1/harmon-init/commit/bb896273ffdfb9b6bbded3d93091454b0e38977e)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+* **tests:** keep native Vitest startup in admitted runs ([3a5ada6](https://github.com/evanharmon1/harmon-init/commit/3a5ada6b95bc62d921791906339a18d748fb5ea0)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+* **tests:** preserve npm settings in admitted runners ([8425f7d](https://github.com/evanharmon1/harmon-init/commit/8425f7d8404a8c9182976532a72a0aa49c19d46d)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+* **tests:** preserve relocated Playwright and Bash 3.2 launches ([dc7caed](https://github.com/evanharmon1/harmon-init/commit/dc7caedf1c4d5d3ee3e5bb55bcb4606f35fb53d0)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+* **tests:** preserve Vitest run arguments and browser ceilings ([697a766](https://github.com/evanharmon1/harmon-init/commit/697a766d2f29bff1b9648ceb1e216dca80f49e5a)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+* **tests:** preserve Vitest serial tail group order ([978322c](https://github.com/evanharmon1/harmon-init/commit/978322cf8f7e1cc02c743b47c1d0c728a6bff925)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+* **tests:** resolve Playwright shim targets before launch ([eb37653](https://github.com/evanharmon1/harmon-init/commit/eb37653bd6af31c77f214a62dcf61699cbbf6ccc)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+* **tests:** restore native runner launch and shutdown ([4e4f413](https://github.com/evanharmon1/harmon-init/commit/4e4f413af1f1b1829aa91777442738a7f54d25d4)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+* **tests:** scope worker limits to native runner execution ([6c5f934](https://github.com/evanharmon1/harmon-init/commit/6c5f9346b1e5e9fa1f6db46a8624c32c50d07c08)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+* **tests:** serialize mixed Vitest pools under an admitted limit ([e7c4ba6](https://github.com/evanharmon1/harmon-init/commit/e7c4ba69152eecbe497a076f5258bac4d5760544)), refs [#2171](https://github.com/evanharmon1/harmon-init/issues/2171)
+
 ## [5.32.0](https://github.com/evanharmon1/harmon-init/compare/v5.31.0...v5.32.0) (2026-12-30)
 
 
