@@ -8,6 +8,18 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.32.0](https://github.com/evanharmon1/harmon-init/compare/v5.31.0...v5.32.0) (2026-12-30)
+
+
+### Features
+
+* **deps:** verify oh-my-pi releases before updating both Linux pins ([#2432](https://github.com/evanharmon1/harmon-init/issues/2432)) ([bfcdaf1](https://github.com/evanharmon1/harmon-init/commit/bfcdaf1426504189c621bacf22527a25132d8c1c))
+
+
+### Bug Fixes
+
+* **devcontainer:** update shared image to 8ba09fca ([#2435](https://github.com/evanharmon1/harmon-init/issues/2435)) ([5f35665](https://github.com/evanharmon1/harmon-init/commit/5f3566556be494cfa46d4578410345b9f5e890e6))
+
 ## [5.31.0](https://github.com/evanharmon1/harmon-init/compare/v5.30.0...v5.31.0) (2026-12-29)
 
 
