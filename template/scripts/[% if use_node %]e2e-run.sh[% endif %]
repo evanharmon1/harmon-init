@@ -53,7 +53,7 @@ run_with_npm_path() {
 
 capped_vitest() {
     run_with_npm_path vitest 3<<'JS'
-import { createRequire } from 'node:module';
+import { createRequire, registerHooks } from 'node:module';
 import { availableParallelism } from 'node:os';
 import { realpathSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -64,6 +64,101 @@ if (!Number.isSafeInteger(limit)) throw new Error('DEVFLOW_GATE_WORKERS must be 
 process.execArgv = [];
 const fromRunner = createRequire(realpathSync(process.argv[1]));
 const nodeEntry = fromRunner.resolve('vitest/node');
+
+// Vitest has no aggregate pool limit. Adapt the installed coordinator in
+// memory at its dispatch calls, keeping native spec selection and sequencing.
+function replaceDispatch(source, pattern, replacement) {
+    const adapted = source.replace(pattern, replacement);
+    if (adapted === source) throw new Error('DEVFLOW_GATE_WORKERS cannot serialize this Vitest pool dispatcher');
+    return adapted;
+}
+
+const queueHelpers = `
+function devflowPoolQueue() {
+    let pending = Promise.resolve();
+    return run => {
+        const next = pending.then(run);
+        pending = next.catch(() => {});
+        return next;
+    };
+}
+async function devflowWaitForPools(promises) {
+    const failure = (await Promise.allSettled(promises)).find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
+}
+`;
+
+function serializeBrowserPools(source) {
+    // Earlier browser runners already await each project's work in turn.
+    const serialProjects = /for \(const \[project, files\] of groupedFiles\.entries\(\)\) \{[\s\S]*?await executeTests\(method, project, files\);\s*\}/;
+    if (!source.includes('parallelPools') && serialProjects.test(source)) {
+        // Some serial runners size pages from CPUs alone. Bound the count
+        // where they use it, keeping any stricter native or project limit.
+        return replaceDispatch(source,
+            'const threadsCount = getThreadsCount(project);',
+            `const threadsCount = Math.min(getThreadsCount(project), ${limit}, project.config.maxWorkers ?? Infinity);`);
+    }
+    const directProjects = /await Promise\.all\((?=\[\.\.\.groupedFiles\.entries\(\)\]\.map\(async \(\[project, files\]\) => \{)/;
+    if (!source.includes('parallelPools') && directProjects.test(source)) {
+        // These runners dispatch directly after each project's provider is ready.
+        source = replaceDispatch(source, directProjects, 'const dispatch = devflowPoolQueue();\nawait devflowWaitForPools(');
+        return replaceDispatch(source, 'await pool.runTests(method, files);',
+            'await dispatch(() => { if (!isCancelled) return pool.runTests(method, files); });');
+    }
+    return replaceDispatch(source,
+        'await Promise.all(parallelPools.map((runTests) => runTests()));',
+        'await devflowWaitForPools(parallelPools.map(devflowPoolQueue()));');
+}
+
+function serializeLegacyPools(source) {
+    // Legacy Vitest shards and sorts each pool. Leave those calls concurrent
+    // and queue only the already selected work, including pool creation.
+    source = replaceDispatch(source,
+        /await Promise\.all\(\s*(?=Object\.entries\(filesByPool\)\.map)/,
+        'await devflowWaitForPools(');
+    source = replaceDispatch(source,
+        /(async function executeTests\(method, files, invalidate\) \{)/,
+        '$1\nconst dispatchPool = devflowPoolQueue();');
+    source = replaceDispatch(source,
+        /(const specs = await sortSpecs\(files2?\);)([\s\S]*?return poolHandler\[method\]\(specs, invalidate\);)/,
+        '$1\nreturn dispatchPool(async () => {$2\n});');
+    return replaceDispatch(source,
+        "const { createBrowserPool } = await import('@vitest/browser');",
+        `const { createBrowserPool, devflowSerializedBrowserPools } = await import('@vitest/browser');
+         if (!devflowSerializedBrowserPools) throw new Error('DEVFLOW_GATE_WORKERS cannot serialize this Vitest browser dispatcher');`);
+}
+
+function serializeModernPools(source) {
+    // Keep the native conditions, including the compact Vitest 4.0 dispatch.
+    // Start browser work after this group's Node work settles.
+    for (const method of ['collectTests', 'runTests']) {
+        source = replaceDispatch(source,
+            `promises.push(browserPool.${method}(browserSpecs));`,
+            `promises.push(Promise.allSettled(promises).then(() => browserPool.${method}(browserSpecs)));`);
+    }
+    return serializeBrowserPools(source);
+}
+
+const distUrl = pathToFileURL(dirname(nodeEntry) + '/').href;
+let coordinatorAdapted = false;
+let legacyPools;
+const poolLoader = registerHooks({
+    load(url, context, nextLoad) {
+        const result = nextLoad(url, context);
+        if (result.format !== 'module' || result.source == null) return result;
+        if (legacyPools && url.endsWith('/@vitest/browser/dist/index.js')) {
+            const source = serializeBrowserPools(Buffer.from(result.source).toString());
+            return { ...result, source: source + queueHelpers + '\nexport const devflowSerializedBrowserPools = true;\n' };
+        }
+        if (!url.startsWith(distUrl)) return result;
+        const source = Buffer.from(result.source).toString();
+        if (!source.includes('function createPool(ctx)')) return result;
+        legacyPools = source.includes('Object.entries(filesByPool).map(');
+        const adapted = legacyPools ? serializeLegacyPools(source) : serializeModernPools(source);
+        coordinatorAdapted = true;
+        return { ...result, source: adapted + queueHelpers };
+    },
+});
 
 async function withoutTerminal(action) {
     const tty = process.stdout.isTTY;
@@ -78,6 +173,8 @@ async function withoutTerminal(action) {
 
 // Vitest can capture terminal state at import or read it at dependency check time.
 const { createVitest, startVitest, VitestPackageInstaller } = await withoutTerminal(() => import(pathToFileURL(nodeEntry)));
+if (!coordinatorAdapted) throw new Error('DEVFLOW_GATE_WORKERS cannot serialize the installed Vitest coordinator');
+if (!legacyPools) poolLoader.deregister();
 const packageInstaller = new VitestPackageInstaller();
 const ensureInstalled = packageInstaller.ensureInstalled.bind(packageInstaller);
 packageInstaller.ensureInstalled = (...args) => withoutTerminal(() => ensureInstalled(...args));

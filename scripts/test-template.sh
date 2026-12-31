@@ -234,6 +234,31 @@ export class VitestPackageInstaller {
         if (terminalAtImport || process.stdout.isTTY) throw new Error('Vitest would prompt to install');
     }
 }
+// Mirror the installed coordinator's two dispatch boundaries without a
+// browser or timing assumptions about process startup.
+function createPool(ctx) {
+    const write = name => appendFileSync(process.env.TEST_WORKER_ARGS, name + '\n');
+    const run = async (name) => {
+        write(name + ' start');
+        await new Promise(resolve => setImmediate(resolve));
+        write(name + ' end');
+        if (name === 'node' && process.env.TEST_POOL_FAILURE) throw new Error('node dispatch failed');
+    };
+    const runBrowsers = async () => {
+        const parallelPools = ['browser one', 'browser two'].map(name => () => run(name));
+        await Promise.all(parallelPools.map((runTests) => runTests()));
+    };
+    return async (method) => {
+        const browserSpecs = ctx.projects.length ? [] : ['browser'];
+        const createBrowserPool = () => ({ collectTests: runBrowsers, runTests: runBrowsers });
+        let browserPool;
+        const promises = [run('node')];
+        if (browserSpecs.length) if (browserPool ??= createBrowserPool(ctx), method === "collect") promises.push(browserPool.collectTests(browserSpecs));
+        else promises.push(browserPool.runTests(browserSpecs));
+        const failed = (await Promise.allSettled(promises)).find(result => result.status === 'rejected');
+        if (failed) throw failed.reason;
+    };
+}
 class Vitest {
     constructor(config) {
         this.config = config.test;
@@ -244,7 +269,7 @@ class Vitest {
     shouldKeepServer() { return false; }
     close() { this.closed = true; }
     exit() { if (!this.closed) throw new Error('Vitest exited before closing'); }
-    start() {
+    async start() {
         appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest workers=' + this.config.maxWorkers + '\n');
         if (this.config.poolOptions) {
             const maxima = Object.values(this.config.poolOptions).map(pool => pool.maxThreads ?? pool.maxForks);
@@ -255,6 +280,7 @@ class Vitest {
             appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest project maxima=' + maxima.join(',') + '\n');
         }
         if (process.env.TEST_WORKER_STDIN) appendFileSync(process.env.TEST_WORKER_ARGS, readFileSync(0));
+        if (process.env.TEST_MIXED_POOLS) await createPool(this)('run');
     }
 }
 export async function createVitest(_mode, options) {
@@ -359,6 +385,15 @@ EOF
     check_runner_args '' test $'npx\nvitest\nrun' || return 1
     VITEST_MAX_WORKERS=8 check_runner_args '' test $'npx\nvitest\nrun\nVITEST_MAX_WORKERS=8' || return 1
     check_runner_args 2 test 'vitest workers=2' || return 1
+    local mixed_order=$'vitest workers=1\nnode start\nnode end\nbrowser one start\nbrowser one end\nbrowser two start\nbrowser two end'
+    TEST_MIXED_POOLS=1 check_runner_args 1 test "$mixed_order" || return 1
+    : >"$TEST_WORKER_ARGS" || return 1
+    if invalid_output=$(TEST_MIXED_POOLS=1 TEST_POOL_FAILURE=1 DEVFLOW_GATE_WORKERS=1 ./scripts/e2e-run.sh --vitest-task 2>&1) ||
+        ! grep -qF 'node dispatch failed' <<<"$invalid_output" ||
+        [ "$(cat "$TEST_WORKER_ARGS")" != "$mixed_order" ]; then
+        printf 'Vitest did not preserve the mixed-pool failure and complete browser dispatch\n%s\n' "$invalid_output" >&2
+        return 1
+    fi
     local_e2e=$'npx\nplaywright\ninstall\nnpx\nplaywright\ntest\n--grep-invert\n@a11y\n--pass-with-no-tests'
     check_runner_args '' test:e2e "$local_e2e"$'\n--project\nDesktop Chromium' -- --project 'Desktop Chromium' || return 1
     check_runner_args '' e2e-direct "$local_e2e" || return 1
@@ -444,7 +479,14 @@ EOF
         check_runner_args 14 --vitest-task $'vitest workers=14\nvitest project maxima=1' || return 1
     TEST_VITEST_VERSION=3.2.6 TEST_ROOT_WORKERS=8 \
         check_runner_args 14 --vitest-task $'vitest workers=8\nvitest project maxima=14' || return 1
-    TEST_VITEST_VERSION=4.1.12 check_runner_args 14 --vitest-task $'vitest workers=14\nvitest project maxima=unset'
+    TEST_VITEST_VERSION=4.1.12 check_runner_args 14 --vitest-task $'vitest workers=14\nvitest project maxima=unset' || return 1
+
+    printf 'export const startVitest = () => {};\n' >node_modules/vitest/node.mjs || return 1
+    if invalid_output=$(DEVFLOW_GATE_WORKERS=1 ./scripts/e2e-run.sh --vitest-task 2>&1) ||
+        ! grep -qF 'DEVFLOW_GATE_WORKERS cannot serialize the installed Vitest coordinator' <<<"$invalid_output"; then
+        printf 'Vitest hid the incompatible coordinator error\n%s\n' "$invalid_output" >&2
+        return 1
+    fi
 )
 
 runner_exit() {
