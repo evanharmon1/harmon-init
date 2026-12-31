@@ -145,6 +145,10 @@ if (promises.length >= ${promisesPerProject} * ${typecheckLimit}) await Promise.
 }
 
 function serializeModernPools(source) {
+    // Earlier 4.x groups reserve the serial tail by fileParallelism, so
+    // changing maxWorkers only needs an order adjustment in newer builds.
+    serialTailUsesMaxWorkers = source.includes('isolate === true && order === 0 && spec.project.config.maxWorkers === 1');
+
     // Keep the native conditions, including the compact Vitest 4.0 dispatch.
     // Start browser work after this group's Node work settles.
     for (const method of ['collectTests', 'runTests']) {
@@ -158,6 +162,7 @@ function serializeModernPools(source) {
 const distUrl = pathToFileURL(dirname(nodeEntry) + '/').href;
 let coordinatorAdapted = false;
 let legacyPools;
+let serialTailUsesMaxWorkers = false;
 const poolLoader = registerHooks({
     load(url, context, nextLoad) {
         const result = nextLoad(url, context);
@@ -228,7 +233,8 @@ function capWorkers(vitest) {
         }
     }
 
-    const isSerialTail = config => config.isolate && config.sequence?.groupOrder === 0 && config.maxWorkers === 1;
+    const isSerialTail = config => serialTailUsesMaxWorkers && config.isolate === true
+        && config.sequence?.groupOrder === 0 && config.maxWorkers === 1;
     const ordered = projects.filter(config => !isSerialTail(config));
     for (const config of new Set([root, ...projects])) {
         const browser = config.browser?.enabled && projects.includes(config);
@@ -249,7 +255,7 @@ function capWorkers(vitest) {
             config.maxWorkers = !usesLegacyPools && browser && config.maxWorkers == null ? rootLimit : limit;
         }
     }
-    if (!usesLegacyPools && ordered.some(isSerialTail)) {
+    if (ordered.some(isSerialTail)) {
         // Vitest moves explicit one-worker projects at order zero to the end.
         // Shift ordinary groups together and leave any existing tail in place.
         for (const config of ordered) {

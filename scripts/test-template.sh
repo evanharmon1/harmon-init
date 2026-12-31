@@ -265,6 +265,7 @@ class Vitest {
         this.version = config.version ?? '4.1.12';
         this.projects = config.projects ?? [];
         this.reportProjectMaxima = config.reportProjectMaxima;
+        this.reportProjectOrder = config.reportProjectOrder;
     }
     shouldKeepServer() { return false; }
     close() { this.closed = true; }
@@ -278,6 +279,10 @@ class Vitest {
         if (this.reportProjectMaxima) {
             const maxima = this.projects.map(project => project.config.maxWorkers ?? 'unset');
             appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest project maxima=' + maxima.join(',') + '\n');
+        }
+        if (this.reportProjectOrder) {
+            const groups = this.projects.map(project => isNativeSerialTail({ project }) ? 'tail' : project.config.sequence.groupOrder);
+            appendFileSync(process.env.TEST_WORKER_ARGS, 'vitest project order=' + groups.join(',') + '\n');
         }
         if (process.env.TEST_WORKER_STDIN) appendFileSync(process.env.TEST_WORKER_ARGS, readFileSync(0));
         if (process.env.TEST_MIXED_POOLS) await createPool(this)('run');
@@ -480,6 +485,39 @@ EOF
     TEST_VITEST_VERSION=3.2.6 TEST_ROOT_WORKERS=8 \
         check_runner_args 14 --vitest-task $'vitest workers=8\nvitest project maxima=14' || return 1
     TEST_VITEST_VERSION=4.1.12 check_runner_args 14 --vitest-task $'vitest workers=14\nvitest project maxima=unset' || return 1
+
+    cat >vitest.config.js <<'EOF' || return 1
+const modern = process.env.TEST_WORKER_COUNT_TAIL === '1';
+module.exports = {
+    version: modern ? '4.0.18' : '4.0.0',
+    reportProjectOrder: true,
+    test: { maxWorkers: 4 },
+    projects: [
+        { config: { isolate: true, fileParallelism: true, sequence: { groupOrder: 0 }, browser: { enabled: true } } },
+        { config: { isolate: true, sequence: { groupOrder: 1 } } },
+        { config: { isolate: modern, fileParallelism: false, maxWorkers: 1, sequence: { groupOrder: 0 } } },
+    ],
+};
+EOF
+    cp node_modules/vitest/node.mjs node_modules/vitest/runner-fixture.mjs || return 1
+    cat >>node_modules/vitest/node.mjs <<'EOF' || return 1
+function isNativeSerialTail(spec) {
+    const order = spec.project.config.sequence.groupOrder;
+    return order === 0 && spec.project.config.fileParallelism === false;
+}
+EOF
+    check_runner_args 1 --vitest-task $'vitest workers=1\nvitest project order=0,1,tail' || return 1
+    check_runner_args 2 --vitest-task $'vitest workers=2\nvitest project order=0,1,tail' || return 1
+
+    cp node_modules/vitest/runner-fixture.mjs node_modules/vitest/node.mjs || return 1
+    cat >>node_modules/vitest/node.mjs <<'EOF' || return 1
+function isNativeSerialTail(spec) {
+    const { isolate, sequence: { groupOrder: order } } = spec.project.config;
+    return isolate === true && order === 0 && spec.project.config.maxWorkers === 1;
+}
+EOF
+    TEST_WORKER_COUNT_TAIL=1 check_runner_args 1 --vitest-task $'vitest workers=1\nvitest project order=1,2,tail' || return 1
+    TEST_WORKER_COUNT_TAIL=1 check_runner_args 2 --vitest-task $'vitest workers=2\nvitest project order=0,1,tail' || return 1
 
     printf 'export const startVitest = () => {};\n' >node_modules/vitest/node.mjs || return 1
     if invalid_output=$(DEVFLOW_GATE_WORKERS=1 ./scripts/e2e-run.sh --vitest-task 2>&1) ||
