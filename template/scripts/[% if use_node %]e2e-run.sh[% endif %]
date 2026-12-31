@@ -111,6 +111,22 @@ function serializeBrowserPools(source) {
 }
 
 function serializeLegacyPools(source) {
+    // Bound the native typecheck pool's project fan-out after sharding. Older
+    // Vitest tracks only the result promise, newer legacy builds also track start.
+    const typecheckContext = source.match(/function createTypecheckPool\((\w+)\) \{/)?.[1];
+    if (!typecheckContext) throw new Error('DEVFLOW_GATE_WORKERS cannot find the legacy Vitest typecheck pool');
+    const typecheckLimit = `Math.min(${typecheckContext}.config.maxWorkers ?? ${limit}, ${limit})`;
+    source = replaceDispatch(source,
+        /(?:promises\.push\(startTypechecker\(project, files\)\)|startTypechecker\(project, files\));/,
+        dispatch => {
+            const promisesPerProject = dispatch.startsWith('promises.push') ? 2 : 1;
+            // Earlier workspace projects can default to watch even in a run.
+            // In one-shot mode the compiler must exit before its batch settles.
+            return `if (!${typecheckContext}.config.watch) project.config.watch = false;
+${dispatch}
+if (promises.length >= ${promisesPerProject} * ${typecheckLimit}) await Promise.all(promises.splice(0));`;
+        });
+
     // Legacy Vitest shards and sorts each pool. Leave those calls concurrent
     // and queue only the already selected work, including pool creation.
     source = replaceDispatch(source,

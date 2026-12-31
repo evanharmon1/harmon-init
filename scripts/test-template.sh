@@ -575,6 +575,46 @@ EOF
     runner_exit 0 playwright-relocated-admitted env DEVFLOW_GATE_WORKERS=2 EXPECT_WORKERS=2 ./scripts/e2e-run.sh --a11y-task
 )
 
+# Exercise the real legacy compiler fan-out when Vitest and TypeScript are installed.
+test_installed_legacy_typecheck() (
+    local deps=$1 fixture project
+    fixture=$(mktemp -d "$job_tmp/installed-typecheck.XXXXXX") || return 1
+    cd "$fixture" || return 1
+    mkdir -p scripts node_modules/.bin a b || return 1
+    cp "$dest/scripts/e2e-run.sh" scripts/ || return 1
+    ln -s "$deps/vitest" node_modules/vitest || return 1
+    ln -s "$deps/typescript" node_modules/typescript || return 1
+    ln -s ../vitest/vitest.mjs node_modules/.bin/vitest || return 1
+    ln -s ../typescript/bin/tsc node_modules/.bin/tsc || return 1
+    printf '%s\n' '{"type":"module"}' >package.json || return 1
+    printf '%s\n' 'export default { test: { maxWorkers: 4, minWorkers: 1, typecheck: { enabled: true, only: true } } };' >vitest.config.js || return 1
+    cat >vitest.workspace.js <<'EOF' || return 1
+export default ['a', 'b'].map(name => ({ test: {
+    name, root: './' + name, typecheck: { enabled: true, only: true },
+} }));
+EOF
+    for project in a b; do
+        printf '%s\n' '{"compilerOptions":{"target":"ES2022","module":"ESNext","moduleResolution":"bundler","skipLibCheck":true},"include":["*.ts"]}' >"$project/tsconfig.json" || return 1
+        printf "import { test, expectTypeOf } from 'vitest'; test('%s', () => expectTypeOf(1).toBeNumber());\n" "$project" >"$project/types.test-d.ts" || return 1
+    done
+    cat >compiler-trace.cjs <<'EOF' || return 1
+if (process.argv[1]?.endsWith('/tsc')) {
+    const { appendFileSync } = require('node:fs');
+    const trace = delta => appendFileSync(process.env.COMPILER_TRACE, Date.now() + ' ' + delta + '\n');
+    trace(1);
+    process.on('exit', () => trace(-1));
+}
+EOF
+    runner_exit 0 typecheck env DEVFLOW_GATE_WORKERS=1 NODE_OPTIONS="--require=$fixture/compiler-trace.cjs" \
+        COMPILER_TRACE="$fixture/compiler.trace" ./scripts/e2e-run.sh --vitest-task || return 1
+    if ! grep -qF '2 passed' typecheck.log ||
+        ! sort -nk1,1 -k2,2 compiler.trace | awk '{active += $2; if ($2 == 1) started++; if (active > 1) overlapped = 1}
+            END { exit(started != 2 || active != 0 || overlapped) }'; then
+        cat typecheck.log compiler.trace >&2
+        return 1
+    fi
+)
+
 # Vitest is optional because the ordinary web fixtures do not install it.
 test_installed_vitest() (
     local deps fixture
@@ -582,6 +622,13 @@ test_installed_vitest() (
     if [ -z "$timeout_bin" ] || [ ! -x "$deps/.bin/vitest" ]; then
         echo 'Installed Vitest tests need timeout and a local Vitest executable' >&2
         return 1
+    fi
+
+    local vitest_major
+    vitest_major=$(node -p "require(process.argv[1]).version.split('.')[0]" "$deps/vitest/package.json") || return 1
+    if [ "$vitest_major" -lt 4 ] && [ -x "$deps/.bin/tsc" ]; then
+        test_installed_legacy_typecheck "$deps"
+        return $?
     fi
 
     fixture=$(mktemp -d "$job_tmp/installed-vitest.XXXXXX") || return 1
