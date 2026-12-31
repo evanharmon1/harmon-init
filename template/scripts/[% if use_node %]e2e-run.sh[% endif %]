@@ -56,6 +56,7 @@ capped_vitest() {
 import { createRequire } from 'node:module';
 import { availableParallelism } from 'node:os';
 import { realpathSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const limit = Number(process.env.DEVFLOW_GATE_WORKERS);
@@ -76,7 +77,7 @@ async function withoutTerminal(action) {
 }
 
 // Vitest can capture terminal state at import or read it at dependency check time.
-const { startVitest, VitestPackageInstaller, BaseSequencer } = await withoutTerminal(() => import(pathToFileURL(nodeEntry)));
+const { createVitest, startVitest, VitestPackageInstaller } = await withoutTerminal(() => import(pathToFileURL(nodeEntry)));
 const packageInstaller = new VitestPackageInstaller();
 const ensureInstalled = packageInstaller.ensureInstalled.bind(packageInstaller);
 packageInstaller.ensureInstalled = (...args) => withoutTerminal(() => ensureInstalled(...args));
@@ -146,36 +147,28 @@ function capWorkers(vitest) {
     }
 }
 
-const fromVitest = createRequire(nodeEntry);
-const admission = {
-    name: 'devflow-worker-limit',
-    enforce: 'post',
-    async config(config) {
-        const test = config.test ??= {};
-        const sequence = test.sequence ??= {};
-        let Sequencer = sequence.sequencer ?? BaseSequencer;
-        const shuffleFiles = typeof sequence.shuffle === 'object' ? sequence.shuffle?.files : sequence.shuffle;
-        if (!sequence.sequencer && shuffleFiles) {
-            const helpers = await import(pathToFileURL(fromVitest.resolve('@vitest/utils/helpers')));
-            const shuffle = helpers.shuffle ?? (await import(pathToFileURL(fromVitest.resolve('@vitest/utils')))).shuffle;
-            sequence.seed ??= Date.now();
-            Sequencer = class extends BaseSequencer {
-                async sort(files) {
-                    return shuffle(files, this.ctx.config.sequence.seed);
-                }
-            };
-        }
-        // Vitest constructs the sequencer before dispatching to any test pool.
-        sequence.sequencer = class extends Sequencer {
-            constructor(vitest) {
-                capWorkers(vitest);
-                super(vitest);
-            }
-        };
-    },
-};
+// Obtain the unexported runner prototype without loading the project config or
+// running tests. Keep Vite's probe environment separate from native startup.
+const environment = process.env;
+let runner;
+try {
+    process.env = { ...environment };
+    const context = await createVitest('test', {
+        root: dirname(nodeEntry), config: false, watch: false, cache: false,
+    });
+    await context.close();
+    runner = Object.getPrototypeOf(context);
+} finally {
+    process.env = environment;
+}
 
-const vitest = await startVitest('test', [], { run: true }, { plugins: [admission] }, { packageInstaller });
+// Native startup calls start on the fully resolved instance before scheduling.
+const start = runner.start;
+runner.start = function (...args) {
+    capWorkers(this);
+    return start.apply(this, args);
+};
+const vitest = await startVitest('test', [], { run: true }, undefined, { packageInstaller });
 if (vitest && !vitest.shouldKeepServer()) {
     // Older versions can return early without having finished closing.
     await vitest.close();
