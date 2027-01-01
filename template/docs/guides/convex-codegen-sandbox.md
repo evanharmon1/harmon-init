@@ -17,15 +17,18 @@ in the environment, `.env.local` or `.env` takes precedence over that inference.
 Before installing dependencies, the task takes a shared repository lock and
 checks both ports in every registered checkout's
 `.convex/local/default/config.json`, including the main checkout. It reserves
-the first disjoint pair starting at 3210/3211 in `convex-ports.json` in the
-common Git directory. Pending entries use Git's worktree admin name, so
-`git worktree move` preserves the reservation. Only the creating command
-releases a live reservation, after it verifies the saved ports or detects
-that the installer selected another deployment. Siblings count both pending
-ports and saved config ports. Manual setup leaves the pair reserved until
-worktree removal. The next allocation drops removed trees. The lock covers
-allocation only. Other repositories and unrelated processes can
-still occupy a port.
+the first disjoint pair starting at 3210/3211 by creating an empty directory
+in the new checkout, for example `.convex/worktree-ports-3230-3231`.
+The directory moves with the worktree and disappears on removal. Keep it
+until setup finishes. Deleting local state or running a cleanup that removes
+empty directories can release the pair.
+
+Siblings count both reserved and saved ports, even if they differ during
+installation. The reservation protects the pair while an installer writes
+its config. The creating command removes the directory after validating the
+saved ports or detecting a different deployment. Manual setup leaves it in
+place until worktree removal. The lock covers allocation only. Other
+repositories and unrelated processes can still occupy a port.
 
 The task pins an existing anonymous config before installation. For a fresh
 sandbox in a package that declares Convex, it uses the main checkout's
@@ -33,12 +36,15 @@ installed CLI when available to run `convex dev --once --skip-push` in the
 new checkout before install hooks. This creates credentials and saves the
 ports without pushing project functions. Otherwise it uses the new checkout's
 CLI after installation with the same `--skip-push` flag if the installer
-has not already started Convex.
+has not already started Convex. Both paths require a direct `convex`
+dependency or dev dependency in the checkout's root `package.json`.
+A transitive CLI alone does not qualify.
 Bootstrap can download the backend. Keep `.convex/` and `.env.local` out of Git.
 
 ## Installer hooks
 
-If a custom hook starts the sandbox before a config exists, it **must** pass
+In a package that declares Convex, a custom hook that starts the sandbox
+before a config exists **must** pass
 the reservation on that first launch. Convex does not read these variables
 itself. In the hook's anonymous worktree path, use the following command.
 
@@ -74,12 +80,11 @@ supports these hidden flags.
 )
 ```
 
-After a move, check the current reservation before installing. Match the
-last component of `git rev-parse --absolute-git-dir` to the key in
-`convex-ports.json` below. If the entry is absent or differs from the printed
-pair, discard the old numbers. Check for an existing config first. If neither
-a reservation nor a config exists, create a fresh worktree before starting
-the sandbox.
+Before using the printed pair, including after a move, confirm the matching
+empty directory still exists and the project declares Convex. If the marker
+is gone, discard the old numbers. Check for an existing config first. If
+neither a reservation nor a config exists, create a fresh worktree before
+starting the sandbox.
 
 ## Repair a collision
 
@@ -87,10 +92,12 @@ Stop the affected backend and pause worktree creation. Check the reservations
 and each checkout's saved ports without printing credentials.
 
 ```sh
-cat "$(git rev-parse --git-common-dir)/convex-ports.json"
 git worktree list --porcelain | while IFS= read -r line; do
   case "$line" in
     "worktree "*)
+      for marker in "${line#worktree }/.convex"/worktree-ports-*; do
+        if [ -d "$marker" ]; then printf '%s\n' "$marker"; fi
+      done
       cfg="${line#worktree }/.convex/local/default/config.json"
       if [ -f "$cfg" ]; then
         printf '%s ' "${line#worktree }"
@@ -101,7 +108,8 @@ git worktree list --porcelain | while IFS= read -r line; do
 done
 ```
 
-In the affected worktree, substitute two free, unreserved ports below.
+In the affected checkout, confirm the root package declares Convex and
+substitute two free, unreserved ports below.
 Preserve the deployment name, admin key and instance secret. A ports-only
 file cannot bootstrap a new sandbox.
 
@@ -111,7 +119,7 @@ tmp=$(mktemp "$cfg.XXXXXX") &&
   jq '.ports.cloud=3230 | .ports.site=3231' "$cfg" >"$tmp" &&
   mv "$tmp" "$cfg" &&
   CONVEX_AGENT_MODE=anonymous CONVEX_DEPLOYMENT=anonymous:anonymous-agent \
-    pnpm exec convex dev --once
+    pnpm exec convex dev --once --skip-push
 ```
 
 Repeat the port check. In each worktree with an `anonymous-agent` sandbox,

@@ -2740,7 +2740,6 @@ grep -qx "install --frozen-lockfile $fixture/.worktrees/node-tree" "$pnpm_marker
 echo "==> Convex reservations cover both ports and survive parallel creation"
 cfg=.convex/local/default/config.json
 refute_exists "$fixture/.worktrees/node-tree/.convex" "ordinary Node tree gained a sandbox"
-refute_exists "$fixture/.git/convex-ports.json" "ordinary Node tree reserved ports"
 refute_exists "$fixture/.git/convex-ports.lock" "ordinary Node tree acquired the Convex lock"
 # A second creation sees an in-flight reservation before either tree has a
 # config. Hold the first install at a barrier instead of racing a sleep.
@@ -2774,6 +2773,11 @@ new cv/follower --base "$cv_base" --no-install >"$test_tmp/follower.log"
 # A transient config also cannot release the pair held by the installer.
 pending_cfg="$fixture/.worktrees/cv/pending/$cfg"
 mkdir -p "${pending_cfg%/*}"
+: >"$pending_cfg"
+new cv/truncated --base "$cv_base" --no-install >"$test_tmp/truncated.log"
+grep -q 'Reserved Convex cloud/site ports 3214 3215' "$test_tmp/truncated.log" ||
+    fail "incomplete installer config lost its pending pair"
+rm_wt cv/truncated >/dev/null || fail "reservation blocked ordinary worktree removal"
 echo '{"ports":{"cloud":3214,"site":3215},"deploymentName":"local-other"}' >"$pending_cfg"
 new cv/during --base "$cv_base" --no-install >"$test_tmp/during.log"
 rm "$pending_cfg"
@@ -2793,7 +2797,19 @@ grep -q 'Reserved Convex cloud/site ports 3214 3215' "$test_tmp/moved.log" ||
     fail "moving a pending worktree released its printed ports"
 rm_wt cv/next --force >/dev/null
 rm_wt cv/after-move --force >/dev/null
-rm_wt cv/moved --force >/dev/null
+rm_wt cv/moved >/dev/null
+# Git reuses the admin name and checkout path. Neither can resurrect a pair.
+CONVEX_AGENT_MODE=anonymous new cv/reuse --base "$cv_base" --no-install >/dev/null
+[ -d "$fixture/.worktrees/cv/reuse/.convex/worktree-ports-3210-3211" ] ||
+    fail "no-install did not leave a worktree-scoped reservation"
+rm_wt cv/reuse >/dev/null
+CONVEX_DEPLOYMENT=dev:chosen new cv/reuse --base "$cv_base" --no-install >/dev/null
+new cv/after-reuse --base "$cv_base" --no-install >"$test_tmp/reused.log"
+if grep -q 'Reserved Convex' "$test_tmp/reused.log"; then
+    fail "replacement inherited a removed worktree's reservation"
+fi
+rm_wt cv/after-reuse >/dev/null
+rm_wt cv/reuse >/dev/null
 cp "$test_tmp/pnpm-original" "$stub_bin/pnpm"
 
 new cv/old --no-install >/dev/null
@@ -2809,9 +2825,11 @@ cv_b=$!
 wait "$cv_a" || fail "first parallel Convex creation failed"
 wait "$cv_b" || fail "second parallel Convex creation failed"
 reservation() {
-    local admin
-    admin="$(git -C "$fixture/.worktrees/$1" rev-parse --absolute-git-dir)"
-    jq -r --arg id "${admin##*/}" '.[$id] // [] | join(" ")' "$fixture/.git/convex-ports.json"
+    local entry
+    for entry in "$fixture/.worktrees/$1/.convex"/worktree-ports-*; do
+        [ -d "$entry" ] || continue
+        printf '%s %s\n' "$(basename "$entry" | cut -d- -f3)" "${entry##*-}"
+    done
 }
 case "$(reservation cv/a) $(reservation cv/b)" in
 "3216 3217 3218 3219" | "3218 3219 3216 3217") ;;
@@ -2840,11 +2858,18 @@ printf '{"ports":{"cloud":%s,"site":%s},"adminKey":"fresh","deploymentName":"ano
 CLI
 chmod +x node_modules/.bin/convex
 INSTALL
-new cv/fresh >/dev/null || fail "Convex bootstrap failed"
+# Both routes require a direct declaration, even when a transitive binary
+# exists. The CLI stub fails on any unexpected worktree.
+new cv/transitive >/dev/null || fail "fallback launched an undeclared Convex CLI"
+refute_exists "$fixture/.worktrees/cv/transitive/$cfg" "transitive CLI created a config"
+rm_wt cv/transitive --force >/dev/null
+new cv/fresh --base "$cv_base" >/dev/null || fail "Convex bootstrap failed"
 grep -q '"fresh"' "$fixture/.worktrees/cv/fresh/$cfg" || fail "CLI did not create fresh credentials"
 # A main CLI can create a genuine sandbox before even an unmodified hook.
 mkdir -p "$fixture/node_modules/.bin"
 cp "$fixture/.worktrees/cv/fresh/node_modules/.bin/convex" "$fixture/node_modules/.bin/convex"
+new cv/undeclared >/dev/null || fail "seed launched an undeclared Convex CLI"
+rm_wt cv/undeclared --force >/dev/null
 cat >"$stub_bin/pnpm" <<'INSTALL'
 #!/usr/bin/env bash
 set -eu
