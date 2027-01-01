@@ -18,7 +18,10 @@ Before installing dependencies, the task takes a shared repository lock and
 checks both ports in every registered checkout's
 `.convex/local/default/config.json`, including the main checkout. It reserves
 the first disjoint pair starting at 3210/3211 in `convex-ports.json` in the
-common Git directory. The next allocation drops removed trees. The lock
+common Git directory. Pending entries use Git's worktree admin name, so
+`git worktree move` preserves the reservation. Once a sandbox exists, its
+config records the ports. Selecting another deployment ends the pending
+reservation. The next allocation drops removed trees. The lock
 covers allocation only. Other repositories and unrelated processes can
 still occupy a port.
 
@@ -27,7 +30,8 @@ sandbox in a package that declares Convex, it uses the main checkout's
 installed CLI when available to run `convex dev --once --skip-push` in the
 new checkout before install hooks. This creates credentials and saves the
 ports without pushing project functions. Otherwise it uses the new checkout's
-CLI after installation if the installer has not already started Convex.
+CLI after installation with the same `--skip-push` flag if the installer
+has not already started Convex.
 Bootstrap can download the backend. Keep `.convex/` and `.env.local` out of Git.
 
 ## Installer hooks
@@ -38,7 +42,7 @@ itself. In the hook's anonymous worktree path, use the following command.
 
 ```sh
 CONVEX_AGENT_MODE=anonymous CONVEX_DEPLOYMENT=anonymous:anonymous-agent \
-  pnpm exec convex dev --once \
+  pnpm exec convex dev --once --skip-push \
     --local-cloud-port "${WORKTREE_CONVEX_CLOUD_PORT:?}" \
     --local-site-port "${WORKTREE_CONVEX_SITE_PORT:?}"
 ```
@@ -49,15 +53,29 @@ detects the mismatch. The task rejects an incomplete or mismatched config
 after startup. Convex 1.52.0 needs a deployment name for project-local
 discovery, an admin key and a backend version. The instance secret is optional.
 
-With `--no-install` or a missing CLI, install dependencies in the new checkout
-and use the two numbers printed by the task on the **first** launch. For
-example, if the reservation was 3230/3231, run the following command. These
-hidden flags are supported by Convex 1.52.0.
+## Manual installation
+
+After `--no-install` or a missing CLI, **export both printed ports in the
+new checkout before running any installer**. The creation command's exports
+end when it exits. For example, for 3230/3231 in a pnpm project, use the
+following commands in the same shell. Convex 1.52.0 supports these hidden
+flags.
 
 ```sh
-CONVEX_AGENT_MODE=anonymous CONVEX_DEPLOYMENT=anonymous:anonymous-agent \
-  pnpm exec convex dev --once --local-cloud-port 3230 --local-site-port 3231
+export WORKTREE_CONVEX_CLOUD_PORT=3230 WORKTREE_CONVEX_SITE_PORT=3231
+export CONVEX_AGENT_MODE=anonymous CONVEX_DEPLOYMENT=anonymous:anonymous-agent
+pnpm install --frozen-lockfile &&
+  pnpm exec convex dev --once --skip-push \
+    --local-cloud-port "$WORKTREE_CONVEX_CLOUD_PORT" \
+    --local-site-port "$WORKTREE_CONVEX_SITE_PORT"
 ```
+
+After a move, check the current reservation before installing. Match the
+last component of `git rev-parse --absolute-git-dir` to the key in
+`convex-ports.json` below. If the entry is absent or differs from the printed
+pair, discard the old numbers. Check for an existing config first. If neither
+a reservation nor a config exists, create a fresh worktree before starting
+the sandbox.
 
 ## Repair a collision
 

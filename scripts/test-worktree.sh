@@ -2774,7 +2774,14 @@ grep -qx '3210 3211' "$test_tmp/cv-install" || fail "installer did not receive f
 grep -q 'Reserved Convex cloud/site ports 3212 3213' "$test_tmp/follower.log" ||
     fail "pending sibling did not establish anonymous intent"
 rm_wt cv/pending --force >/dev/null
-rm_wt cv/follower --force >/dev/null
+git -C "$fixture" worktree move .worktrees/cv/follower .worktrees/cv/moved
+CONVEX_AGENT_MODE=anonymous new cv/next --base "$cv_base" --no-install >/dev/null
+new cv/after-move --base "$cv_base" --no-install >"$test_tmp/moved.log"
+grep -q 'Reserved Convex cloud/site ports 3214 3215' "$test_tmp/moved.log" ||
+    fail "moving a pending worktree released its printed ports"
+rm_wt cv/next --force >/dev/null
+rm_wt cv/after-move --force >/dev/null
+rm_wt cv/moved --force >/dev/null
 cp "$test_tmp/pnpm-original" "$stub_bin/pnpm"
 
 new cv/old --no-install >/dev/null
@@ -2790,7 +2797,9 @@ cv_b=$!
 wait "$cv_a" || fail "first parallel Convex creation failed"
 wait "$cv_b" || fail "second parallel Convex creation failed"
 reservation() {
-    jq -r --arg root "$fixture/.worktrees/$1" '.[$root] | join(" ")' "$fixture/.git/convex-ports.json"
+    local admin
+    admin="$(git -C "$fixture/.worktrees/$1" rev-parse --absolute-git-dir)"
+    jq -r --arg id "${admin##*/}" '.[$id] // [] | join(" ")' "$fixture/.git/convex-ports.json"
 }
 case "$(reservation cv/a) $(reservation cv/b)" in
 "3216 3217 3218 3219" | "3218 3219 3216 3217") ;;
@@ -2810,9 +2819,8 @@ set -eu
 [ "$CONVEX_AGENT_MODE" = anonymous ]
 [ "$CONVEX_DEPLOYMENT" = anonymous:anonymous-agent ]
 case "$PWD" in
-*/cv/fresh) [ "$*" = "dev --once --local-cloud-port 3220 --local-site-port 3221" ] ;;
-*/cv/seed) [ "$*" = "dev --once --local-cloud-port 3222 --local-site-port 3223 --skip-push" ] ;;
-*/cv/custom) [ "$*" = "dev --once --local-cloud-port 3222 --local-site-port 3223" ] ;;
+*/cv/fresh) [ "$*" = "dev --once --local-cloud-port 3220 --local-site-port 3221 --skip-push" ] ;;
+*/cv/seed | */cv/custom) [ "$*" = "dev --once --local-cloud-port 3222 --local-site-port 3223 --skip-push" ] ;;
 *) exit 1 ;;
 esac
 mkdir -p .convex/local/default
@@ -2832,11 +2840,12 @@ if [ "$1" = --version ]; then echo 9.0.0; exit; fi
 cfg=.convex/local/default/config.json
 case "$PWD" in
 */cv/seed)
-    jq -e '.ports == {"cloud":3222,"site":3223} and .adminKey == "fresh"' "$cfg" >/dev/null
+    grep -q '"cloud":3222,"site":3223' "$cfg"
+    grep -q '"adminKey":"fresh"' "$cfg"
     ;;
 */cv/custom)
     CONVEX_AGENT_MODE=anonymous CONVEX_DEPLOYMENT=anonymous:anonymous-agent \
-        "$CV_CLI" dev --once --local-cloud-port "$WORKTREE_CONVEX_CLOUD_PORT" --local-site-port "$WORKTREE_CONVEX_SITE_PORT"
+        "$CV_CLI" dev --once --local-cloud-port "$WORKTREE_CONVEX_CLOUD_PORT" --local-site-port "$WORKTREE_CONVEX_SITE_PORT" --skip-push
     ;;
 */cv/wrong)
     mkdir -p "${cfg%/*}"
@@ -2860,7 +2869,12 @@ case "$PWD" in
     ;;
 esac
 INSTALL
-new cv/seed --base "$cv_base" >/dev/null || fail "installer ran before sandbox seeding"
+mkdir "$test_tmp/no-jq"
+printf '#!/bin/sh\nexit 127\n' >"$test_tmp/no-jq/jq"
+chmod +x "$test_tmp/no-jq/jq"
+PATH="$test_tmp/no-jq:$PATH" new cv/seed --base "$cv_base" >/dev/null ||
+    fail "installer ran before sandbox seeding without jq"
+[ -z "$(reservation cv/seed)" ] || fail "completed sandbox still marked pending"
 rm_wt cv/seed --force >/dev/null
 CONVEX_DEPLOYMENT=dev:chosen new cv/selected --base "$cv_base" >/dev/null || fail "explicit deployment overwritten"
 CONVEX_DEPLOY_KEY=fixture new cv/selected-key --base "$cv_base" >/dev/null || fail "deploy key ignored"
@@ -2874,7 +2888,7 @@ CV_CLI="$test_tmp/cv-cli" new cv/custom --base "$cv_base" >/dev/null ||
     fail "installer-triggered first launch did not use its reservation"
 rm_wt cv/custom --force >/dev/null
 new cv/dotenv --base "$cv_base" >/dev/null || fail "installer-written deployment ignored"
-rm_wt cv/dotenv --force >/dev/null
+[ -z "$(reservation cv/dotenv)" ] || fail "explicit deployment kept its pending reservation"
 if new cv/wrong --base "$cv_base" >"$test_tmp/wrong.log" 2>&1; then
     fail "silently repinned a sandbox launched on another tree's ports"
 fi
@@ -2911,6 +2925,14 @@ for cv_name in old a b fresh existing; do
     rm_wt "cv/$cv_name" --force >/dev/null
 done
 rm -f "$fixture/$cfg"
+# cv/dotenv is now the only Convex sibling. Its dev selector must not
+# bootstrap an anonymous deployment in an unconfigured checkout.
+new cv/neutral --base "$cv_base" --no-install >"$test_tmp/cv-neutral.log"
+if grep -q 'Reserved Convex' "$test_tmp/cv-neutral.log"; then
+    fail "superseded reservation propagated anonymous intent"
+fi
+rm_wt cv/neutral --force >/dev/null
+rm_wt cv/dotenv --force >/dev/null
 
 rm_wt node-tree >/dev/null || fail "cleanup of the node tree failed"
 
