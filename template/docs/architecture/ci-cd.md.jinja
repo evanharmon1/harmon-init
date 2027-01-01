@@ -149,6 +149,15 @@ No deployment or measurement is performed on this path.
   with no cleanup at all. A stranded `claim:claude` blocks further mentions on
   that target until someone removes it by hand.
 [% endif %]
+  To plan and implement in one run, an authorized sender posts a new **issue**
+  comment containing only `@claude` followed by one space and `chain`. PRs and
+  reviews cannot start the chain. The plan job posts the final plan as a
+  separate issue comment and checks that GitHub returned the same text and a
+  comment ID. Only after publication and claim release succeed does the
+  implementation workflow take a fresh claim and use that exact plan, even
+  if someone later edits the comment. A missing plan, failed post or new
+  competing claim stops the chain. Each stage keeps its own budget and
+  optional zero-usage retry. Use `plan` alone to inspect the plan first.
 [% if use_codeql %]
 - `codeql.yml` — CodeQL SAST runs automatically and for free on public
   repositories. Private/internal repositories require paid GitHub Code Security

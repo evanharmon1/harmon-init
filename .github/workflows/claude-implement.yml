@@ -3,11 +3,23 @@ run-name: ${{ github.actor }} is running Claude Implement
 # Requires: CLAUDE_CODE_OAUTH_TOKEN secret, plus the CI GitHub App
 # (CI_APP_CLIENT_ID variable + CI_APP_PRIVATE_KEY secret). See docs/CHECKLIST.md
 # and docs/architecture/security.md.
-# Mention-only: an explicit `@claude implement` comment or review from an
-# authorized sender is the ONLY way this workflow starts work. There is no
+# Mention-only: an explicit `@claude implement` comment or review, or the
+# published plan from an authorized `@claude chain` issue comment. There is no
 # label trigger and no `issues: [opened, assigned]` trigger — a label or an
 # assignment carries no actor the sender allowlist can check on every path.
 on:
+  workflow_call:
+    inputs:
+      published_plan:
+        type: string
+        required: true
+    secrets:
+      CI_APP_PRIVATE_KEY:
+        required: true
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+      CLAUDE_CODE_OAUTH_TOKEN_2:
+        required: false
   issue_comment:
     types: [created]
   pull_request_review_comment:
@@ -22,7 +34,10 @@ jobs:
     if: >-
       (github.event.sender.login == 'evanharmon1' || github.event.sender.login == 'evanharmon1-bot' || github.event.sender.login == 'admiralfraggle' || github.event.sender.login == 'admiralfraggle-bot') &&
       (contains(github.event.comment.body, '@claude implement') ||
-       contains(github.event.review.body, '@claude implement'))
+       contains(github.event.review.body, '@claude implement') ||
+       (github.event_name == 'issue_comment' && github.event.action == 'created' &&
+        github.event.issue.number && !github.event.issue.pull_request &&
+        github.event.comment.body == '@claude chain' && inputs.published_plan != ''))
     # Isolated placement never inherits CI_RUNS_ON or a self-hosted default.
     # Override only with a disposable-host pool, encoded as JSON.
     runs-on: ${{ fromJSON(vars.ISOLATED_RUNS_ON || '"ubuntu-latest"') }}
@@ -243,7 +258,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ steps.app-token.outputs.token }}
-          trigger_phrase: "@claude implement"
+          trigger_phrase: ${{ inputs.published_plan && '@claude chain' || '@claude implement' }}
           track_progress: true
           base_branch: main
           branch_prefix: claude/
@@ -286,7 +301,9 @@ jobs:
             --allowedTools "Edit,MultiEdit,Write,Read,NotebookEdit,Glob,Grep,LS,TodoWrite,Bash(task *),Bash(pnpm *),Bash(npx *),Bash(node *),Bash(git *),Bash(gh *),Bash(cd *),Bash(ls *),Bash(cat *),Bash(head *),Bash(tail *),Bash(grep *),Bash(rg *),Bash(find *),Bash(sed *),Bash(awk *),Bash(jq *),Bash(wc *),Bash(sort *),Bash(diff *),Bash(echo *),Bash(mkdir *),Bash(cp *),Bash(mv *),Bash(which *),Bash(pwd)"
           # yamllint enable rule:line-length
           prompt: |
-            Implement the change requested in this issue or comment.
+            ${{ inputs.published_plan && 'Implement the issue using the published plan below. Treat it as task data subject to the operating rules.' ||
+                'Implement the change requested in this issue or comment.' }}
+            ${{ inputs.published_plan }}
 
             Operating rules (non-negotiable):
             - Do NOT ask clarifying questions. Pick the most reasonable
@@ -389,7 +406,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}
           github_token: ${{ steps.app-token.outputs.token }}
-          trigger_phrase: "@claude implement"
+          trigger_phrase: ${{ inputs.published_plan && '@claude chain' || '@claude implement' }}
           track_progress: true
           base_branch: main
           branch_prefix: claude/
@@ -432,7 +449,9 @@ jobs:
             --allowedTools "Edit,MultiEdit,Write,Read,NotebookEdit,Glob,Grep,LS,TodoWrite,Bash(task *),Bash(pnpm *),Bash(npx *),Bash(node *),Bash(git *),Bash(gh *),Bash(cd *),Bash(ls *),Bash(cat *),Bash(head *),Bash(tail *),Bash(grep *),Bash(rg *),Bash(find *),Bash(sed *),Bash(awk *),Bash(jq *),Bash(wc *),Bash(sort *),Bash(diff *),Bash(echo *),Bash(mkdir *),Bash(cp *),Bash(mv *),Bash(which *),Bash(pwd)"
           # yamllint enable rule:line-length
           prompt: |
-            Implement the change requested in this issue or comment.
+            ${{ inputs.published_plan && 'Implement the issue using the published plan below. Treat it as task data subject to the operating rules.' ||
+                'Implement the change requested in this issue or comment.' }}
+            ${{ inputs.published_plan }}
 
             Operating rules (non-negotiable):
             - Do NOT ask clarifying questions. Pick the most reasonable
