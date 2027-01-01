@@ -2736,6 +2736,71 @@ git -C "$fixture" commit -qm "chore: add package.json" >"$test_tmp/commit.log" 2
 new node-tree >/dev/null || fail "worktree-new.sh failed on a Node repo"
 grep -qx "install --frozen-lockfile $fixture/.worktrees/node-tree" "$pnpm_marker" 2>/dev/null ||
     fail "worktree-new.sh did not run 'pnpm install --frozen-lockfile' inside the new tree"
+echo "==> Convex reservations cover both ports and survive parallel creation"
+cfg=.convex/local/default/config.json
+refute_exists "$fixture/.worktrees/node-tree/.convex" "ordinary Node tree gained a sandbox"
+refute_exists "$fixture/.git/convex-ports.json" "ordinary Node tree reserved ports"
+refute_exists "$fixture/.git/convex-ports.lock" "ordinary Node tree acquired the Convex lock"
+new cv/old --no-install >/dev/null
+mkdir -p "$fixture/.worktrees/cv/old/${cfg%/*}" "$fixture/${cfg%/*}"
+printf '%s\n' '{"ports":{"cloud":3213,"site":3214},"deploymentName":"anonymous-agent"}' >"$fixture/.worktrees/cv/old/$cfg"
+printf '%s\n' '{"ports":{"cloud":3210,"site":3211},"deploymentName":"anonymous-agent","adminKey":"fixture-only","extra":42}' >"$fixture/$cfg"
+cp "$fixture/$cfg" "$test_tmp/original-config"
+
+new cv/a --no-install >"$test_tmp/cv-a.log" &
+cv_a=$!
+new cv/b --no-install >"$test_tmp/cv-b.log" &
+cv_b=$!
+wait "$cv_a" || fail "first parallel Convex creation failed"
+wait "$cv_b" || fail "second parallel Convex creation failed"
+reservation() {
+    jq -r --arg root "$fixture/.worktrees/$1" '.[$root] | join(" ")' "$fixture/.git/convex-ports.json"
+}
+case "$(reservation cv/a) $(reservation cv/b)" in
+"3216 3217 3218 3219" | "3218 3219 3216 3217") ;;
+*) fail "parallel Convex reservations collided or reused a sibling port" ;;
+esac
+
+# Simulate an installed CLI. Require both requested ports on the FIRST run.
+cp "$stub_bin/pnpm" "$test_tmp/pnpm-original"
+cat >"$stub_bin/pnpm" <<'INSTALL'
+#!/usr/bin/env bash
+set -eu
+if [ "$1" = --version ]; then echo 9.0.0; exit; fi
+mkdir -p node_modules/.bin
+cat >node_modules/.bin/convex <<'CLI'
+#!/usr/bin/env bash
+set -eu
+[ "$CONVEX_AGENT_MODE" = anonymous ]
+[ "$CONVEX_DEPLOYMENT" = anonymous:anonymous-agent ]
+[ "$*" = "dev --once --local-cloud-port 3220 --local-site-port 3221" ]
+mkdir -p .convex/local/default
+printf '{"ports":{"cloud":%s,"site":%s},"adminKey":"fresh"}\n' "$4" "$6" >.convex/local/default/config.json
+CLI
+chmod +x node_modules/.bin/convex
+INSTALL
+new cv/fresh >/dev/null || fail "Convex bootstrap failed"
+grep -q '"fresh"' "$fixture/.worktrees/cv/fresh/$cfg" || fail "CLI did not create fresh credentials"
+cp "$test_tmp/pnpm-original" "$stub_bin/pnpm"
+
+# Supply an existing project config on checkout via a fixture-only branch.
+git -C "$fixture" add -f "$cfg"
+cv_commit="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m fixture)"
+git -C "$fixture" restore --staged "$cfg"
+new cv/existing --base "$cv_commit" --no-install >/dev/null
+jq -e '.ports == {"cloud":3222,"site":3223} and .adminKey == "fixture-only" and .extra == 42 and .deploymentName == "anonymous-agent"' \
+    "$fixture/.worktrees/cv/existing/$cfg" >/dev/null || fail "existing Convex config lost fields"
+cmp "$fixture/$cfg" "$test_tmp/original-config" || fail "main config changed"
+printf 'invalid\n' >"$fixture/.worktrees/cv/old/$cfg"
+if new cv/broken --no-install >"$test_tmp/cv-broken.log" 2>&1; then
+    fail "invalid sibling config silently ignored"
+fi
+refute_exists "$fixture/.worktrees/cv/broken" "Convex failure left a tree behind"
+for cv_name in old a b fresh existing; do
+    rm_wt "cv/$cv_name" --force >/dev/null
+done
+rm -f "$fixture/$cfg"
+
 rm_wt node-tree >/dev/null || fail "cleanup of the node tree failed"
 
 echo "==> a pnpm workspace without a root package.json still installs"

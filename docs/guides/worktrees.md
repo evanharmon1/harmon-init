@@ -83,6 +83,10 @@ worktree on `main` first, or pass the base explicitly
 (`--base origin/main`). The full option semantics and refusal cases are in
 [../conventions.md](../conventions.md) § Worktrees.
 
+For [anonymous Convex sandboxes](convex-codegen-sandbox.md), creation
+reserves separate cloud and site ports. With `--no-install`, use the printed
+pair when you first start Convex.
+
 **Work in it as a normal checkout.** `cd .worktrees/<name>`, then the ordinary
 Dev Loop from `AGENTS.md`: edit → `task check` → `task verify` → the review
 stages → push → PR. Commit boundaries and pushes are per worktree, so two

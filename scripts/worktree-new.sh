@@ -806,6 +806,137 @@ fi
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# Reserve before install, including --no-install. Keep the registry outside
+# Git’s per-worktree admin records. The common lock covers selection and publication only,
+# so installs and backend downloads in separate trees can still overlap.
+convex_config=.convex/local/default/config.json
+convex_pair=""
+has_convex_sandbox() {
+    local root
+    if [ -f "$tree/$convex_config" ] || [ -d "$tree/convex" ] || [ -f "$tree/convex.json" ]; then
+        return 0
+    fi
+    while IFS= read -r root; do
+        if [ -f "$root/$convex_config" ]; then
+            return 0
+        fi
+    done <<<"$registered"
+    return 1
+}
+convex_ports() {
+    python3 -I - "$tree" "$convex_config" "$@" <<'PY'
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+tree, relative = map(Path, sys.argv[1:3])
+
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(tree), *args])
+
+
+def config(root):
+    path = root / relative
+    try:
+        data = json.loads(path.read_bytes())
+        ports = data["ports"]
+        pair = (ports["cloud"], ports["site"])
+        if not all(type(p) is int and 1 <= p <= 65535 for p in pair):
+            raise ValueError
+        return data
+    except FileNotFoundError:
+        return None
+    except (ValueError, KeyError, TypeError):
+        sys.exit(f"worktree:new: check Convex config and ports in {path}")
+
+
+def anonymous(data):
+    return data and str(data.get("deploymentName", "anonymous-agent")).startswith("anonymous-")
+
+
+def pin(local, cloud, site):
+    if (local["ports"]["cloud"], local["ports"]["site"]) != (cloud, site):
+        local["ports"].update(cloud=cloud, site=site)
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as tmp:
+            json.dump(local, tmp, indent=2)
+            tmp.write("\n")
+        os.replace(tmp.name, path)
+
+
+common = Path(os.fsdecode(git("rev-parse", "--path-format=absolute", "--git-common-dir")[:-1]))
+registry = common / "convex-ports.json"
+with (common / "convex-ports.lock").open("a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    path = tree
+    for part in relative.parts:
+        path /= part
+        if path.is_symlink():
+            sys.exit(f"worktree:new: refusing symlink in {path}")
+
+    local = config(tree)
+    if len(sys.argv) == 4:
+        # An installer can itself materialize the sandbox.
+        if not anonymous(local):
+            sys.exit("worktree:new: expected an anonymous Convex config after bootstrap")
+        pin(local, *map(int, sys.argv[3].split()))
+        sys.exit(0)
+    try:
+        previous = json.loads(registry.read_text())
+    except FileNotFoundError:
+        previous = {}
+    reservations = {}
+    used = set()
+    sandbox = False
+    for field in git("worktree", "list", "--porcelain", "-z").split(b"\0"):
+        if not field.startswith(b"worktree "):
+            continue
+        root = Path(os.fsdecode(field[9:]))
+        if root == tree:
+            continue
+        if str(root) in previous:
+            reservations[str(root)] = previous[str(root)]
+            used.update(previous[str(root)])
+        other = config(root)
+        if other:
+            sandbox = sandbox or anonymous(other)
+            used.update((other["ports"]["cloud"], other["ports"]["site"]))
+
+    if local is not None:
+        if not anonymous(local):
+            sys.exit(0)
+    elif not sandbox and os.getenv("CONVEX_AGENT_MODE") != "anonymous":
+        sys.exit(0)
+
+    for cloud in range(3210, 65535, 2):
+        site = cloud + 1
+        if cloud not in used and site not in used:
+            break
+    else:
+        sys.exit("worktree:new: no unreserved Convex port pair")
+
+    # Only live siblings survive the next allocation, including after rollback.
+    reservations[str(tree)] = [cloud, site]
+    with tempfile.NamedTemporaryFile(mode="w", dir=common, delete=False) as tmp:
+        json.dump(reservations, tmp)
+    os.replace(tmp.name, registry)
+    if local:
+        pin(local, cloud, site)
+    print(cloud, site)
+PY
+}
+if has_convex_sandbox; then
+    have python3 || die "install python3 to reserve local Convex ports"
+    convex_pair="$(convex_ports)"
+    if [ -n "$convex_pair" ]; then
+        echo "==> Reserved Convex cloud/site ports $convex_pair"
+    fi
+fi
+
 # ── Per-tree dependency install ──────────────────────────────────────
 # A linked worktree gets its own working files, so node_modules/.venv from the
 # main checkout are NOT there. Detect what this repo needs from the files in the
@@ -972,6 +1103,21 @@ if [ "$do_install" -eq 1 ]; then
         have uv || die "pyproject.toml is present but uv is not installed — run 'task bootstrap' (or install uv) and re-run"
         echo "==> Installing Python dependencies (uv sync) in the new tree"
         (cd "$tree" && uv sync)
+    fi
+fi
+
+# A ports-only config is invalid. Let the CLI create its own credentials
+# and backend version, requesting the reserved pair on the first launch.
+if [ -n "$convex_pair" ]; then
+    if [ -f "$tree/$convex_config" ]; then
+        convex_ports "$convex_pair"
+    elif [ "$do_install" -eq 1 ] && [ -x "$tree/node_modules/.bin/convex" ]; then
+        (cd "$tree" && CONVEX_AGENT_MODE=anonymous CONVEX_DEPLOYMENT=anonymous:anonymous-agent \
+            node_modules/.bin/convex dev --once --local-cloud-port "${convex_pair% *}" --local-site-port "${convex_pair#* }" </dev/null) ||
+            die "Convex sandbox bootstrap failed in $tree"
+        convex_ports "$convex_pair"
+    else
+        echo "==> Install dependencies and bootstrap with the reserved ports (docs/guides/convex-codegen-sandbox.md)"
     fi
 fi
 
