@@ -211,6 +211,7 @@ tasks:
       - task: test:template-helpers
       - task: test:template-stamp
       - task: test:verify-ci-parity
+      - task: test:vscode
 
   # ── Quality Checks ────────────────────────────────────────────
   check:
@@ -226,6 +227,11 @@ tasks:
     desc: Refresh reviewer copies after editing docs/review-guidelines.md
     cmds:
       - ./scripts/render-review-guidelines.sh --write
+
+  test:vscode:
+    desc: Render the profiles and check the shipped .vscode tasks and debug configs
+    cmds:
+      - ./scripts/test-vscode.sh
 
   test:review-guidelines:
     desc: Prove hand edits fail the drift guard and re-render repairs them
