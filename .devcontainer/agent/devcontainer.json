@@ -62,10 +62,10 @@
   // configs keep their normal names. Smoke runs isolate the prunable caches.
   "mounts": [
     // One cache set per project and profile. Smoke runs prune only their own.
-    "source=cache-pnpm-agent-evanharmon1-harmon-init${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/pnpm,type=volume",
-    "source=cache-uv-agent-evanharmon1-harmon-init${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/uv,type=volume",
-    "source=cache-convex-agent-evanharmon1-harmon-init${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/convex,type=volume",
-    "source=cache-ms-playwright-agent-evanharmon1-harmon-init${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/ms-playwright,type=volume",
+    "source=cache-pnpm-agent-evanharmon1_harmon-init${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/pnpm,type=volume",
+    "source=cache-uv-agent-evanharmon1_harmon-init${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/uv,type=volume",
+    "source=cache-convex-agent-evanharmon1_harmon-init${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/convex,type=volume",
+    "source=cache-ms-playwright-agent-evanharmon1_harmon-init${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/ms-playwright,type=volume",
     "source=claude-code-config-evanharmon1-harmon-init-agent,target=/home/vscode/.claude,type=volume",
     "source=codex-config-evanharmon1-harmon-init-agent,target=/home/vscode/.codex,type=volume",
     "source=shell-history-evanharmon1-harmon-init-agent,target=/home/vscode/.shell-history,type=volume"

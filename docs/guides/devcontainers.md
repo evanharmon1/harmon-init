@@ -386,17 +386,18 @@ is fast. A cache miss is non-fatal — it just rebuilds from the `Dockerfile`.
 ## Tool caches and reset
 
 Rebuilds reuse four Docker volumes per project and profile. The volume
-names use the GitHub organization, project slug and profile (`bot`, `dev` or
-`agent`). Checkouts of the same project on one Docker host share these caches
-within a profile. Smoke tests add a temporary suffix and remove their volumes
-on exit. The rest of `~/.cache` stays container-local.
+names use the profile (`bot`, `dev` or `agent`) and separate the GitHub owner
+from the project slug with an underscore. Checkouts of the same project on
+one Docker host share these caches within a profile. Smoke tests add a
+temporary suffix and remove their volumes on exit. The rest of `~/.cache`
+stays container-local.
 
 | Mount | Volume name | Contents |
 | --- | --- | --- |
-| `~/.cache/pnpm` | `cache-pnpm-<profile>-<org>-<slug>` | pnpm cache and package store under `store/` |
-| `~/.cache/uv` | `cache-uv-<profile>-<org>-<slug>` | uv downloads and builds under `data/` |
-| `~/.cache/convex` | `cache-convex-<profile>-<org>-<slug>` | Convex backend binaries and dashboard |
-| `~/.cache/ms-playwright` | `cache-ms-playwright-<profile>-<org>-<slug>` | Explicit browser downloads |
+| `~/.cache/pnpm` | `cache-pnpm-<profile>-<org>_<slug>` | pnpm cache and package store under `store/` |
+| `~/.cache/uv` | `cache-uv-<profile>-<org>_<slug>` | uv downloads and builds under `data/` |
+| `~/.cache/convex` | `cache-convex-<profile>-<org>_<slug>` | Convex backend binaries and dashboard |
+| `~/.cache/ms-playwright` | `cache-ms-playwright-<profile>-<org>_<slug>` | Explicit browser downloads |
 
 On creation, `.devcontainer/scripts/prune-caches.sh` prepares writable mounts
 before `uv sync`. It skips pruning a volume once a second host checkout path
@@ -404,9 +405,13 @@ has used it, including after a move. This protects other checkouts with
 different tool versions. Resetting that volume clears its checkout history.
 
 For a single checkout, the first rebuild after 30 days runs `pnpm store prune`
-and `uv cache prune`. A failure retries on the next rebuild. This interval
-lets pnpm reuse packages copied across filesystems, which lack the hard links
-that tell pnpm a package is in use. If an existing checkout reports a different
+and `uv cache prune`. Corepack selects the project's pnpm version and pnpm
+runs from the home directory with project hooks disabled. A busy lock skips
+maintenance. Each package manager gets 30 seconds plus a 5-second shutdown
+grace period. A failure or timeout leaves that tool due on the next rebuild.
+
+The interval lets pnpm reuse packages copied across filesystems, which lack
+the hard links that tell pnpm a package is in use. If an existing checkout reports a different
 pnpm store after upgrading, run `pnpm install` in the container and confirm the
 new store with `pnpm store path`.
 

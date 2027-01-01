@@ -232,13 +232,14 @@ def check_cache_config(root, profile):
     cfg = config(folder / 'devcontainer.json')
     key = profile or 'bot'
     actual = [m for m in cfg['mounts'] if 'target=/home/vscode/.cache' in m]
-    # Check project identity against a stable existing volume. No CLI/image
-    # substitution may supply it, even when the checkout path changes.
+    # The container name gives the entire slug, including any hyphens.
+    slug = cfg['containerName'].removeprefix('devcontainer-').removesuffix('-' + key)
     project = next(m.split(',')[0].removeprefix('source=claude-code-config-')
                    for m in cfg['mounts'] if m.startswith('source=claude-code-config-'))
     if profile:
         project = project.removesuffix('-' + profile)
-    expected = [f'source=cache-{name}-{key}-{project}{smoke_suffix},'
+    owner = project.removesuffix('-' + slug)
+    expected = [f'source=cache-{name}-{key}-{owner}_{slug}{smoke_suffix},'
                 f'target={cache_root}{name},type=volume' for name in cache_names]
     check(sorted(actual) == sorted(expected), f'{folder}: unexpected cache mounts {actual}')
     for var, subdir in [('PNPM_CONFIG_STORE_DIR', 'pnpm/store'), ('npm_config_store_dir', 'pnpm/store'),
@@ -262,16 +263,35 @@ def exercise_pruning():
     tools.mkdir(parents=True)
     for name in cache_names:
         (cache/name).mkdir(parents=True)
-    for name in ('mountpoint', 'sudo', 'pnpm', 'uv', 'flock'):
+    project = home / 'checkout'
+    project.mkdir()
+    for name in ('mountpoint', 'sudo', 'uv', 'flock'):
         path = tools / name
         path.write_text('#!/bin/sh\necho "' + name + ' $*" >> "$HOME/log"\n'
                         'test "$FAIL" != "' + name + '"\n')
         path.chmod(0o755)
 
+    # Record the Corepack shim's working directory and the deadline passed
+    # to timeout. Simulate expiration without making the suite wait.
+    (tools/'pnpm').write_text('''#!/bin/sh
+echo "pnpm $*" >> "$HOME/log"
+test "$PWD" -ef "$HOME/checkout" || exit 1
+test "$FAIL" != pnpm
+''')
+    (tools/'timeout').write_text('''#!/bin/sh
+echo "timeout $1 $2 $3 $4" >> "$HOME/log"
+shift 3
+if [ "$FAIL" = timeout ]; then exit 124; fi
+exec "$@"
+''')
+    (tools/'pnpm').chmod(0o755)
+    (tools/'timeout').chmod(0o755)
+    pnpm = f'pnpm --dir {home} --config.ignore-pnpmfile=true store prune'
+
     def prune(fail='', checkout='/host/first clone'):
         log = home / 'log'
         log.write_text('')
-        result = run(['bash', str(repo/'.devcontainer/scripts/prune-caches.sh')], cwd=home,
+        result = run(['bash', str(repo/'.devcontainer/scripts/prune-caches.sh')], cwd=project,
                      env=dict(HOME=str(home), HARMON_CACHE_CHECKOUT=checkout, FAIL=fail,
                               PATH=str(tools)+os.pathsep+os.environ['PATH']))
         check('private-value' not in result, 'Convex config leaked')
@@ -289,32 +309,41 @@ def exercise_pruning():
     partial.mkdir()
     (partial/'in-progress').touch()
     # A linked worktree's host Git directory may be outside the container.
-    (home/'.git').write_text('gitdir: /unmounted-host/worktrees/clone\n')
+    (project/'.git').write_text('gitdir: /unmounted-host/worktrees/clone\n')
     check(not any(line.startswith('sudo ') for line in prune('mountpoint')),
           'unmounted caches were modified')
     prune()
     check((partial/'in-progress').exists() and list(browsers.iterdir()) == [partial],
           'post-create interfered with a browser install')
     check(old.is_dir(), 'missing Convex config should skip pruning')
-    config_file = home/'.convex/local/default/config.json'
+    config_file = project/'.convex/local/default/config.json'
     config_file.parent.mkdir(parents=True)
     for data in ('{', '{"backendVersion":"../manual"}',
                  json.dumps(dict(backendVersion=pin, adminKey='private-value'))):
         config_file.write_text(data)
         calls = prune()
         check(old.is_dir(), 'unsafe prune without a confirmed cached pin')
-        check('pnpm store prune' not in calls and 'uv cache prune' not in calls,
+        check(pnpm not in calls and 'uv cache prune' not in calls,
               'warm cache pruned before due')
     (binaries/pin).mkdir()
     (binaries/pin/'convex-local-backend').touch()
     for name in ('pnpm', 'uv'):
         os.utime(cache/name/'.last-prune', (1, 1))
+    calls = prune('flock')
+    check('flock -n 9' in calls and pnpm not in calls and old.is_dir(),
+          'busy lock did not skip maintenance')
+    calls = prune('timeout')
+    for tool in ('pnpm', 'uv'):
+        check(f'timeout -k 5s 30s {tool}' in calls and
+              (cache/tool/'.last-prune').stat().st_mtime == 1,
+              f'{tool}: missing deadline or timeout advanced the prune stamp')
     calls = prune('pnpm')
-    check('pnpm store prune' in calls and 'uv cache prune' in calls, 'missed scheduled prune')
+    check(pnpm in calls and 'uv cache prune' in calls, 'missed scheduled prune')
     check(not old.exists() and (binaries/pin).is_dir() and unrelated.is_dir()
           and (binaries/'precompiled-link').is_symlink(), 'Convex prune missed or exceeded its scope')
     calls = prune()
-    check('pnpm store prune' in calls and 'uv cache prune' not in calls, 'wrong prune retry')
+    check(pnpm in calls and 'uv cache prune' not in calls, 'wrong prune retry')
+    check(pnpm not in prune(), 'project pnpm was not selected for the retry')
     outside = home/'outside'
     binaries.rename(outside)
     binaries.symlink_to(outside)
@@ -325,11 +354,12 @@ def exercise_pruning():
     outside.rename(binaries)
     for name in ('pnpm', 'uv'):
         os.utime(cache/name/'.last-prune', (1, 1))
-    for checkout in ('/host/second clone', '/host/first clone'):
+    prune('flock', checkout='/host/second clone')
+    for checkout in ('/host/first clone', '/host/second clone'):
         calls = prune(checkout=checkout)
-        check(old.is_dir() and 'pnpm store prune' not in calls and 'uv cache prune' not in calls,
+        check(old.is_dir() and pnpm not in calls and 'uv cache prune' not in calls,
               'a shared cache was pruned by one checkout')
-    print('PASS: retry, Convex pins and shared checkout protection')
+    print('PASS: bounded pruning, project pnpm, retry, Convex pins and shared checkout protection')
 
 
 def exercise_browsers():
@@ -351,14 +381,17 @@ def exercise_browsers():
     cli.parent.mkdir(parents=True)
     cli.write_text('#!/bin/sh\necho "playwright $1 $PLAYWRIGHT_BROWSERS_PATH"\n')
     cli.chmod(0o755)
-    downloads = str(work/'pruning/.cache/ms-playwright')
-    for path in ('/ms-playwright', downloads):
+    image = project/'image-browsers'
+    image.mkdir(mode=0o555)
+    downloads = work/'pruning/.cache/ms-playwright'
+    for cache in (image, downloads, project/'missing-browsers', Path('/ms-playwright')):
+        path = str(cache)
         env = dict(PATH=str(tools)+os.pathsep+os.environ['PATH'], PLAYWRIGHT_BROWSERS_PATH=path)
         for mode in ('--a11y-task', '--e2e-task'):
             output = run(['bash', str(tools/'e2e-run.sh'), mode], env=env)
             calls = [line for line in output.splitlines() if line.startswith('playwright ')]
             expected = [f'playwright test {path}']
-            if mode == '--e2e-task' and path == downloads:
+            if mode == '--e2e-task' and (not cache.is_dir() or os.access(cache, os.W_OK)):
                 expected.insert(0, f'playwright install {path}')
             check(calls == expected, f'{mode}: unexpected browser commands {calls}')
     print('PASS: offline image browsers and explicit writable Playwright installs')
