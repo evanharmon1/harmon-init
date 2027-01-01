@@ -133,6 +133,8 @@ jobs:
     timeout-minutes: 60
     outputs:
       plan: ${{ steps.preview.outputs.plan }}
+      # A failed-jobs retry can republish a plan from an earlier attempt.
+      attempt: ${{ github.run_attempt }}
     env:
       # The S3-compatible backend (Cloudflare R2) reads AWS-style env vars.
       AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -262,11 +264,12 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PLAN: ${{ needs.terraform-plan-apply.outputs.plan }}
+          PLAN_ATTEMPT: ${{ needs.terraform-plan-apply.outputs.attempt }}
           RESULT: ${{ needs.terraform-plan-apply.result }}
         with:
           script: |
             const { owner, repo } = context.repo
-            const { number, head } = context.payload.pull_request
+            const { number, base, head } = context.payload.pull_request
             const marker = '<!-- terraform-plan -->'
             const comments = await github.paginate(github.rest.issues.listComments, {
               owner, repo, issue_number: number, per_page: 100,
@@ -274,17 +277,22 @@ jobs:
             const existing = comments.find(c => c.user?.login === 'github-actions[bot]' &&
               c.user.type === 'Bot' && c.body?.startsWith(marker))
             const planned = process.env.RESULT === 'success'
-            if (!planned && !existing) return
-            const run = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}/attempts/${process.env.GITHUB_RUN_ATTEMPT}`
+            let run = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`
+            if (process.env.PLAN_ATTEMPT) run += `/attempts/${process.env.PLAN_ATTEMPT}`
             const body = [
               marker,
               '## Terraform plan',
-              `Head \`${head.sha}\` · [Workflow run](${run})`,
+              `Base \`${base.sha}\` · Head \`${head.sha}\``,
+              planned ? `Planned merge \`${context.sha}\` · [Workflow run](${run})` : `[Workflow run](${run})`,
               planned && process.env.PLAN || '**No plan available for this head.**',
             ].join('\n\n')
-            // A rerun of an older commit can finish after a newer push.
+            // The default checkout plans the event's merge of both revisions.
             const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number })
-            if (pr.state !== 'open' || pr.head.sha !== head.sha) return
+            if (pr.state !== 'open') return
+            if (pr.base.ref !== base.ref || pr.base.sha !== base.sha || pr.head.sha !== head.sha) {
+              return core.setFailed('Stale Terraform run. Update the PR branch for a fresh plan.')
+            }
+            if (!planned && !existing) return
             if (existing) {
               await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body })
             } else {
@@ -364,8 +372,9 @@ jobs:
             ${{ (vars.TERRAFORM_CI_ENABLED == 'true' && github.event_name != 'merge_group')
             && 'success' || 'skipped' }}
         run: ./scripts/verify-ci-results.sh "terraform-plan-apply=${PLAN_APPLY_RESULT}"
+      # Even a no-op push may need to retire a previous preview.
       - name: Verify the PR plan comment
-        if: github.event_name == 'pull_request' && env.PLAN_APPLY_RESULT == 'success'
+        if: github.event_name == 'pull_request' && env.IS_FORK != 'true' && vars.TERRAFORM_CI_ENABLED == 'true'
         env:
           EXPECTED_RESULT: success
         run: ./scripts/verify-ci-results.sh "terraform-plan-comment=${COMMENT_RESULT}"
