@@ -154,7 +154,6 @@ else:
     mounts = []
     for mount in config['mounts']:
         mount = mount.replace('${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX}', suffix)
-        mount = mount.replace('${devcontainerId}', 'fixture-checkout')
         spec = dict(part.split('=',1) for part in mount.split(','))
         if spec.get('type') != 'volume': continue
         volume = s/'volumes'/spec['source']
@@ -233,12 +232,23 @@ def check_cache_config(root, profile):
     cfg = config(folder / 'devcontainer.json')
     key = profile or 'bot'
     actual = [m for m in cfg['mounts'] if 'target=/home/vscode/.cache' in m]
-    expected = [f'source=cache-{name}-{key}-${{devcontainerId}}{smoke_suffix},'
+    # Check project identity against a stable existing volume. No CLI/image
+    # substitution may supply it, even when the checkout path changes.
+    project = next(m.split(',')[0].removeprefix('source=claude-code-config-')
+                   for m in cfg['mounts'] if m.startswith('source=claude-code-config-'))
+    if profile:
+        project = project.removesuffix('-' + profile)
+    expected = [f'source=cache-{name}-{key}-{project}{smoke_suffix},'
                 f'target={cache_root}{name},type=volume' for name in cache_names]
     check(sorted(actual) == sorted(expected), f'{folder}: unexpected cache mounts {actual}')
     for var, subdir in [('PNPM_CONFIG_STORE_DIR', 'pnpm/store'), ('npm_config_store_dir', 'pnpm/store'),
-                        ('UV_CACHE_DIR', 'uv'), ('PLAYWRIGHT_BROWSERS_PATH', 'ms-playwright')]:
+                        ('UV_CACHE_DIR', 'uv/data')]:
         check(cfg['containerEnv'].get(var) == cache_root + subdir, f'{folder}: wrong {var}')
+    check(cfg['containerEnv'].get('HARMON_CACHE_CHECKOUT') == '${localWorkspaceFolder}',
+          f'{folder}: missing checkout identity')
+    for section in ('containerEnv', 'remoteEnv'):
+        check('PLAYWRIGHT_BROWSERS_PATH' not in cfg.get(section, {}),
+              f'{folder}: must inherit the image browser path')
     steps = (folder / 'post-create.sh').read_text().splitlines()
     check(steps.index('bash .devcontainer/scripts/prune-caches.sh') <
           steps.index('bash .devcontainer/scripts/post-create-common.sh'),
@@ -252,17 +262,18 @@ def exercise_pruning():
     tools.mkdir(parents=True)
     for name in cache_names:
         (cache/name).mkdir(parents=True)
-    for name in ('mountpoint', 'sudo', 'pnpm', 'uv'):
+    for name in ('mountpoint', 'sudo', 'pnpm', 'uv', 'flock'):
         path = tools / name
         path.write_text('#!/bin/sh\necho "' + name + ' $*" >> "$HOME/log"\n'
                         'test "$FAIL" != "' + name + '"\n')
         path.chmod(0o755)
 
-    def prune(fail=''):
+    def prune(fail='', checkout='/host/first clone'):
         log = home / 'log'
         log.write_text('')
         result = run(['bash', str(repo/'.devcontainer/scripts/prune-caches.sh')], cwd=home,
-                     env=dict(HOME=str(home), PATH=str(tools)+os.pathsep+os.environ['PATH'], FAIL=fail))
+                     env=dict(HOME=str(home), HARMON_CACHE_CHECKOUT=checkout, FAIL=fail,
+                              PATH=str(tools)+os.pathsep+os.environ['PATH']))
         check('private-value' not in result, 'Convex config leaked')
         return log.read_text().splitlines()
 
@@ -274,14 +285,16 @@ def exercise_pruning():
     unrelated.mkdir()
     (binaries/'precompiled-link').symlink_to(unrelated)
     browsers = cache/'ms-playwright'
-    stale = browsers/'chromium-000000'
-    stale.symlink_to('/ms-playwright/chromium-000000')
-    current = browsers/'firefox-1234'
-    current.mkdir()
-    check(not any(line.startswith('sudo ') for line in prune('mountpoint')) and stale.is_symlink(),
+    partial = browsers/'chromium-1234'
+    partial.mkdir()
+    (partial/'in-progress').touch()
+    # A linked worktree's host Git directory may be outside the container.
+    (home/'.git').write_text('gitdir: /unmounted-host/worktrees/clone\n')
+    check(not any(line.startswith('sudo ') for line in prune('mountpoint')),
           'unmounted caches were modified')
     prune()
-    check(not stale.is_symlink() and current.is_dir(), 'browser link cleanup lost downloads')
+    check((partial/'in-progress').exists() and list(browsers.iterdir()) == [partial],
+          'post-create interfered with a browser install')
     check(old.is_dir(), 'missing Convex config should skip pruning')
     config_file = home/'.convex/local/default/config.json'
     config_file.parent.mkdir(parents=True)
@@ -308,10 +321,51 @@ def exercise_pruning():
     old.mkdir()
     prune()
     check(old.exists(), 'Convex prune followed a symlink outside the cache')
-    print('PASS: mounted cache pruning, failure retry, image links and Convex pin safety')
+    binaries.unlink()
+    outside.rename(binaries)
+    for name in ('pnpm', 'uv'):
+        os.utime(cache/name/'.last-prune', (1, 1))
+    for checkout in ('/host/second clone', '/host/first clone'):
+        calls = prune(checkout=checkout)
+        check(old.is_dir() and 'pnpm store prune' not in calls and 'uv cache prune' not in calls,
+              'a shared cache was pruned by one checkout')
+    print('PASS: retry, Convex pins and shared checkout protection')
+
+
+def exercise_browsers():
+    runner = repo / 'scripts/e2e-run.sh'
+    if (repo / '.dogfood-answers.yml').exists():
+        runner = repo / 'template/scripts/[% if use_node %]e2e-run.sh[% endif %]'
+    if not runner.exists() and not (repo / '.dogfood-answers.yml').exists():
+        return  # No Node tier in this consumer.
+    project = work / 'browser-project'
+    tools = project / 'scripts'
+    tools.mkdir(parents=True)
+    shutil.copy(runner, tools/'e2e-run.sh')
+    (project/'playwright.config.ts').touch()
+    (tools/'e2e-env-guard.sh').write_text('#!/bin/sh\nexit 0\n')
+    (tools/'e2e-env-guard.sh').chmod(0o755)
+    (tools/'npx').write_text('#!/bin/sh\necho "$1 $2 $PLAYWRIGHT_BROWSERS_PATH"\n')
+    (tools/'npx').chmod(0o755)
+    cli = project/'node_modules/.bin/playwright'
+    cli.parent.mkdir(parents=True)
+    cli.write_text('#!/bin/sh\necho "playwright $1 $PLAYWRIGHT_BROWSERS_PATH"\n')
+    cli.chmod(0o755)
+    downloads = str(work/'pruning/.cache/ms-playwright')
+    for path in ('/ms-playwright', downloads):
+        env = dict(PATH=str(tools)+os.pathsep+os.environ['PATH'], PLAYWRIGHT_BROWSERS_PATH=path)
+        for mode in ('--a11y-task', '--e2e-task'):
+            output = run(['bash', str(tools/'e2e-run.sh'), mode], env=env)
+            calls = [line for line in output.splitlines() if line.startswith('playwright ')]
+            expected = [f'playwright test {path}']
+            if mode == '--e2e-task' and path == downloads:
+                expected.insert(0, f'playwright install {path}')
+            check(calls == expected, f'{mode}: unexpected browser commands {calls}')
+    print('PASS: offline image browsers and explicit writable Playwright installs')
 
 
 exercise_pruning()
+exercise_browsers()
 
 
 def exercise_profiles():
@@ -326,7 +380,6 @@ def exercise_profiles():
             if spec.get('type') != 'volume':
                 continue
             name = spec['source'].replace('${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX}', '')
-            name = name.replace('${devcontainerId}', 'fixture-checkout')
             baseline.append(name)
             volume = state / 'volumes' / name
             volume.mkdir(exist_ok=True)

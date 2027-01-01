@@ -12,11 +12,28 @@ for name in pnpm uv convex ms-playwright; do
 done
 sudo chown -h vscode:vscode "$cache" "$cache/pnpm" "$cache/uv" "$cache/convex" "$cache/ms-playwright"
 
+# Two checkouts of the same project can have different pins. Serialize
+# their post-create maintenance and remember each path on each volume, so
+# resetting one cache cannot re-enable pruning on the others. Keep these
+# markers outside the tool stores (uv prunes unknown entries).
+[ -n "${HARMON_CACHE_CHECKOUT:-}" ] || exit 0
+exec 9<"$cache/pnpm"
+flock 9
+checkout="$(printf '%s' "$HARMON_CACHE_CHECKOUT" | shasum -a 256 | cut -d ' ' -f 1)"
+private_cache() {
+    local dir="$cache/$1" marker
+    mkdir -p "$dir/.checkout-$checkout" || return 1
+    for marker in "$dir"/.checkout-*; do
+        [ "$marker" = "$dir/.checkout-$checkout" ] || return 1
+    done
+}
+
 # Across filesystems pnpm copies packages instead of hard-linking them.
 # Pruning on every rebuild could therefore empty a warm store every time.
 # Start the clock on first use and retry a failed prune on the next create.
 prune_store() {
     local tool="$1" stamp="$cache/$1/.last-prune"
+    private_cache "$tool" || return 0
     [ ! -L "$stamp" ] || return 0
     if [ ! -e "$stamp" ]; then
         touch "$stamp"
@@ -36,37 +53,11 @@ prune_store() {
     prune_store uv cache prune
 )
 
-# Keep using browsers baked into the image without copying hundreds of MB.
-# Playwright collects unused downloads on install using its .links registry.
-# Register the image too, and retire links left by a previous image revision.
-browsers="$cache/ms-playwright"
-for link in "$browsers"/*-*; do
-    if [ -L "$link" ] && [ ! -e "$link" ] && [ "$(readlink "$link")" = "/ms-playwright/${link##*/}" ]; then
-        rm -- "$link"
-    fi
-done
-for source in /ms-playwright/*-*; do
-    link="$browsers/${source##*/}"
-    if [ -f "$source/INSTALLATION_COMPLETE" ] && [ ! -e "$link" ] && [ ! -L "$link" ]; then
-        ln -s "$source" "$link"
-    fi
-done
-# The CLI rewrites its registration, so give it a writable copy.
-if [ -d /ms-playwright/.links ] && [ ! -L "$browsers/.links" ]; then
-    mkdir -p "$browsers/.links"
-    for source in /ms-playwright/.links/*; do
-        link="$browsers/.links/${source##*/}"
-        if [ -f "$source" ] && [ ! -e "$link" ] && [ ! -L "$link" ]; then
-            cp "$source" "$link"
-        fi
-    done
-fi
-
 # Convex's npm version is not a backend pin. Only the project-local
 # deployment records the selected build. Never print the config (adminKey).
 binaries="$cache/convex/binaries"
 config=.convex/local/default/config.json
-if [ -d "$binaries" ] && [ ! -L "$binaries" ] && [ -f "$config" ] &&
+if private_cache convex && [ -d "$binaries" ] && [ ! -L "$binaries" ] && [ -f "$config" ] &&
     pin="$(jq -er '.backendVersion | strings | select(test("^precompiled-[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-zA-Z0-9_.-]+$"))' "$config" 2>/dev/null)" &&
     [ ! -L "$binaries/$pin" ] && [ -f "$binaries/$pin/convex-local-backend" ]; then
     for dir in "$binaries"/precompiled-*; do
