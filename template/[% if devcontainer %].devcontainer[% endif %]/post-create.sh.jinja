@@ -27,6 +27,8 @@ export DEVCONTAINER_GH_AUTH="token"
 #         between what apply wrote and the harness's actual effective state
 #         (e.g. an already-present workspace-level override) fails container
 #         creation instead of surfacing only at the next post-start.
+# Prepare Docker-owned cache roots before the common step runs uv sync.
+bash .devcontainer/scripts/prune-caches.sh
 bash .devcontainer/scripts/post-create-common.sh
 bash /usr/local/share/devcontainer-config/ensure-antigravity-cli.sh
 bash .devcontainer/scripts/bot-autonomy.sh apply

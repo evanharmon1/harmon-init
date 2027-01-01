@@ -80,10 +80,10 @@ if (repo / '.dogfood-answers.yml').exists():
     shutil.copy(repo / 'copier.yml', source / 'copier.yml')
     template = source / 'template' / '[% if devcontainer %].devcontainer[% endif %]'
     for profile in ('', 'dev/', 'agent/'):
-        dest = template / (profile + 'devcontainer.json.jinja')
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(repo / 'template' / '[% if devcontainer %].devcontainer[% endif %]'
-                    / (profile + 'devcontainer.json.jinja'), dest)
+        for name in ('devcontainer.json.jinja', 'post-create.sh.jinja'):
+            dest = template / (profile + name)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(repo / dest.relative_to(source), dest)
     run(['copier', 'copy', '--trust', '--defaults', '--quiet',
          '-d', 'project_type=iac', '-d', 'project_name=SmokeFixture',
          '-d', 'github_org=smoke-tests', '-d', 'devcontainer=true',
@@ -124,7 +124,9 @@ a = sys.argv[1:]
 def flag(name): return a[a.index(name)+1]
 if Path(sys.argv[0]).name == 'docker':
     if a[0] == 'info': sys.exit(0)
-    if a[0] == 'ps':
+    if a[0] == 'exec':
+        assert a[1:3] == ['--user', 'vscode'] and (s/'containers'/a[3]).is_dir()
+    elif a[0] == 'ps':
         key, value = flag('--filter').removeprefix('label=').split('=', 1)
         for p in (s/'containers').iterdir():
             if json.loads((p/'metadata').read_text())['labels'].get(key) == value:
@@ -152,6 +154,7 @@ else:
     mounts = []
     for mount in config['mounts']:
         mount = mount.replace('${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX}', suffix)
+        mount = mount.replace('${devcontainerId}', 'fixture-checkout')
         spec = dict(part.split('=',1) for part in mount.split(','))
         if spec.get('type') != 'volume': continue
         volume = s/'volumes'/spec['source']
@@ -220,9 +223,102 @@ def finish(child, log, cid, expected=0):
     return record
 
 
+cache_names = ('pnpm', 'uv', 'convex', 'ms-playwright')
+cache_root = '/home/vscode/.cache/'
+smoke_suffix = '${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX}'
+
+
+def check_cache_config(root, profile):
+    folder = root / '.devcontainer' / profile
+    cfg = config(folder / 'devcontainer.json')
+    key = profile or 'bot'
+    actual = [m for m in cfg['mounts'] if 'target=/home/vscode/.cache' in m]
+    expected = [f'source=cache-{name}-{key}-${{devcontainerId}}{smoke_suffix},'
+                f'target={cache_root}{name},type=volume' for name in cache_names]
+    check(sorted(actual) == sorted(expected), f'{folder}: unexpected cache mounts {actual}')
+    for var, subdir in [('PNPM_CONFIG_STORE_DIR', 'pnpm/store'), ('npm_config_store_dir', 'pnpm/store'),
+                        ('UV_CACHE_DIR', 'uv'), ('PLAYWRIGHT_BROWSERS_PATH', 'ms-playwright')]:
+        check(cfg['containerEnv'].get(var) == cache_root + subdir, f'{folder}: wrong {var}')
+    steps = (folder / 'post-create.sh').read_text().splitlines()
+    check(steps.index('bash .devcontainer/scripts/prune-caches.sh') <
+          steps.index('bash .devcontainer/scripts/post-create-common.sh'),
+          f'{folder}: cache setup must precede uv sync')
+
+
+def exercise_pruning():
+    home = work / 'pruning'
+    cache = home / '.cache'
+    tools = home / 'bin'
+    tools.mkdir(parents=True)
+    for name in cache_names:
+        (cache/name).mkdir(parents=True)
+    for name in ('mountpoint', 'sudo', 'pnpm', 'uv'):
+        path = tools / name
+        path.write_text('#!/bin/sh\necho "' + name + ' $*" >> "$HOME/log"\n'
+                        'test "$FAIL" != "' + name + '"\n')
+        path.chmod(0o755)
+
+    def prune(fail=''):
+        log = home / 'log'
+        log.write_text('')
+        result = run(['bash', str(repo/'.devcontainer/scripts/prune-caches.sh')], cwd=home,
+                     env=dict(HOME=str(home), PATH=str(tools)+os.pathsep+os.environ['PATH'], FAIL=fail))
+        check('private-value' not in result, 'Convex config leaked')
+        return log.read_text().splitlines()
+
+    pin = 'precompiled-2026-09-11-157eb19'
+    binaries = cache/'convex/binaries'
+    old = binaries/'precompiled-2026-09-12-newer'
+    old.mkdir(parents=True)
+    unrelated = binaries/'manual'
+    unrelated.mkdir()
+    (binaries/'precompiled-link').symlink_to(unrelated)
+    browsers = cache/'ms-playwright'
+    stale = browsers/'chromium-000000'
+    stale.symlink_to('/ms-playwright/chromium-000000')
+    current = browsers/'firefox-1234'
+    current.mkdir()
+    check(not any(line.startswith('sudo ') for line in prune('mountpoint')) and stale.is_symlink(),
+          'unmounted caches were modified')
+    prune()
+    check(not stale.is_symlink() and current.is_dir(), 'browser link cleanup lost downloads')
+    check(old.is_dir(), 'missing Convex config should skip pruning')
+    config_file = home/'.convex/local/default/config.json'
+    config_file.parent.mkdir(parents=True)
+    for data in ('{', '{"backendVersion":"../manual"}',
+                 json.dumps(dict(backendVersion=pin, adminKey='private-value'))):
+        config_file.write_text(data)
+        calls = prune()
+        check(old.is_dir(), 'unsafe prune without a confirmed cached pin')
+        check('pnpm store prune' not in calls and 'uv cache prune' not in calls,
+              'warm cache pruned before due')
+    (binaries/pin).mkdir()
+    (binaries/pin/'convex-local-backend').touch()
+    for name in ('pnpm', 'uv'):
+        os.utime(cache/name/'.last-prune', (1, 1))
+    calls = prune('pnpm')
+    check('pnpm store prune' in calls and 'uv cache prune' in calls, 'missed scheduled prune')
+    check(not old.exists() and (binaries/pin).is_dir() and unrelated.is_dir()
+          and (binaries/'precompiled-link').is_symlink(), 'Convex prune missed or exceeded its scope')
+    calls = prune()
+    check('pnpm store prune' in calls and 'uv cache prune' not in calls, 'wrong prune retry')
+    outside = home/'outside'
+    binaries.rename(outside)
+    binaries.symlink_to(outside)
+    old.mkdir()
+    prune()
+    check(old.exists(), 'Convex prune followed a symlink outside the cache')
+    print('PASS: mounted cache pruning, failure retry, image links and Convex pin safety')
+
+
+exercise_pruning()
+
+
 def exercise_profiles():
     for profile in ('', 'dev', 'agent'):
         key = profile or 'bot'
+        check_cache_config(repo, profile)
+        check_cache_config(fixture, profile)
         cfg = config(fixture / '.devcontainer' / profile / 'devcontainer.json')
         baseline = []
         for mount in cfg['mounts']:
@@ -230,6 +326,7 @@ def exercise_profiles():
             if spec.get('type') != 'volume':
                 continue
             name = spec['source'].replace('${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX}', '')
+            name = name.replace('${devcontainerId}', 'fixture-checkout')
             baseline.append(name)
             volume = state / 'volumes' / name
             volume.mkdir(exist_ok=True)
@@ -267,6 +364,9 @@ def exercise_profiles():
         finish(left, left_log, key+'-left')
         check((state/'containers'/(key+'-right')).exists(), 'cleanup removed another active container')
         for m in r['mounts']:
+            if m['target'].startswith(cache_root):
+                check(m['source'].endswith(r['suffix']) and (state/'volumes'/m['source']).is_dir(),
+                      f'{key}: shared cache or another run removed it')
             if m['target'].endswith('/.venv'):
                 venv = state/'volumes'/m['source']
                 check((venv/'owner').read_text() == key+'-right', 'another run altered the venv')

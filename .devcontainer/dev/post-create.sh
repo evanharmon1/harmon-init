@@ -8,6 +8,8 @@ export DEVCONTAINER_GIT_EMAIL="evan@evanharmon.com"
 # operator `gh auth login`. This is the ONLY profile that may declare "login".
 export DEVCONTAINER_GH_AUTH="login"
 
+# Prepare Docker-owned cache roots before the common step runs uv sync.
+bash .devcontainer/scripts/prune-caches.sh
 bash .devcontainer/scripts/post-create-common.sh
 
 # Dev profile intentionally does NOT enable Claude bypassPermissions or call

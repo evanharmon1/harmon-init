@@ -40,6 +40,8 @@ if [ -n "${AGENT_GH_TOKEN:-}" ]; then
     echo "==> gh authenticated from AGENT_GH_TOKEN"
 fi
 
+# Prepare Docker-owned cache roots before the common step runs uv sync.
+bash .devcontainer/scripts/prune-caches.sh
 bash .devcontainer/scripts/post-create-common.sh
 
 bash .devcontainer/agent/agent-autonomy.sh verify
