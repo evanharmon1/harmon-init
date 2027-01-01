@@ -13,6 +13,10 @@ The allocator requires Python 3 on macOS or Linux. A pending reservation
 also signals anonymous intent while its installer is running. An explicit
 different deployment, deploy key, deployment token or self-hosted selector
 in the environment, `.env.local` or `.env` takes precedence over that inference.
+The process environment wins over both files, followed by `.env.local`.
+Convex accepts both `anonymous-agent` and `anonymous:anonymous-agent` as
+deployment selectors. Setting `CONVEX_ALLOW_ANONYMOUS=false` disables
+anonymous setup even with either selector.
 
 Before installing dependencies, the task takes a shared repository lock and
 checks both ports in every registered checkout's
@@ -41,11 +45,25 @@ dependency or dev dependency in the checkout's root `package.json`.
 A transitive CLI alone does not qualify.
 Bootstrap can download the backend. Keep `.convex/` and `.env.local` out of Git.
 
+Installers keep their original `HOME`, package manager settings and caches.
+Before the first project-local config exists, Convex can adopt a legacy
+sandbox from `~/.convex/anonymous-convex-backend-state/anonymous-agent/`.
+Even an empty directory counts. When `CONVEX_PROVISION_HOST` is set, Convex
+uses `.convex-test` for a missing port or port 8050 and
+`.convex-test-<port>` otherwise.
+
+If that directory exists, only the CLI that creates the project config
+gets a temporary `HOME`. When the main checkout lacks a usable CLI, the task
+stops before running an installer whose hooks could adopt the legacy
+sandbox. Install the project's Convex CLI in the main checkout, then retry
+`task worktree:new`. The task seeds the new checkout before installation.
+Leave the legacy directory in place. The fallback CLI checks again in case
+installation changed the effective provision host.
+
 ## Installer hooks
 
 In a package that declares Convex, a custom hook that starts the sandbox
-before a config exists **must** pass
-the reservation on that first launch. Convex does not read these variables
+before a config exists **must** pass the reservation on that first launch. Convex does not read these variables
 itself. In the hook's anonymous worktree path, use the following command.
 
 ```sh
@@ -62,6 +80,11 @@ after startup. Convex 1.52.0 needs a deployment name for project-local
 discovery, an admin key and a backend version. The instance secret is optional.
 
 ## Manual installation
+
+Before a manual first launch, check the legacy directory described above.
+If it exists, use the main checkout's CLI to seed the project through
+`task worktree:new` with installation enabled instead of running unseeded
+install hooks. The following recipe assumes no legacy sandbox.
 
 After `--no-install` or a missing CLI, **export both printed ports in the
 new checkout before running any installer**. The creation command's exports

@@ -867,7 +867,7 @@ def anonymous(data):
     return data and str(data.get("deploymentName", "")).startswith("anonymous-")
 
 
-def sandbox_requested(root):
+def convex_environment(root):
     # Match the selector precedence in codegen.sh without sourcing project files.
     values = {}
     for filename in (".env", ".env.local"):
@@ -881,9 +881,18 @@ def sandbox_requested(root):
         for line in lines:
             match = re.match(r"\s*(?:export\s+)?(CONVEX_\w+)\s*[:=]\s*(.*)", line)
             if match:
-                values[match[1]] = match[2].split("#", 1)[0].strip().strip("'\x22")
+                values[match[1]] = match[2].split("#", 1)[0].strip().strip("'`\x22")
     if root == tree:
         values.update(os.environ)
+    return values
+
+
+def sandbox_requested(root):
+    values = convex_environment(root)
+    # Convex 1.52 deploymentSelection.ts checks the kill switch even for
+    # an explicit anonymous name. Empty process values override dotenv.
+    if values.get("CONVEX_ALLOW_ANONYMOUS") == "false":
+        return False
     if any(values.get(key) for key in (
         "CONVEX_DEPLOY_KEY", "CONVEX_DEPLOYMENT_TOKEN",
         "CONVEX_SELF_HOSTED_URL", "CONVEX_SELF_HOSTED_ADMIN_KEY",
@@ -892,7 +901,8 @@ def sandbox_requested(root):
     if values.get("CONVEX_AGENT_MODE") not in (None, "", "anonymous"):
         return False
     if values.get("CONVEX_DEPLOYMENT"):
-        return values["CONVEX_DEPLOYMENT"] == "anonymous:anonymous-agent"
+        # stripDeploymentTypePrefix accepts both bare and qualified names.
+        return values["CONVEX_DEPLOYMENT"].rsplit(":", 1)[-1] == "anonymous-agent"
     return True if values.get("CONVEX_AGENT_MODE") == "anonymous" else None
 
 
@@ -936,6 +946,33 @@ def pending_ports(root):
             ports.update(map(int, match.groups()))
     return ports
 
+
+def legacy_agent_exists():
+    # Convex 1.52 utils.ts convexName() and filePaths.ts deploymentStateDir().
+    # Directory existence alone redirects a first launch, even without JSON.
+    host = convex_environment(tree).get("CONVEX_PROVISION_HOST")
+    name = ".convex"
+    if host:
+        parts = host.split(":")
+        port = parts[2] if len(parts) > 2 else "8050"
+        name = ".convex-test" if port == "8050" else f".convex-test-{port}"
+    return (Path.home() / name / "anonymous-convex-backend-state" / "anonymous-agent").is_dir()
+
+
+if sys.argv[3:] == ["--before-install"]:
+    if legacy_agent_exists():
+        sys.exit("worktree:new: legacy anonymous-agent sandbox detected; install the project's Convex CLI in the main checkout and retry so it can seed local state before install hooks (docs/guides/convex-codegen-sandbox.md)")
+    sys.exit(0)
+
+if sys.argv[3:4] == ["--start"]:
+    # Isolate only the CLI, never the package manager or its caches.
+    env = dict(os.environ, CONVEX_AGENT_MODE="anonymous", CONVEX_DEPLOYMENT="anonymous:anonymous-agent")
+    cmd = [sys.argv[4], "dev", "--once", "--local-cloud-port", env["WORKTREE_CONVEX_CLOUD_PORT"],
+           "--local-site-port", env["WORKTREE_CONVEX_SITE_PORT"], "--skip-push"]
+    with tempfile.TemporaryDirectory(prefix="convex-home-") as home:
+        if legacy_agent_exists():
+            env["HOME"] = home
+        sys.exit(subprocess.call(cmd, cwd=tree, env=env, stdin=subprocess.DEVNULL))
 
 if sys.argv[3:] == ["--package"]:
     package = json.loads((tree / "package.json").read_bytes())
@@ -1018,12 +1055,17 @@ with (common / "convex-ports.lock").open("a") as lock:
 PY
 }
 convex_start() {
-    local cli="$1"
-    (cd "$tree" && CONVEX_AGENT_MODE=anonymous CONVEX_DEPLOYMENT=anonymous:anonymous-agent \
-        "$cli" dev --once --local-cloud-port "$WORKTREE_CONVEX_CLOUD_PORT" \
-        --local-site-port "$WORKTREE_CONVEX_SITE_PORT" --skip-push </dev/null) ||
-        die "Convex sandbox bootstrap failed in $tree"
+    convex_ports --start "$1" || die "Convex sandbox bootstrap failed in $tree"
     convex_ports "$2" "$convex_pair"
+}
+
+# An arbitrary lifecycle hook cannot be isolated without changing its
+# installer's HOME. Require a project config before it can adopt legacy data.
+install_in_tree() {
+    if [ -n "$convex_pair" ] && [ ! -f "$tree/$convex_config" ]; then
+        convex_ports --before-install
+    fi
+    (cd "$tree" && "$@")
 }
 
 if has_convex_sandbox; then
@@ -1205,7 +1247,7 @@ if [ "$do_install" -eq 1 ]; then
                 ;;
             esac
             echo "==> Installing Node dependencies ($node_pm ${node_pm_args[*]}) in the new tree"
-            (cd "$tree" && "$node_pm" "${node_pm_args[@]}")
+            install_in_tree "$node_pm" "${node_pm_args[@]}"
         else
             echo "==> Note: package.json carries no package-manager signal (no packageManager field, no lockfile) — skipping the Node install; declare \"packageManager\" in package.json, or install dependencies in the tree yourself"
         fi
@@ -1213,7 +1255,7 @@ if [ "$do_install" -eq 1 ]; then
     if [ -f "$tree/pyproject.toml" ]; then
         have uv || die "pyproject.toml is present but uv is not installed — run 'task bootstrap' (or install uv) and re-run"
         echo "==> Installing Python dependencies (uv sync) in the new tree"
-        (cd "$tree" && uv sync)
+        install_in_tree uv sync
     fi
 fi
 
