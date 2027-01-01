@@ -9,7 +9,10 @@ the other backend and fail with `401 BadAdminKey`.
 Run `task worktree:new -- feature` as usual when a checkout already has an
 anonymous sandbox. To start the first one in a project with `convex/` or
 `convex.json`, run `CONVEX_AGENT_MODE=anonymous task worktree:new -- feature`.
-The allocator requires Python 3 on macOS or Linux.
+The allocator requires Python 3 on macOS or Linux. A pending reservation
+also signals anonymous intent while its installer is running. An explicit
+different deployment, deploy key, deployment token or self-hosted selector
+in the environment, `.env.local` or `.env` takes precedence over that inference.
 
 Before installing dependencies, the task takes a shared repository lock and
 checks both ports in every registered checkout's
@@ -19,10 +22,32 @@ common Git directory. The next allocation drops removed trees. The lock
 covers allocation only. Other repositories and unrelated processes can
 still occupy a port.
 
-The task updates only the ports of an existing anonymous config. For a fresh
-sandbox it runs the installed Convex CLI once with the reserved ports so the
-CLI creates its own credentials. This can download the backend and generate
-files. Keep `.convex/` and `.env.local` out of Git.
+The task pins an existing anonymous config before installation. For a fresh
+sandbox in a package that declares Convex, it uses the main checkout's
+installed CLI when available to run `convex dev --once --skip-push` in the
+new checkout before install hooks. This creates credentials and saves the
+ports without pushing project functions. Otherwise it uses the new checkout's
+CLI after installation if the installer has not already started Convex.
+Bootstrap can download the backend. Keep `.convex/` and `.env.local` out of Git.
+
+## Installer hooks
+
+If a custom hook starts the sandbox before a config exists, it **must** pass
+the reservation on that first launch. Convex does not read these variables
+itself. In the hook's anonymous worktree path, use the following command.
+
+```sh
+CONVEX_AGENT_MODE=anonymous CONVEX_DEPLOYMENT=anonymous:anonymous-agent \
+  pnpm exec convex dev --once \
+    --local-cloud-port "${WORKTREE_CONVEX_CLOUD_PORT:?}" \
+    --local-site-port "${WORKTREE_CONVEX_SITE_PORT:?}"
+```
+
+Leave the ordinary install path unchanged when the variables are absent.
+A hook that ignores the pair can contact another backend before the task
+detects the mismatch. The task rejects an incomplete or mismatched config
+after startup. Convex 1.52.0 needs a deployment name for project-local
+discovery, an admin key and a backend version. The instance secret is optional.
 
 With `--no-install` or a missing CLI, install dependencies in the new checkout
 and use the two numbers printed by the task on the **first** launch. For
@@ -67,4 +92,15 @@ tmp=$(mktemp "$cfg.XXXXXX") &&
     pnpm exec convex dev --once
 ```
 
-Repeat the port check and run `task verify` concurrently in both worktrees.
+Repeat the port check. In each worktree with an `anonymous-agent` sandbox,
+run the following commands concurrently with the other worktree.
+
+```sh
+export CONVEX_AGENT_MODE=anonymous CONVEX_DEPLOYMENT=anonymous:anonymous-agent
+task verify
+```
+
+Confirm that `guard:codegen` runs Convex in both logs. A message that no
+generator or deployment is configured means the check skipped Convex.
+Both verifications must finish without `401 BadAdminKey` and the two
+configs must still have disjoint ports.

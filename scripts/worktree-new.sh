@@ -829,6 +829,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -856,7 +857,49 @@ def config(root):
 
 
 def anonymous(data):
-    return data and str(data.get("deploymentName", "anonymous-agent")).startswith("anonymous-")
+    return data and str(data.get("deploymentName", "")).startswith("anonymous-")
+
+
+def sandbox_requested():
+    # Match the selector precedence in codegen.sh without sourcing project files.
+    values = {}
+    for filename in (".env", ".env.local"):
+        try:
+            lines = (tree / filename).read_text(encoding="utf-8-sig").splitlines()
+        except FileNotFoundError:
+            continue
+        for line in lines:
+            match = re.match(r"\s*(?:export\s+)?(CONVEX_\w+)\s*[:=]\s*(.*)", line)
+            if match:
+                values[match[1]] = match[2].split("#", 1)[0].strip().strip("'\x22")
+    values.update(os.environ)
+    if any(values.get(key) for key in (
+        "CONVEX_DEPLOY_KEY", "CONVEX_DEPLOYMENT_TOKEN",
+        "CONVEX_SELF_HOSTED_URL", "CONVEX_SELF_HOSTED_ADMIN_KEY",
+    )):
+        return False
+    if values.get("CONVEX_AGENT_MODE") not in (None, "", "anonymous"):
+        return False
+    if values.get("CONVEX_DEPLOYMENT"):
+        return values["CONVEX_DEPLOYMENT"] == "anonymous:anonymous-agent"
+    return True if values.get("CONVEX_AGENT_MODE") == "anonymous" else None
+
+
+def validate_local(data):
+    # Convex 1.52.0 loadProjectLocalConfig needs a name even though the
+    # underlying schema also supports unnamed legacy deployments.
+    name = data.get("deploymentName")
+    version = data.get("backendVersion")
+    key = data.get("adminKey")
+    if not (
+        isinstance(name, str) and re.fullmatch(r"anonymous-[^/\\\x00]*", name)
+        and isinstance(version, str)
+        and re.fullmatch(r"precompiled-\d{4}-\d{2}-\d{2}-[\w.-]+", version, re.ASCII)
+        and isinstance(key, str) and key.strip()
+        and isinstance(data.get("instanceSecret", ""), str)
+        and type(data.get("cloudProjectId", 0)) is int
+    ):
+        sys.exit("worktree:new: incomplete anonymous Convex config (check deploymentName, backendVersion and credentials)")
 
 
 def pin(local, cloud, site):
@@ -867,6 +910,16 @@ def pin(local, cloud, site):
             tmp.write("\n")
         os.replace(tmp.name, path)
 
+
+# Re-check before a fallback launch because install hooks can write dotenv
+# files. A launch already made always owes config validation.
+if sys.argv[3:] == ["--selected"]:
+    print("other" if sandbox_requested() is False else "anonymous")
+    sys.exit(0)
+if len(sys.argv) == 3:
+    requested = sandbox_requested()
+    if requested is False:
+        sys.exit(0)
 
 common = Path(os.fsdecode(git("rev-parse", "--path-format=absolute", "--git-common-dir")[:-1]))
 registry = common / "convex-ports.json"
@@ -879,11 +932,15 @@ with (common / "convex-ports.lock").open("a") as lock:
             sys.exit(f"worktree:new: refusing symlink in {path}")
 
     local = config(tree)
+    if local and str(local.get("deploymentName", "")).startswith("local-") and len(sys.argv) == 3:
+        sys.exit(0)
+    if local:
+        validate_local(local)
     if len(sys.argv) == 4:
-        # An installer can itself materialize the sandbox.
-        if not anonymous(local):
-            sys.exit("worktree:new: expected an anonymous Convex config after bootstrap")
-        pin(local, *map(int, sys.argv[3].split()))
+        # A hook that ignored the reservation may already have contacted
+        # another backend. Do not hide that by rewriting ports after launch.
+        if not local or [local["ports"]["cloud"], local["ports"]["site"]] != list(map(int, sys.argv[3].split())):
+            sys.exit("worktree:new: Convex startup did not save the reserved ports (see docs/guides/convex-codegen-sandbox.md)")
         sys.exit(0)
     try:
         previous = json.loads(registry.read_text())
@@ -899,6 +956,7 @@ with (common / "convex-ports.lock").open("a") as lock:
         if root == tree:
             continue
         if str(root) in previous:
+            sandbox = True
             reservations[str(root)] = previous[str(root)]
             used.update(previous[str(root)])
         other = config(root)
@@ -906,10 +964,7 @@ with (common / "convex-ports.lock").open("a") as lock:
             sandbox = sandbox or anonymous(other)
             used.update((other["ports"]["cloud"], other["ports"]["site"]))
 
-    if local is not None:
-        if not anonymous(local):
-            sys.exit(0)
-    elif not sandbox and os.getenv("CONVEX_AGENT_MODE") != "anonymous":
+    if not (local or sandbox or requested):
         sys.exit(0)
 
     for cloud in range(3210, 65535, 2):
@@ -929,11 +984,32 @@ with (common / "convex-ports.lock").open("a") as lock:
     print(cloud, site)
 PY
 }
+convex_start() {
+    local cli="$1"
+    shift
+    (cd "$tree" && CONVEX_AGENT_MODE=anonymous CONVEX_DEPLOYMENT=anonymous:anonymous-agent \
+        "$cli" dev --once --local-cloud-port "$WORKTREE_CONVEX_CLOUD_PORT" \
+        --local-site-port "$WORKTREE_CONVEX_SITE_PORT" "$@" </dev/null) ||
+        die "Convex sandbox bootstrap failed in $tree"
+    convex_ports "$convex_pair"
+}
+
 if has_convex_sandbox; then
     have python3 || die "install python3 to reserve local Convex ports"
     convex_pair="$(convex_ports)"
     if [ -n "$convex_pair" ]; then
         echo "==> Reserved Convex cloud/site ports $convex_pair"
+        # Hooks that bootstrap before the new CLI exists must pass these
+        # values explicitly. The CLI has no port environment variables.
+        export WORKTREE_CONVEX_CLOUD_PORT="${convex_pair% *}"
+        export WORKTREE_CONVEX_SITE_PORT="${convex_pair#* }"
+        # When the main checkout has the CLI, seed a real config before
+        # lifecycle hooks. --skip-push needs no installed project imports.
+        if [ "$do_install" -eq 1 ] && [ ! -f "$tree/$convex_config" ] &&
+            [ -x "$main_root/node_modules/.bin/convex" ] && [ -f "$tree/package.json" ] &&
+            jq -e '(.dependencies.convex // .devDependencies.convex) != null' "$tree/package.json" >/dev/null; then
+            convex_start "$main_root/node_modules/.bin/convex" --skip-push
+        fi
     fi
 fi
 
@@ -1112,10 +1188,10 @@ if [ -n "$convex_pair" ]; then
     if [ -f "$tree/$convex_config" ]; then
         convex_ports "$convex_pair"
     elif [ "$do_install" -eq 1 ] && [ -x "$tree/node_modules/.bin/convex" ]; then
-        (cd "$tree" && CONVEX_AGENT_MODE=anonymous CONVEX_DEPLOYMENT=anonymous:anonymous-agent \
-            node_modules/.bin/convex dev --once --local-cloud-port "${convex_pair% *}" --local-site-port "${convex_pair#* }" </dev/null) ||
-            die "Convex sandbox bootstrap failed in $tree"
-        convex_ports "$convex_pair"
+        selected="$(convex_ports --selected)"
+        if [ "$selected" = anonymous ]; then
+            convex_start node_modules/.bin/convex
+        fi
     else
         echo "==> Install dependencies and bootstrap with the reserved ports (docs/guides/convex-codegen-sandbox.md)"
     fi
