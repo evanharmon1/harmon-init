@@ -78,7 +78,8 @@ CONTAINER_ID=""
 SMOKE_LABEL="harmon.devcontainer.smoke"
 
 # Python venvs must live no longer than the container that owns their uv
-# interpreter. The same suffix also keeps harness backup/restore fixtures fresh.
+# interpreter. Post-create prunes tool caches, so give them this run's suffix
+# too. The same suffix also keeps harness backup/restore fixtures fresh.
 # Both bot-autonomy's OpenCode and Antigravity modules gate their reversible
 # backup capture on "no backup exists yet" — correct for a real, long-lived
 # container, where only the very first apply after a fresh volume should
@@ -168,6 +169,15 @@ agent) PROFILE="agent" ;;
 esac
 
 echo "==> Asserting ${PROFILE} permission invariants in the running container..."
+"$TIMEOUT_BIN" -k 5 20 docker exec --user vscode "${CONTAINER_ID}" bash -ec '
+    for name in pnpm uv convex ms-playwright; do
+        dir="/home/vscode/.cache/$name"
+        mountpoint -q "$dir" && [ -w "$dir" ] || {
+            echo "Missing or unwritable cache mount: $dir" >&2
+            exit 1
+        }
+    done
+'
 bash "$(dirname "$0")/devcontainer-assert.sh" container "${CONFIG_PATH}" "${CONTAINER_ID}" "${PROFILE}" "${REMOTE_WORKSPACE_FOLDER}"
 
 echo "==> Smoke test passed for ${CONFIG_PATH}."
