@@ -1,0 +1,48 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+[% if use_node %]
+    {
+      "name": "Debug: dev server",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "task dev",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "Debug: tests",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "task test",
+      "cwd": "${workspaceFolder}"
+    },
+[% endif %]
+[% if project_type == 'web-astro' %]
+    {
+      "name": "Debug: browser (dev server already running)",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://localhost:4321",
+      "webRoot": "${workspaceFolder}"
+    },
+[% endif %]
+[% if use_python %]
+    {
+      "name": "Debug: current Python file",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${file}",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    },
+[% endif %]
+    {
+      "name": "Debug: current Node file",
+      "type": "node",
+      "request": "launch",
+      "program": "${file}",
+      "cwd": "${workspaceFolder}",
+      "skipFiles": ["<node_internals>/**"]
+    }
+  ]
+}

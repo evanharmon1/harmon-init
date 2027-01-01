@@ -383,6 +383,90 @@ Prebuilt images are pulled from GHCR as a build cache
 (`ghcr.io/evanharmon1/harmon-init-devcontainer` / `ghcr.io/evanharmon1/harmon-init-devcontainer-dev`), so a warm rebuild
 is fast. A cache miss is non-fatal — it just rebuilds from the `Dockerfile`.
 
+## Tool caches and reset
+
+Rebuilds reuse four Docker volumes per project and profile. The volume
+names use the profile (`bot`, `dev` or `agent`) and separate the GitHub owner
+from the project slug with an underscore. Checkouts of the same project on
+one Docker host share these caches within a profile. Smoke tests add a
+temporary suffix and remove their volumes on exit. The rest of `~/.cache`
+stays container-local.
+
+| Mount | Volume name | Contents |
+| --- | --- | --- |
+| `~/.cache/pnpm` | `cache-pnpm-<profile>-<org>_<slug>` | pnpm cache and package store under `store/` |
+| `~/.cache/uv` | `cache-uv-<profile>-<org>_<slug>` | uv downloads and builds under `data/` |
+| `~/.cache/convex` | `cache-convex-<profile>-<org>_<slug>` | Convex backend binaries and dashboard |
+| `~/.cache/ms-playwright` | `cache-ms-playwright-<profile>-<org>_<slug>` | Explicit browser downloads |
+
+On creation, `.devcontainer/scripts/prune-caches.sh` prepares writable mounts
+before `uv sync`. It skips pruning a volume once a second host checkout path
+has used it, including after a move. This protects other checkouts with
+different tool versions. Resetting that volume clears its checkout history.
+
+For a single checkout, the first rebuild after 30 days runs `pnpm store prune`
+and `uv cache prune`. Corepack selects the project's pnpm version and pnpm
+runs from the home directory with project hooks disabled. A busy lock skips
+maintenance. Each package manager gets 30 seconds plus a 5-second shutdown
+grace period. A failure or timeout leaves that tool due on the next rebuild.
+
+The interval lets pnpm reuse packages copied across filesystems, which lack
+the hard links that tell pnpm a package is in use. If an existing checkout reports a different
+pnpm store after upgrading, run `pnpm install` in the container and confirm the
+new store with `pnpm store path`.
+
+For Convex the script removes other `binaries/precompiled-*` directories
+only when `.convex/local/default/config.json` identifies a cached
+`backendVersion`. Missing or unreadable deployment state leaves the cache
+alone. The dashboard and local deployment data are separate.
+
+Playwright uses the image's Chromium at `/ms-playwright` by default, even
+if a download in the volume was interrupted. The image provisions OS
+dependencies for Chromium only. In a Node project, `task test:e2e` can
+download browsers to a writable cache, but it does not install OS packages.
+
+For Firefox or WebKit, first install the required system libraries in the
+container with the project's Playwright CLI. This step needs network access
+and permission to install OS packages. Omit any engine you don't use.
+
+```sh
+npx playwright install-deps firefox webkit
+```
+
+Repeat that step after a rebuild or include it in your image build. Then
+run the tests with the writable volume and network access for downloads.
+
+```sh
+PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" task test:e2e
+```
+
+Playwright manages unused revisions during installation. If checkouts need
+different browser versions, give each one a separate subdirectory under
+`~/.cache/ms-playwright` so an install only cleans up its own downloads.
+
+**Reset a suspect cache from the Docker host.** Even a `--no-cache` rebuild
+keeps named volumes. Match the destination above and the profile to get the
+exact volume name, then list all containers using it.
+
+```sh
+docker ps -a
+docker inspect --format '{{range .Mounts}}{{println .Destination .Name}}{{end}}' CONTAINER
+docker ps -a --filter volume=EXACT_CACHE_VOLUME_NAME
+```
+
+Save work in every affected checkout. Stop and remove each listed container
+before removing just the affected cache volume.
+
+```sh
+docker stop CONTAINER
+docker rm CONTAINER
+docker volume rm EXACT_CACHE_VOLUME_NAME
+```
+
+Reopen the checkout and profile to recreate the cache. Leave login
+volumes intact. In particular, `~/.gemini` also holds Antigravity's OAuth token
+at `~/.gemini/antigravity-cli/antigravity-oauth-token`.
+
 ## Bind-mounted checkout permissions
 
 `post-create-common.sh` reconciles the bind-mounted workspace's `.git`

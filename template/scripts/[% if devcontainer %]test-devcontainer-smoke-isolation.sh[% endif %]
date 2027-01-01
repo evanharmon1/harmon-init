@@ -80,15 +80,28 @@ if (repo / '.dogfood-answers.yml').exists():
     shutil.copy(repo / 'copier.yml', source / 'copier.yml')
     template = source / 'template' / '[% if devcontainer %].devcontainer[% endif %]'
     for profile in ('', 'dev/', 'agent/'):
-        dest = template / (profile + 'devcontainer.json.jinja')
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(repo / 'template' / '[% if devcontainer %].devcontainer[% endif %]'
-                    / (profile + 'devcontainer.json.jinja'), dest)
+        for name in ('devcontainer.json.jinja', 'post-create.sh.jinja'):
+            dest = template / (profile + name)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(repo / dest.relative_to(source), dest)
     run(['copier', 'copy', '--trust', '--defaults', '--quiet',
          '-d', 'project_type=iac', '-d', 'project_name=SmokeFixture',
          '-d', 'github_org=smoke-tests', '-d', 'devcontainer=true',
          '-d', 'git_init=false', '-d', 'run_task_install=false',
          str(source), str(fixture)])
+    # Consumers can customize display and login volume names independently.
+    # Exercise each case on a separate profile of the disposable render.
+    for profile in ('', 'dev', 'agent'):
+        path = fixture / '.devcontainer' / profile / 'devcontainer.json'
+        cfg = config(path)
+        if profile == 'dev':
+            cfg.pop('containerName', None)
+        elif profile == 'agent':
+            cfg['mounts'] = [m.replace('source=claude-code-config-', 'source=personal-')
+                             for m in cfg['mounts']]
+        else:
+            cfg['containerName'] = 'local-workbench'
+        path.write_text(json.dumps(cfg))
 else:
     copy_devcontainer(repo / '.devcontainer', fixture / '.devcontainer')
 
@@ -124,7 +137,9 @@ a = sys.argv[1:]
 def flag(name): return a[a.index(name)+1]
 if Path(sys.argv[0]).name == 'docker':
     if a[0] == 'info': sys.exit(0)
-    if a[0] == 'ps':
+    if a[0] == 'exec':
+        assert a[1:3] == ['--user', 'vscode'] and (s/'containers'/a[3]).is_dir()
+    elif a[0] == 'ps':
         key, value = flag('--filter').removeprefix('label=').split('=', 1)
         for p in (s/'containers').iterdir():
             if json.loads((p/'metadata').read_text())['labels'].get(key) == value:
@@ -220,9 +235,203 @@ def finish(child, log, cid, expected=0):
     return record
 
 
+cache_names = ('pnpm', 'uv', 'convex', 'ms-playwright')
+cache_root = '/home/vscode/.cache/'
+smoke_suffix = '${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX}'
+
+
+def check_cache_config(root, profile):
+    folder = root / '.devcontainer' / profile
+    cfg = config(folder / 'devcontainer.json')
+    sources = {}
+    for mount in cfg['mounts']:
+        spec = dict(part.split('=', 1) for part in mount.split(','))
+        target = spec.get('target', '')
+        if target != cache_root.rstrip('/') and not target.startswith(cache_root):
+            continue
+        source = spec.get('source', '')
+        base = source.removesuffix(smoke_suffix)
+        check(spec.get('type') == 'volume' and target not in sources,
+              f'{folder}: expected one named volume at {target}')
+        check(base and base != source and smoke_suffix not in base,
+              f'{folder}: expected one trailing smoke suffix for {target}')
+        sources[target] = base
+    check(set(sources) == {cache_root + name for name in cache_names}
+          and len(set(sources.values())) == len(cache_names),
+          f'{folder}: expected four distinct tool cache volumes')
+    if root == fixture and (repo / '.dogfood-answers.yml').exists():
+        key = profile or 'bot'
+        expected = {cache_root + name: f'cache-{name}-{key}-smoke-tests_smokefixture'
+                    for name in cache_names}
+        check(sources == expected, f'{folder}: unexpected generated cache names {sources}')
+    for var, subdir in [('PNPM_CONFIG_STORE_DIR', 'pnpm/store'), ('npm_config_store_dir', 'pnpm/store'),
+                        ('UV_CACHE_DIR', 'uv/data')]:
+        check(cfg['containerEnv'].get(var) == cache_root + subdir, f'{folder}: wrong {var}')
+    check(cfg['containerEnv'].get('HARMON_CACHE_CHECKOUT') == '${localWorkspaceFolder}',
+          f'{folder}: missing checkout identity')
+    for section in ('containerEnv', 'remoteEnv'):
+        check('PLAYWRIGHT_BROWSERS_PATH' not in cfg.get(section, {}),
+              f'{folder}: must inherit the image browser path')
+    steps = (folder / 'post-create.sh').read_text().splitlines()
+    check(steps.index('bash .devcontainer/scripts/prune-caches.sh') <
+          steps.index('bash .devcontainer/scripts/post-create-common.sh'),
+          f'{folder}: cache setup must precede uv sync')
+    return set(sources.values())
+
+
+def exercise_pruning():
+    home = work / 'pruning'
+    cache = home / '.cache'
+    tools = home / 'bin'
+    tools.mkdir(parents=True)
+    for name in cache_names:
+        (cache/name).mkdir(parents=True)
+    project = home / 'checkout'
+    project.mkdir()
+    for name in ('mountpoint', 'sudo', 'uv', 'flock'):
+        path = tools / name
+        path.write_text('#!/bin/sh\necho "' + name + ' $*" >> "$HOME/log"\n'
+                        'test "$FAIL" != "' + name + '"\n')
+        path.chmod(0o755)
+
+    # Record the Corepack shim's working directory and the deadline passed
+    # to timeout. Simulate expiration without making the suite wait.
+    (tools/'pnpm').write_text('''#!/bin/sh
+echo "pnpm $*" >> "$HOME/log"
+test "$PWD" -ef "$HOME/checkout" || exit 1
+test "$FAIL" != pnpm
+''')
+    (tools/'timeout').write_text('''#!/bin/sh
+echo "timeout $1 $2 $3 $4" >> "$HOME/log"
+shift 3
+if [ "$FAIL" = timeout ]; then exit 124; fi
+exec "$@"
+''')
+    (tools/'pnpm').chmod(0o755)
+    (tools/'timeout').chmod(0o755)
+    pnpm = f'pnpm --dir {home} --config.ignore-pnpmfile=true store prune'
+
+    def prune(fail='', checkout='/host/first clone'):
+        log = home / 'log'
+        log.write_text('')
+        result = run(['bash', str(repo/'.devcontainer/scripts/prune-caches.sh')], cwd=project,
+                     env=dict(HOME=str(home), HARMON_CACHE_CHECKOUT=checkout, FAIL=fail,
+                              PATH=str(tools)+os.pathsep+os.environ['PATH']))
+        check('private-value' not in result, 'Convex config leaked')
+        return log.read_text().splitlines()
+
+    pin = 'precompiled-2026-09-11-157eb19'
+    binaries = cache/'convex/binaries'
+    old = binaries/'precompiled-2026-09-12-newer'
+    old.mkdir(parents=True)
+    unrelated = binaries/'manual'
+    unrelated.mkdir()
+    (binaries/'precompiled-link').symlink_to(unrelated)
+    browsers = cache/'ms-playwright'
+    partial = browsers/'chromium-1234'
+    partial.mkdir()
+    (partial/'in-progress').touch()
+    # A linked worktree's host Git directory may be outside the container.
+    (project/'.git').write_text('gitdir: /unmounted-host/worktrees/clone\n')
+    check(not any(line.startswith('sudo ') for line in prune('mountpoint')),
+          'unmounted caches were modified')
+    prune()
+    check((partial/'in-progress').exists() and list(browsers.iterdir()) == [partial],
+          'post-create interfered with a browser install')
+    check(old.is_dir(), 'missing Convex config should skip pruning')
+    config_file = project/'.convex/local/default/config.json'
+    config_file.parent.mkdir(parents=True)
+    for data in ('{', '{"backendVersion":"../manual"}',
+                 json.dumps(dict(backendVersion=pin, adminKey='private-value'))):
+        config_file.write_text(data)
+        calls = prune()
+        check(old.is_dir(), 'unsafe prune without a confirmed cached pin')
+        check(pnpm not in calls and 'uv cache prune' not in calls,
+              'warm cache pruned before due')
+    (binaries/pin).mkdir()
+    (binaries/pin/'convex-local-backend').touch()
+    for name in ('pnpm', 'uv'):
+        os.utime(cache/name/'.last-prune', (1, 1))
+    calls = prune('flock')
+    check('flock -n 9' in calls and pnpm not in calls and old.is_dir(),
+          'busy lock did not skip maintenance')
+    calls = prune('timeout')
+    for tool in ('pnpm', 'uv'):
+        check(f'timeout -k 5s 30s {tool}' in calls and
+              (cache/tool/'.last-prune').stat().st_mtime == 1,
+              f'{tool}: missing deadline or timeout advanced the prune stamp')
+    calls = prune('pnpm')
+    check(pnpm in calls and 'uv cache prune' in calls, 'missed scheduled prune')
+    check(not old.exists() and (binaries/pin).is_dir() and unrelated.is_dir()
+          and (binaries/'precompiled-link').is_symlink(), 'Convex prune missed or exceeded its scope')
+    calls = prune()
+    check(pnpm in calls and 'uv cache prune' not in calls, 'wrong prune retry')
+    check(pnpm not in prune(), 'project pnpm was not selected for the retry')
+    outside = home/'outside'
+    binaries.rename(outside)
+    binaries.symlink_to(outside)
+    old.mkdir()
+    prune()
+    check(old.exists(), 'Convex prune followed a symlink outside the cache')
+    binaries.unlink()
+    outside.rename(binaries)
+    for name in ('pnpm', 'uv'):
+        os.utime(cache/name/'.last-prune', (1, 1))
+    prune('flock', checkout='/host/second clone')
+    for checkout in ('/host/first clone', '/host/second clone'):
+        calls = prune(checkout=checkout)
+        check(old.is_dir() and pnpm not in calls and 'uv cache prune' not in calls,
+              'a shared cache was pruned by one checkout')
+    print('PASS: bounded pruning, project pnpm, retry, Convex pins and shared checkout protection')
+
+
+def exercise_browsers():
+    runner = repo / 'scripts/e2e-run.sh'
+    if (repo / '.dogfood-answers.yml').exists():
+        runner = repo / 'template/scripts/[% if use_node %]e2e-run.sh[% endif %]'
+    if not runner.exists() and not (repo / '.dogfood-answers.yml').exists():
+        return  # No Node tier in this consumer.
+    project = work / 'browser-project'
+    tools = project / 'scripts'
+    tools.mkdir(parents=True)
+    shutil.copy(runner, tools/'e2e-run.sh')
+    (project/'playwright.config.ts').touch()
+    (tools/'e2e-env-guard.sh').write_text('#!/bin/sh\nexit 0\n')
+    (tools/'e2e-env-guard.sh').chmod(0o755)
+    (tools/'npx').write_text('#!/bin/sh\necho "$1 $2 $PLAYWRIGHT_BROWSERS_PATH"\n')
+    (tools/'npx').chmod(0o755)
+    cli = project/'node_modules/.bin/playwright'
+    cli.parent.mkdir(parents=True)
+    cli.write_text('#!/bin/sh\necho "playwright $1 $PLAYWRIGHT_BROWSERS_PATH"\n')
+    cli.chmod(0o755)
+    image = project/'image-browsers'
+    image.mkdir(mode=0o555)
+    downloads = work/'pruning/.cache/ms-playwright'
+    for cache in (image, downloads, project/'missing-browsers', Path('/ms-playwright')):
+        path = str(cache)
+        env = dict(PATH=str(tools)+os.pathsep+os.environ['PATH'], PLAYWRIGHT_BROWSERS_PATH=path)
+        for mode in ('--a11y-task', '--e2e-task'):
+            output = run(['bash', str(tools/'e2e-run.sh'), mode], env=env)
+            calls = [line for line in output.splitlines() if line.startswith('playwright ')]
+            expected = [f'playwright test {path}']
+            if mode == '--e2e-task' and (not cache.is_dir() or os.access(cache, os.W_OK)):
+                expected.insert(0, f'playwright install {path}')
+            check(calls == expected, f'{mode}: unexpected browser commands {calls}')
+    print('PASS: offline image browsers and explicit writable Playwright installs')
+
+
+exercise_pruning()
+exercise_browsers()
+
+
 def exercise_profiles():
+    seen = {repo: set(), fixture: set()}
     for profile in ('', 'dev', 'agent'):
         key = profile or 'bot'
+        for root in (repo, fixture):
+            volumes = check_cache_config(root, profile)
+            check(seen[root].isdisjoint(volumes), f'{key}: cache volume shared across profiles')
+            seen[root].update(volumes)
         cfg = config(fixture / '.devcontainer' / profile / 'devcontainer.json')
         baseline = []
         for mount in cfg['mounts']:
@@ -267,6 +476,9 @@ def exercise_profiles():
         finish(left, left_log, key+'-left')
         check((state/'containers'/(key+'-right')).exists(), 'cleanup removed another active container')
         for m in r['mounts']:
+            if m['target'].startswith(cache_root):
+                check(m['source'].endswith(r['suffix']) and (state/'volumes'/m['source']).is_dir(),
+                      f'{key}: shared cache or another run removed it')
             if m['target'].endswith('/.venv'):
                 venv = state/'volumes'/m['source']
                 check((venv/'owner').read_text() == key+'-right', 'another run altered the venv')
