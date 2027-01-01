@@ -1197,7 +1197,7 @@ minimal)
     data_args+=(--data project_management=github)
     ;;
 web)
-    data_args+=(--data project_type=web-astro)
+    data_args+=(--data project_type=web-astro --data site_url=https://Docs.example.org/)
     # The notification answers: minimal keeps both off, the other profiles hold
     # each channel, Pushover with a channel, and Pushover without one (§ 9d4c).
     data_args+=(--data notification_channel=discord)
@@ -5811,6 +5811,95 @@ if have gitleaks; then
     fi
 else
     required gitleaks "secrets scan" || fail=1
+fi
+
+# Exercise the rendered exclusions without contacting any of the example hosts.
+# The template-test runner has yq, but only the devcontainer guarantees lychee.
+if [ "$profile" = web ]; then
+    if have yq && have task; then
+        python3 - <<'PYLINKS' || err "Astro external link validation contract failed"
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+def read(path, query):
+    return json.loads(subprocess.check_output(["yq", "-o=json", query, path]))
+
+task = "validate:links:external"
+tasks = read("Taskfile.yml", ".tasks")
+assert tasks["ci"]["cmds"][-1]["task"] == task
+assert all(task not in str(tasks[key]["cmds"]) for key in ("verify", "validate"))
+assert "--offline" in tasks["validate:links"]["cmds"][0]
+steps = read(".github/workflows/build.yml", ".jobs.build-test.steps")
+assert [step["run"] for step in steps[-3:]] == ["task validate", "task test", "task " + task]
+
+own = {"https://docs.example.org/new", "https://docs.example.org:8443/new"}
+external = {
+    "https://docs.example.org.net/new",
+    "https://docs.example.org:443@attacker.org/new",
+    "https://docsxexample.org/new",
+}
+patterns = read("lychee.toml", ".exclude")
+urls = own | external
+assert {url for url in urls if any(re.search(p, url) for p in patterns)} == own
+if shutil.which("lychee"):
+    with tempfile.TemporaryDirectory() as directory:
+        probe = Path(directory, "probe.html")
+        probe.write_text("".join(f'<a href="{url}">test</a>' for url in urls))
+        links = subprocess.check_output(
+            ["lychee", "--config", "lychee.toml", "--dump", probe], text=True
+        )
+        probe.unlink()
+        assert set(links.splitlines()) == external, links
+
+        # Only loopback URLs enter the live check. Prove the glob reaches
+        # both levels even when an empty scan would also exit successfully.
+        import os
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        seen = set()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.add(self.path)
+                self.send_response(404 if self.path == "/dead" else 200)
+                self.end_headers()
+
+        root = Path(directory)
+        for name in ("Taskfile.yml", "lychee.toml"):
+            shutil.copy(name, root)
+        nested = root / "dist/nested"
+        nested.mkdir(parents=True)
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            (root / "dist/index.html").write_text(f'<a href="{base}/root">root</a>')
+            try:
+                for path in ("/ok", "/dead"):
+                    (nested / "page.html").write_text(f'<a href="{base}{path}">link</a>')
+                    result = subprocess.run(
+                        ["task", task], cwd=root, timeout=30, text=True,
+                        env=dict(os.environ, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"),
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    )
+                    if path == "/ok":
+                        assert result.returncode == 0 and seen == {"/root", "/ok"}, result.stdout
+                    else:
+                        assert result.returncode != 0 and "/dead" in seen, result.stdout
+                        assert base + path in result.stdout and "404" in result.stdout, result.stdout
+            finally:
+                server.shutdown()
+PYLINKS
+    else
+        have yq || required yq "Astro external link validation contract" || fail=1
+        have task || required task "Astro external link validation contract" || fail=1
+    fi
+elif [ "$profile" != full ] && [ -f lychee.toml ]; then
+    err "lychee.toml should only render for Astro"
 fi
 
 # ── 11. web-astro: the shipped toolchain works on a real Astro app ───

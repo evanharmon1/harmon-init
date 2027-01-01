@@ -272,6 +272,20 @@ exact accepted grammar and limits.
   matter with `# mktemp: allow -- REASON`. Pre-existing calls are counted in
   `scripts/mktemp-baseline.txt`, which can only shrink.
 
+[% if project_type == 'web-astro' %]
+For Astro sites, set `site_url` to the production HTTPS origin matching
+Astro’s `site` setting. Replace the `https://example.invalid` placeholder
+before deployment. Enter the hostname without a port. To allow unpublished
+canonical URLs, `lychee.toml` excludes HTTPS links on every port of that
+exact hostname, including navigation links and other services. The offline
+check skips remote URLs. Use relative or root-relative links so offline
+`task validate:links` can resolve them against `dist/`.
+
+Run `task validate:links:external` after `task build` to reproduce the final
+link check in CI. It runs last in `task ci` so unreliable hosts cannot
+interrupt earlier checks.
+
+[% endif %]
 ## CI / GitHub Actions
 
 - `task setup:github` reconciles repository merge settings to

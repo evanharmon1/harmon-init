@@ -13,6 +13,14 @@ The pipeline runs `check → build → validate → test → security` (see
 plus an aggregate **`verify`** job; branch protection requires `verify` +
 `security` to pass before a PR can merge to `main`.
 
+For Astro sites, `build-test` runs `task validate:links:external` on built
+HTML after Validate and Test. It also runs last in `task ci`, so a third-party
+outage cannot prevent deterministic checks from running. Local `task verify`
+and `task validate` check locally resolved links against `dist/` offline.
+The offline check skips remote URLs. To allow unpublished canonical URLs,
+`lychee.toml` excludes HTTPS links on every port of the exact hostname in
+`site_url`. Neither check covers other HTTPS services on that hostname.
+
 ## Docs-only pull requests
 
 Build and preview classify only docs-only changes; no other change categories
