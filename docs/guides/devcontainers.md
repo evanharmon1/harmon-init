@@ -383,6 +383,53 @@ Prebuilt images are pulled from GHCR as a build cache
 (`ghcr.io/evanharmon1/harmon-init-devcontainer` / `ghcr.io/evanharmon1/harmon-init-devcontainer-dev`), so a warm rebuild
 is fast. A cache miss is non-fatal — it just rebuilds from the `Dockerfile`.
 
+## Tool caches and reset
+
+A rebuild keeps four Docker volumes per checkout and profile. The Dev
+Containers CLI supplies the ID from the workspace and config. Moving a
+checkout can select a new set. Smoke tests add a temporary suffix and
+remove their volumes on exit. The rest of `~/.cache` stays container-local.
+
+| Mount | Volume name | Contents |
+| --- | --- | --- |
+| `~/.cache/pnpm` | `cache-pnpm-<profile>-<id>` | pnpm cache and package store under `store/` |
+| `~/.cache/uv` | `cache-uv-<profile>-<id>` | uv downloads and builds |
+| `~/.cache/convex` | `cache-convex-<profile>-<id>` | Convex backend binaries and dashboard |
+| `~/.cache/ms-playwright` | `cache-ms-playwright-<profile>-<id>` | Downloaded browsers and links to browsers in the image |
+
+On creation, `.devcontainer/scripts/prune-caches.sh` prepares writable mounts
+before `uv sync`. Once 30 days have elapsed, the next rebuild runs
+`pnpm store prune` and `uv cache prune`. A failure retries on the next rebuild.
+This interval lets pnpm reuse packages copied across filesystems, which lack
+the hard links that tell pnpm a package is in use. If an existing checkout
+reports a different pnpm store after upgrading, run `pnpm install` in the
+container and confirm the new store with `pnpm store path`.
+
+Each rebuild removes other `binaries/precompiled-*` directories only when
+`.convex/local/default/config.json` identifies a cached `backendVersion`.
+Missing or unreadable deployment state leaves the cache alone. The dashboard
+and local deployment data are separate. Playwright collects unused browser
+revisions automatically on browser install. Rebuilding also retires broken
+links to browsers from the previous image.
+
+**Reset a suspect cache from the Docker host.** Even a `--no-cache` rebuild
+keeps named volumes. Save work and inspect the affected container before
+removing it. Match the destination above and the profile (`bot`, `dev` or
+`agent`) to get the exact volume name.
+
+```sh
+docker ps -a
+docker inspect --format '{{range .Mounts}}{{println .Destination .Name}}{{end}}' CONTAINER
+docker stop CONTAINER
+docker rm CONTAINER
+docker volume rm EXACT_CACHE_VOLUME_NAME
+```
+
+Replace the placeholders with the container ID and just the affected cache
+volume. Reopen the same checkout and profile to recreate it. Leave login
+volumes intact. In particular, `~/.gemini` also holds Antigravity's OAuth token
+at `~/.gemini/antigravity-cli/antigravity-oauth-token`.
+
 ## Bind-mounted checkout permissions
 
 `post-create-common.sh` reconciles the bind-mounted workspace's `.git`

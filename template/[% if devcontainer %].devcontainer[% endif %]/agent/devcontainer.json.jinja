@@ -64,8 +64,8 @@
     // Keep until the Dockerfile's image pin ships /usr/local/bin/gh in its core tier; that pin-bump PR deletes this.
     "ghcr.io/devcontainers/features/github-cli:1": {}
   },
-  // Volumes only for the two agent-capable harnesses and shell history —
-  // the refused harnesses get no persistent state.
+  // Only agent-capable harnesses persist config. Shell history and those
+  // configs keep their normal names. Smoke runs isolate the prunable caches.
   "mounts": [
     [% if use_python %]
     // Mask the bind-mounted .venv with a container-private volume: the
@@ -73,6 +73,11 @@
     // (Linux binaries + /workspaces shebangs break every host-side run).
     "source=venv-[[ github_org ]]-[[ project_slug ]]-agent${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=${containerWorkspaceFolder}/.venv,type=volume",
     [% endif %]
+    // One cache set per checkout and profile. Smoke runs prune only their own.
+    "source=cache-pnpm-agent-${devcontainerId}${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/pnpm,type=volume",
+    "source=cache-uv-agent-${devcontainerId}${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/uv,type=volume",
+    "source=cache-convex-agent-${devcontainerId}${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/convex,type=volume",
+    "source=cache-ms-playwright-agent-${devcontainerId}${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/ms-playwright,type=volume",
     "source=claude-code-config-[[ github_org ]]-[[ project_slug ]]-agent,target=/home/vscode/.claude,type=volume",
     "source=codex-config-[[ github_org ]]-[[ project_slug ]]-agent,target=/home/vscode/.codex,type=volume",
     "source=shell-history-[[ github_org ]]-[[ project_slug ]]-agent,target=/home/vscode/.shell-history,type=volume"
@@ -91,6 +96,12 @@
   // in both states: nothing may inherit allow-all from the env-file. Copilot
   // CLI is refused in this posture regardless.
   "containerEnv": {
+    // Direct the package store (both pnpm config spellings) and image
+    // browser override to the writable mounts, including for docker exec.
+    "PNPM_CONFIG_STORE_DIR": "/home/vscode/.cache/pnpm/store",
+    "npm_config_store_dir": "/home/vscode/.cache/pnpm/store",
+    "UV_CACHE_DIR": "/home/vscode/.cache/uv",
+    "PLAYWRIGHT_BROWSERS_PATH": "/home/vscode/.cache/ms-playwright",
     "CODER": "${localEnv:CODER}",
     "FOREMAN_DEVCONTAINER": "agent",
     "GH_TOKEN": "",

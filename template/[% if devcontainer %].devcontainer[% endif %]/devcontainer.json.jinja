@@ -67,8 +67,18 @@
     // (Linux binaries + /workspaces shebangs break every host-side run).
     "source=venv-[[ github_org ]]-[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=${containerWorkspaceFolder}/.venv,type=volume",
     [% endif %]
+    // One cache set per checkout and profile. Smoke runs prune only their own.
+    "source=cache-pnpm-bot-${devcontainerId}${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/pnpm,type=volume",
+    "source=cache-uv-bot-${devcontainerId}${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/uv,type=volume",
+    "source=cache-convex-bot-${devcontainerId}${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/convex,type=volume",
+    "source=cache-ms-playwright-bot-${devcontainerId}${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/ms-playwright,type=volume",
+    // Smoke fixtures seed Gemini, Copilot, pi, omp and OpenCode config.
+    // Only those five config volumes need fresh state for backup/restore
+    // checks. The other seven existing volumes keep their usual names.
     "source=claude-code-config-[[ github_org ]]-[[ project_slug ]],target=/home/vscode/.claude,type=volume",
     "source=codex-config-[[ github_org ]]-[[ project_slug ]],target=/home/vscode/.codex,type=volume",
+    // ~/.gemini also persists Antigravity's OAuth token at
+    // ~/.gemini/antigravity-cli/antigravity-oauth-token.
     "source=gemini-config-[[ github_org ]]-[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.gemini,type=volume",
     "source=copilot-config-[[ github_org ]]-[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.copilot,type=volume",
     "source=pi-config-[[ github_org ]]-[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.pi,type=volume",
@@ -115,6 +125,12 @@
   // identically to any docker exec, so it belongs in the image build, not
   // this runtime layer.
   "containerEnv": {
+    // Direct the package store (both pnpm config spellings) and image
+    // browser override to the writable mounts, including for docker exec.
+    "PNPM_CONFIG_STORE_DIR": "/home/vscode/.cache/pnpm/store",
+    "npm_config_store_dir": "/home/vscode/.cache/pnpm/store",
+    "UV_CACHE_DIR": "/home/vscode/.cache/uv",
+    "PLAYWRIGHT_BROWSERS_PATH": "/home/vscode/.cache/ms-playwright",
     "CODER": "${localEnv:CODER}",
     // Emitted unconditionally (not gated on use_antigravity_cli): it is
     // harmless when the compatibility binary is never installed, and
