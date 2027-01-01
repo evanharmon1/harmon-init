@@ -174,6 +174,18 @@ project_type:
     docs (documentation/Obsidian): docs
   default: general
 
+site_url:
+  type: str
+  help: >-
+    ASTRO: Production HTTPS origin (e.g. https://www.example.org).
+    Match Astro's site setting so CI skips unpublished canonical URLs.
+  when: "[[ project_type == 'web-astro' ]]"
+  default: https://example.invalid
+  validator: >-
+    [% if not (site_url | regex_search('^https://(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}/?\Z')) %]
+    Enter an HTTPS origin with a DNS hostname and no path, credentials, query or fragment.
+    [% endif %]
+
 use_renovate_preset:
   type: bool
   help: >-

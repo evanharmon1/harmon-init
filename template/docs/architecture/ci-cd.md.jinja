@@ -13,6 +13,13 @@ The pipeline runs `check → build → validate → test → security` (see
 plus an aggregate **`verify`** job; branch protection requires `verify` +
 `security` to pass before a PR can merge to `main`.
 
+[% if project_type == 'web-astro' %]
+For Astro sites, `build-test` runs `task validate:links:external` on built
+HTML after Validate and Test. It also runs last in `task ci`, so a third-party
+outage cannot prevent deterministic checks from running. Local `task verify`
+and `task validate` keep link checks offline.
+
+[% endif %]
 ## Docs-only pull requests
 
 Build and preview classify only docs-only changes; no other change categories
