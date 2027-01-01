@@ -89,6 +89,19 @@ if (repo / '.dogfood-answers.yml').exists():
          '-d', 'github_org=smoke-tests', '-d', 'devcontainer=true',
          '-d', 'git_init=false', '-d', 'run_task_install=false',
          str(source), str(fixture)])
+    # Consumers can customize display and login volume names independently.
+    # Exercise each case on a separate profile of the disposable render.
+    for profile in ('', 'dev', 'agent'):
+        path = fixture / '.devcontainer' / profile / 'devcontainer.json'
+        cfg = config(path)
+        if profile == 'dev':
+            cfg.pop('containerName', None)
+        elif profile == 'agent':
+            cfg['mounts'] = [m.replace('source=claude-code-config-', 'source=personal-')
+                             for m in cfg['mounts']]
+        else:
+            cfg['containerName'] = 'local-workbench'
+        path.write_text(json.dumps(cfg))
 else:
     copy_devcontainer(repo / '.devcontainer', fixture / '.devcontainer')
 
@@ -230,18 +243,27 @@ smoke_suffix = '${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX}'
 def check_cache_config(root, profile):
     folder = root / '.devcontainer' / profile
     cfg = config(folder / 'devcontainer.json')
-    key = profile or 'bot'
-    actual = [m for m in cfg['mounts'] if 'target=/home/vscode/.cache' in m]
-    # The container name gives the entire slug, including any hyphens.
-    slug = cfg['containerName'].removeprefix('devcontainer-').removesuffix('-' + key)
-    project = next(m.split(',')[0].removeprefix('source=claude-code-config-')
-                   for m in cfg['mounts'] if m.startswith('source=claude-code-config-'))
-    if profile:
-        project = project.removesuffix('-' + profile)
-    owner = project.removesuffix('-' + slug)
-    expected = [f'source=cache-{name}-{key}-{owner}_{slug}{smoke_suffix},'
-                f'target={cache_root}{name},type=volume' for name in cache_names]
-    check(sorted(actual) == sorted(expected), f'{folder}: unexpected cache mounts {actual}')
+    sources = {}
+    for mount in cfg['mounts']:
+        spec = dict(part.split('=', 1) for part in mount.split(','))
+        target = spec.get('target', '')
+        if target != cache_root.rstrip('/') and not target.startswith(cache_root):
+            continue
+        source = spec.get('source', '')
+        base = source.removesuffix(smoke_suffix)
+        check(spec.get('type') == 'volume' and target not in sources,
+              f'{folder}: expected one named volume at {target}')
+        check(base and base != source and smoke_suffix not in base,
+              f'{folder}: expected one trailing smoke suffix for {target}')
+        sources[target] = base
+    check(set(sources) == {cache_root + name for name in cache_names}
+          and len(set(sources.values())) == len(cache_names),
+          f'{folder}: expected four distinct tool cache volumes')
+    if root == fixture and (repo / '.dogfood-answers.yml').exists():
+        key = profile or 'bot'
+        expected = {cache_root + name: f'cache-{name}-{key}-smoke-tests_smokefixture'
+                    for name in cache_names}
+        check(sources == expected, f'{folder}: unexpected generated cache names {sources}')
     for var, subdir in [('PNPM_CONFIG_STORE_DIR', 'pnpm/store'), ('npm_config_store_dir', 'pnpm/store'),
                         ('UV_CACHE_DIR', 'uv/data')]:
         check(cfg['containerEnv'].get(var) == cache_root + subdir, f'{folder}: wrong {var}')
@@ -254,6 +276,7 @@ def check_cache_config(root, profile):
     check(steps.index('bash .devcontainer/scripts/prune-caches.sh') <
           steps.index('bash .devcontainer/scripts/post-create-common.sh'),
           f'{folder}: cache setup must precede uv sync')
+    return set(sources.values())
 
 
 def exercise_pruning():
@@ -402,10 +425,13 @@ exercise_browsers()
 
 
 def exercise_profiles():
+    seen = {repo: set(), fixture: set()}
     for profile in ('', 'dev', 'agent'):
         key = profile or 'bot'
-        check_cache_config(repo, profile)
-        check_cache_config(fixture, profile)
+        for root in (repo, fixture):
+            volumes = check_cache_config(root, profile)
+            check(seen[root].isdisjoint(volumes), f'{key}: cache volume shared across profiles')
+            seen[root].update(volumes)
         cfg = config(fixture / '.devcontainer' / profile / 'devcontainer.json')
         baseline = []
         for mount in cfg['mounts']:
