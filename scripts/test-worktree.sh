@@ -2759,7 +2759,9 @@ printf 'legacy fixture\n' >"$cv_legacy/config.json"
 cp "$stub_bin/pnpm" "$test_tmp/pnpm-original"
 printf '{"dependencies":{"convex":"1.52.0"}}\n' >"$fixture/package.json"
 printf '{}\n' >"$fixture/convex.json"
-git -C "$fixture" add package.json convex.json
+git -C "$fixture" add package.json
+cv_package="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m package-only)"
+git -C "$fixture" add convex.json
 cv_base="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m sandbox)"
 mkdir -p "$fixture/convex"
 printf 'legacy generated output\n' >"$fixture/convex/_generated.ts"
@@ -2822,7 +2824,7 @@ for ((i = 0; i < 100; i++)); do
     sleep 0.1
 done
 [ -s "$test_tmp/cv-install" ] || fail "first installer never received a reservation"
-new cv/follower --base "$cv_base" --no-install >"$test_tmp/follower.log"
+new cv/follower --base "$cv_package" --no-install >"$test_tmp/follower.log"
 # A transient config also cannot release the pair held by the installer.
 pending_cfg="$fixture/.worktrees/cv/pending/$cfg"
 mkdir -p "${pending_cfg%/*}"
@@ -2871,9 +2873,9 @@ printf '%s\n' '{"ports":{"cloud":3213,"site":3214},"deploymentName":"anonymous-a
 printf '%s\n' '{"ports":{"cloud":3210,"site":3211},"deploymentName":"anonymous-agent","adminKey":"fixture-only","backendVersion":"precompiled-2026-09-01-abc","extra":42}' >"$fixture/$cfg"
 cp "$fixture/$cfg" "$test_tmp/original-config"
 
-new cv/a --no-install >"$test_tmp/cv-a.log" &
+new cv/a --base "$cv_base" --no-install >"$test_tmp/cv-a.log" &
 cv_a=$!
-new cv/b --no-install >"$test_tmp/cv-b.log" &
+new cv/b --base "$cv_base" --no-install >"$test_tmp/cv-b.log" &
 cv_b=$!
 wait "$cv_a" || fail "first parallel Convex creation failed"
 wait "$cv_b" || fail "second parallel Convex creation failed"
@@ -2938,7 +2940,7 @@ chmod +x "$test_tmp/cv-bin/uv"
 HOME="$cv_home" PATH="$test_tmp/cv-bin:$PATH" CV_INSTALL_LOG="$test_tmp/unrelated.log" \
     new cv/transitive --base "$cv_unrelated" >/dev/null || fail "legacy state blocked an unrelated install"
 [ "$(grep -Fxc "$cv_home" "$test_tmp/unrelated.log")" -eq 2 ] || fail "expected both pnpm install and uv sync"
-refute_exists "$fixture/.worktrees/cv/transitive/$cfg" "transitive CLI created a config"
+refute_exists "$fixture/.worktrees/cv/transitive/.convex" "unrelated target inherited sibling state"
 rm_wt cv/transitive --force >/dev/null
 # No project config or seed CLI. Refuse before an installer can adopt
 # the caller's legacy sandbox. Include convexName's default and test roots.
@@ -3177,7 +3179,7 @@ jq -e '.ports == {"cloud":3222,"site":3223} and .adminKey == "fixture-only" and 
     "$fixture/.worktrees/cv/existing/$cfg" >/dev/null || fail "existing Convex config lost fields"
 cmp "$fixture/$cfg" "$test_tmp/original-config" || fail "main config changed"
 printf 'invalid\n' >"$fixture/.worktrees/cv/old/$cfg"
-if new cv/broken --no-install >"$test_tmp/cv-broken.log" 2>&1; then
+if new cv/broken --base "$cv_base" --no-install >"$test_tmp/cv-broken.log" 2>&1; then
     fail "invalid sibling config silently ignored"
 fi
 refute_exists "$fixture/.worktrees/cv/broken" "Convex failure left a tree behind"
