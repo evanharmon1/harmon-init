@@ -5816,7 +5816,8 @@ fi
 # Exercise the rendered exclusions without contacting any of the example hosts.
 # The template-test runner has yq, but only the devcontainer guarantees lychee.
 if [ "$profile" = web ]; then
-    python3 - <<'PYLINKS' || err "Astro external link validation contract failed"
+    if have yq; then
+        python3 - <<'PYLINKS' || err "Astro external link validation contract failed"
 import json
 import re
 import shutil
@@ -5853,6 +5854,9 @@ if shutil.which("lychee"):
         )
         assert set(links.splitlines()) == external, links
 PYLINKS
+    else
+        required yq "Astro external link validation contract" || fail=1
+    fi
 elif [ "$profile" != full ] && [ -f lychee.toml ]; then
     err "lychee.toml should only render for Astro"
 fi

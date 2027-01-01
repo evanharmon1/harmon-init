@@ -17,7 +17,10 @@ plus an aggregate **`verify`** job; branch protection requires `verify` +
 For Astro sites, `build-test` runs `task validate:links:external` on built
 HTML after Validate and Test. It also runs last in `task ci`, so a third-party
 outage cannot prevent deterministic checks from running. Local `task verify`
-and `task validate` keep link checks offline.
+and `task validate` check locally resolved links against `dist/` offline.
+Both the offline and external link checks skip absolute production URLs.
+The offline check skips remote URLs, and `lychee.toml` excludes the origin
+specified by `site_url` so unpublished pages can have canonical URLs.
 
 [% endif %]
 ## Docs-only pull requests
