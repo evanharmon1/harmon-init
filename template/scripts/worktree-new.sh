@@ -813,7 +813,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # publication share a lock. Installs and backend downloads can overlap.
 convex_config=.convex/local/default/config.json
 convex_pair=""
-convex_declared=""
+convex_bootstrap=""
 has_convex_sandbox() {
     local root
     if [ -f "$tree/$convex_config" ] || [ -d "$tree/convex" ] || [ -f "$tree/convex.json" ]; then
@@ -978,9 +978,9 @@ if sys.argv[3:4] == ["--start"]:
             env["HOME"] = home
         sys.exit(subprocess.call(cmd, cwd=tree, env=env, stdin=subprocess.DEVNULL))
 
-if sys.argv[3:] == ["--package"]:
+if sys.argv[3:] == ["--bootstrap"]:
     if declares_convex():
-        print("convex")
+        print("seed" if legacy_agent_exists() else "target")
     sys.exit(0)
 
 action = sys.argv[3] if len(sys.argv) > 3 else "reserve"
@@ -1082,13 +1082,12 @@ if has_convex_sandbox; then
         # values explicitly. The CLI has no port environment variables.
         export WORKTREE_CONVEX_CLOUD_PORT="${convex_pair% *}"
         export WORKTREE_CONVEX_SITE_PORT="${convex_pair#* }"
-        # When the main checkout has the CLI, seed a real config before
-        # lifecycle hooks. --skip-push needs no installed project imports.
-        if [ "$do_install" -eq 1 ] && [ -f "$tree/package.json" ]; then
-            convex_declared="$(convex_ports --package)"
+        # Prefer the target ref's CLI. Only legacy state makes installing
+        # before a project-local config exists unsafe for lifecycle hooks.
+        if [ "$do_install" -eq 1 ] && [ ! -f "$tree/$convex_config" ]; then
+            convex_bootstrap="$(convex_ports --bootstrap)"
         fi
-        if [ "$convex_declared" = convex ] && [ ! -f "$tree/$convex_config" ] &&
-            [ -x "$main_root/node_modules/.bin/convex" ]; then
+        if [ "$convex_bootstrap" = seed ] && [ -x "$main_root/node_modules/.bin/convex" ]; then
             convex_start "$main_root/node_modules/.bin/convex"
         fi
     fi
@@ -1263,7 +1262,7 @@ if [ "$do_install" -eq 1 ]; then
     fi
 fi
 
-if [ "$convex_declared" = convex ] && [ -x "$tree/node_modules/.bin/convex" ]; then
+if [ -n "$convex_bootstrap" ] && [ -x "$tree/node_modules/.bin/convex" ]; then
     outcome="$(convex_ports check "$convex_pair")"
     if [ "$outcome" = pending ]; then
         convex_start node_modules/.bin/convex

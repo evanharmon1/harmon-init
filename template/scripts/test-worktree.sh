@@ -2761,6 +2761,12 @@ printf '{"dependencies":{"convex":"1.52.0"}}\n' >"$fixture/package.json"
 printf '{}\n' >"$fixture/convex.json"
 git -C "$fixture" add package.json convex.json
 cv_base="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m sandbox)"
+mkdir -p "$fixture/convex"
+printf 'legacy generated output\n' >"$fixture/convex/_generated.ts"
+git -C "$fixture" add -f convex/_generated.ts
+cv_upgrade="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m upgrade)"
+git -C "$fixture" restore --staged convex/_generated.ts
+rm "$fixture/convex/_generated.ts"
 printf '\npost-checkout:\n  commands:\n    noop:\n      run: "true"\n' >>"$fixture/lefthook.yml"
 git -C "$fixture" add lefthook.yml
 cv_hook="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m hook)"
@@ -2881,6 +2887,16 @@ printf '%s\n' "$HOME" >>"$CV_HOMES"
 [ "$CONVEX_DEPLOYMENT" = anonymous:anonymous-agent ]
 case "$PWD" in
 */cv/fresh | */cv/late-home) [ "$*" = "dev --once --local-cloud-port 3220 --local-site-port 3221 --skip-push" ] ;;
+*/cv/upgrade)
+    # Convex 1.52 anonymous.ts initializes the functions folder even with
+    # --skip-push. Model codegen.ts and deployment.ts for this existing folder.
+    [ "$*" = "dev --once --local-cloud-port 3222 --local-site-port 3223 --skip-push" ]
+    rm convex/_generated.ts
+    mkdir -p convex/_generated
+    printf '{}\n' >convex/tsconfig.json
+    printf 'CONVEX_DEPLOYMENT=anonymous:anonymous-agent\n' >.env.local
+    printf '\n.env.local\n' >>.gitignore
+    ;;
 */cv/seed | */cv/custom) [ "$*" = "dev --once --local-cloud-port 3222 --local-site-port 3223 --skip-push" ] ;;
 *) exit 1 ;;
 esac
@@ -2924,8 +2940,27 @@ rm_wt cv/late-home --force >/dev/null
 CV_ORIGINAL_HOME="$cv_normal" CV_HOMES="$test_tmp/normal-homes" CONVEX_DEPLOYMENT=anonymous-agent \
     new cv/fresh --base "$cv_base" >/dev/null || fail "Convex bootstrap failed"
 grep -q '"fresh"' "$fixture/.worktrees/cv/fresh/$cfg" || fail "CLI did not create fresh credentials"
-# A main CLI can create a genuine sandbox before even an unmodified hook.
+# A main CLI too old for the hidden flags must never run on a safe
+# upgrade. Exercise the target CLI's first-run effects on tracked files.
 mkdir -p "$fixture/node_modules/.bin"
+cat >"$fixture/node_modules/.bin/convex" <<'OLD'
+#!/usr/bin/env bash
+echo "unknown option --skip-push" >"$CV_OLD_LOG"
+exit 1
+OLD
+chmod +x "$fixture/node_modules/.bin/convex"
+CV_OLD_LOG="$test_tmp/old-cli.log" CV_HOMES="$test_tmp/upgrade-home" \
+    new cv/upgrade --base "$cv_upgrade" >/dev/null || fail "older main CLI blocked target upgrade"
+refute_exists "$test_tmp/old-cli.log" "main CLI ran on a safe upgrade"
+cv_up="$fixture/.worktrees/cv/upgrade"
+grep -q '"fresh"' "$cv_up/$cfg" || fail "target CLI did not initialize the sandbox"
+[ -f "$cv_up/convex/tsconfig.json" ] || fail "first-run tsconfig missing"
+grep -Fxq '.env.local' "$cv_up/.gitignore" || fail "first-run ignore rule missing"
+git -C "$cv_up" diff --name-status | grep -Fx "$(printf 'D\tconvex/_generated.ts')" >/dev/null ||
+    fail "expected tracked legacy output deletion in the upgrade worktree"
+rm_wt cv/upgrade --force >/dev/null
+# Legacy adoption still requires seeding before lifecycle hooks.
+
 cp "$fixture/.worktrees/cv/fresh/node_modules/.bin/convex" "$fixture/node_modules/.bin/convex"
 new cv/undeclared >/dev/null || fail "seed launched an undeclared Convex CLI"
 rm_wt cv/undeclared --force >/dev/null
