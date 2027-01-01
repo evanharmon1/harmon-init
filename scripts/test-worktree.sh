@@ -2873,12 +2873,43 @@ printf '%s\n' '{"ports":{"cloud":3213,"site":3214},"deploymentName":"anonymous-a
 printf '%s\n' '{"ports":{"cloud":3210,"site":3211},"deploymentName":"anonymous-agent","adminKey":"fixture-only","backendVersion":"precompiled-2026-09-01-abc","extra":42}' >"$fixture/$cfg"
 cp "$fixture/$cfg" "$test_tmp/original-config"
 
-new cv/a --base "$cv_base" --no-install >"$test_tmp/cv-a.log" &
+# Git can inspect a partially registered sibling during worktree add.
+# Serialize registration only. Rendezvous on the second FIFO after both
+# real adds so neither allocator has run when the pair is released.
+cv_gate="$test_tmp/cv-registration"
+mkdir "$cv_gate"
+mkfifo "$cv_gate/a-ready" "$cv_gate/b-ready"
+cat >"$cv_gate/git" <<'GIT'
+#!/usr/bin/env bash
+set -eu
+if [ "${1:-} ${2:-}" != "worktree add" ]; then
+    exec "$CV_GIT" "$@"
+fi
+"$CV_GIT" "$@"
+case "$CV_SIDE" in
+a)
+    : >"$CV_GATE/a-ready"
+    : <"$CV_GATE/b-ready"
+    ;;
+b) : >"$CV_GATE/b-ready" ;;
+esac
+GIT
+chmod +x "$cv_gate/git"
+# new bounds both FIFO opens in the shim. Bound the launch wait too.
+PATH="$cv_gate:$PATH" CV_GIT="$real_git" CV_GATE="$cv_gate" CV_SIDE=a \
+    new cv/a --base "$cv_base" --no-install >"$test_tmp/cv-a.log" &
 cv_a=$!
-new cv/b --base "$cv_base" --no-install >"$test_tmp/cv-b.log" &
+(
+    "$TIMEOUT_BIN" -k "$WORKTREE_OP_KILL_GRACE" "$WORKTREE_OP_TIMEOUT" cat "$cv_gate/a-ready" || exit 1
+    PATH="$cv_gate:$PATH" CV_GIT="$real_git" CV_GATE="$cv_gate" CV_SIDE=b \
+        new cv/b --base "$cv_base" --no-install >"$test_tmp/cv-b.log"
+) &
 cv_b=$!
-wait "$cv_a" || fail "first parallel Convex creation failed"
-wait "$cv_b" || fail "second parallel Convex creation failed"
+cv_failed=""
+wait "$cv_a" || cv_failed="cv/a"
+wait "$cv_b" || cv_failed="$cv_failed cv/b"
+rm -rf "$cv_gate"
+[ -z "$cv_failed" ] || fail "parallel Convex creation failed for $cv_failed"
 case "$(reservation cv/a) $(reservation cv/b)" in
 "3216 3217 3218 3219" | "3218 3219 3216 3217") ;;
 *) fail "parallel Convex reservations collided or reused a sibling port" ;;
