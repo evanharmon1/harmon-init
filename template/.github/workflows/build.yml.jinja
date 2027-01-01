@@ -185,6 +185,10 @@ jobs:
         run: task validate
       - name: Test
         run: task test
+[% if project_type == 'web-astro' %]
+      - name: Validate external links
+        run: task validate:links:external
+[% endif %]
 
   e2e:
     needs: changes

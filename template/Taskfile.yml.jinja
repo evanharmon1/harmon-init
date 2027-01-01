@@ -65,7 +65,7 @@ tasks:
     # It is deliberately not in `verify`, which stays offline — the pre-push hook
     # uses verify:skills:offline for that reason.
 [% endif %]
-    desc: Full CI mirror (guard:closing-keywords → verify[% if use_node %] → test:e2e[% endif %][% if project_type == 'web-astro' %] → test:render-parity[% endif %][% if use_skills_sync %] → verify:skills[% endif %][% if devcontainer %] → test:devcontainer:permissions[% endif %] → security)
+    desc: Full CI mirror (guard:closing-keywords → verify[% if use_node %] → test:e2e[% endif %][% if project_type == 'web-astro' %] → test:render-parity[% endif %][% if use_skills_sync %] → verify:skills[% endif %][% if devcontainer %] → test:devcontainer:permissions[% endif %] → security[% if project_type == 'web-astro' %] → validate:links:external[% endif %])
     cmds:
       - task: guard:closing-keywords
       - task: verify
@@ -82,6 +82,9 @@ tasks:
       - task: test:devcontainer:permissions
 [% endif %]
       - task: security
+[% if project_type == 'web-astro' %]
+      - task: validate:links:external
+[% endif %]
 
   verify:
     # The definition-of-done gate — everything that must pass before a change
@@ -549,6 +552,11 @@ tasks:
       # --root-dir is required to resolve root-relative links (/about, /rss.xml)
       # against dist/ instead of failing with "provide a root dir".
       - lychee --offline --no-progress --root-dir "{{.ROOT_DIR}}/dist" ./dist
+
+  validate:links:external:
+    desc: Check external links in built HTML (requires network access)
+    cmds:
+      - lychee --config lychee.toml --no-progress --root-dir "{{.ROOT_DIR}}/dist" './dist/**/*.html'
 
   test:astro-compress-parity:
     # Static config check (no build needed) — fast enough for `verify`, unlike

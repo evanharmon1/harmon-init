@@ -1,0 +1,12 @@
+max_concurrency = 8
+timeout = 15
+accept = ["200..=299", "429"]
+
+# Skip unpublished pages and hosts that block automated requests.
+# End the authority after an optional numeric port, never before @ or a suffix.
+exclude = [
+  '^https://[[ site_url[8:].rstrip('/') | lower | replace(".", "[.]") ]](?::[0-9]+)?(?:[/?#]|$)',
+  '^https?://(?:[a-z0-9-]+[.])*(?:linkedin[.]com|twitter[.]com|x[.]com)(?::[0-9]+)?(?:[/?#]|$)',
+  '^https?://localhost(?::[0-9]+)?(?:[/?#]|$)',
+  '^(?:mailto|tel):',
+]
