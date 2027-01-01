@@ -1,0 +1,43 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "task check",
+      "type": "shell",
+      "command": "task",
+      "args": ["check"],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "task fix",
+      "type": "shell",
+      "command": "task",
+      "args": ["fix"],
+      "problemMatcher": []
+    },
+    {
+      "label": "task test",
+      "type": "shell",
+      "command": "task",
+      "args": ["test"],
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "task verify",
+      "type": "shell",
+      "command": "task",
+      "args": ["verify"],
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "task security",
+      "type": "shell",
+      "command": "task",
+      "args": ["security"],
+      "problemMatcher": []
+    }
+  ]
+}

@@ -1,0 +1,83 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+[% if use_node %]
+    {
+      "label": "task dev",
+      "type": "shell",
+      "command": "task",
+      "args": ["dev"],
+      "presentation": { "panel": "dedicated" },
+      "problemMatcher": []
+    },
+    {
+      "label": "task build",
+      "type": "shell",
+      "command": "task",
+      "args": ["build"],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "task test:e2e",
+      "type": "shell",
+      "command": "task",
+      "args": ["test:e2e"],
+      "group": "test",
+      "problemMatcher": []
+    },
+[% endif %]
+[% if project_type == 'web-app' %]
+    {
+      "label": "task codegen",
+      "type": "shell",
+      "command": "task",
+      "args": ["codegen"],
+      "group": "build",
+      "problemMatcher": []
+    },
+[% endif %]
+    {
+      "label": "task check",
+      "type": "shell",
+      "command": "task",
+      "args": ["check"],
+[% if use_node %]
+      "group": "build",
+[% else %]
+      "group": { "kind": "build", "isDefault": true },
+[% endif %]
+      "problemMatcher": []
+    },
+    {
+      "label": "task fix",
+      "type": "shell",
+      "command": "task",
+      "args": ["fix"],
+      "problemMatcher": []
+    },
+    {
+      "label": "task test",
+      "type": "shell",
+      "command": "task",
+      "args": ["test"],
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "task verify",
+      "type": "shell",
+      "command": "task",
+      "args": ["verify"],
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "task security",
+      "type": "shell",
+      "command": "task",
+      "args": ["security"],
+      "problemMatcher": []
+    }
+  ]
+}
