@@ -4924,8 +4924,9 @@ const head = { sha: 'a'.repeat(40) }
 const base = { ref: 'main', sha: 'b'.repeat(40) }
 const context = { repo, serverUrl: 'https://github.com', runId: 123, sha: 'c'.repeat(40),
   payload: { pull_request: { number: 9, base, head } } }
-async function run(PLAN, comments = [], live = {}, RESULT = 'success') {
+async function run(PLAN, comments = [], live = {}, RESULT = 'success', expectedLookups = 1) {
   const writes = []
+  let lookups = 0
   const issues = {
     listComments() { assert.fail('must paginate') },
     createComment: args => writes.push(args),
@@ -4933,6 +4934,7 @@ async function run(PLAN, comments = [], live = {}, RESULT = 'success') {
   }
   const github = {
     rest: { issues, pulls: { get(args) {
+      lookups++
       assert.deepEqual(args, { ...repo, pull_number: 9 })
       return { data: { state: 'open', base, head, ...live } }
     } } },
@@ -4947,6 +4949,7 @@ async function run(PLAN, comments = [], live = {}, RESULT = 'success') {
     if (message.includes('Stale')) assert.deepEqual(writes, [])
     assert.fail(message)
   } }, { env })
+  assert.equal(lookups, expectedLookups)
   return writes
 }
 
@@ -4975,14 +4978,17 @@ async function test() {
   assert.match(body, /Plan: 1 to add, 2 to change, 3 to destroy\.[\s\S]*truncated[\s\S]*<details>/)
   assert.ok(body.endsWith('</details>') && body.includes('/actions/runs/123/attempts/1)'))
   assert.match(await render('No changes. Everything matches.'), /^\*\*No changes\.\*\*/)
+  const moved = { sha: 'd'.repeat(40) }
+  const movedBase = { base: { ...base, ...moved } }
   for (const prior of [noise, comments]) {
-    const moved = { sha: 'd'.repeat(40) }
     await assert.rejects(run(first, prior, { head: moved }), /Stale/)
-    await assert.rejects(run(first, prior, { base: { ...base, ...moved } }), /Stale/)
-    await assert.rejects(run('', prior, { base: { ...base, ref: 'other' } }, 'skipped'), /Stale/)
+    await assert.rejects(run(first, prior, movedBase), /Stale/)
   }
+  await assert.rejects(run('', comments, { base: { ...base, ref: 'other' } }, 'skipped'), /Stale/)
   for (const result of ['failure', 'skipped']) {
-    assert.deepEqual(await run('', noise, {}, result), [])
+    // A moved base matters for retirement, never for an unrelated no-op.
+    assert.deepEqual(await run('', noise, movedBase, result, 0), [])
+    await assert.rejects(run('', comments, movedBase, result), /Stale/)
     const [retired] = await run(first, comments, {}, result)
     assert.equal(retired.comment_id, 101)
     assert.ok(!retired.body.includes(summary) && retired.body.includes('No plan available'))
