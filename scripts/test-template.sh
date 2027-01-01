@@ -4885,10 +4885,15 @@ assert.equal(comment.if.trim(), "!cancelled() && github.event_name == 'pull_requ
   "github.event.pull_request.head.repo.full_name == github.repository && vars.TERRAFORM_CI_ENABLED == 'true'")
 assert.ok(verify.needs.includes('terraform-plan-comment'))
 assert.ok(verify.steps.some(s => s.run?.includes('check_skipped terraform-plan-comment "$COMMENT_RESULT"')))
-assert.ok(verify.steps.some(s => s.run?.includes('terraform-plan-comment=${COMMENT_RESULT}')))
+const gate = verify.steps.find(s => s.run?.includes('terraform-plan-comment=${COMMENT_RESULT}'))
+assert.equal(gate.if, "github.event_name == 'pull_request' && env.IS_FORK != 'true' && vars.TERRAFORM_CI_ENABLED == 'true'")
+assert.equal(gate.env.EXPECTED_RESULT, 'success', 'retirement failures must block even when planning skipped')
+assert.equal(verify.env.COMMENT_RESULT, '${{ needs.terraform-plan-comment.result }}')
 assert.equal(preview.if, "github.event_name == 'pull_request'")
 assert.equal(plan.outputs.plan, '${{ steps.preview.outputs.plan }}')
+assert.equal(plan.outputs.attempt, '${{ github.run_attempt }}')
 assert.equal(publish.env.PLAN, '${{ needs.terraform-plan-apply.outputs.plan }}')
+assert.equal(publish.env.PLAN_ATTEMPT, '${{ needs.terraform-plan-apply.outputs.attempt }}')
 assert.equal(publish.env.RESULT, '${{ needs.terraform-plan-apply.result }}')
 assert.match(plan.steps.find(s => s.name === 'Plan summary').run,
   /terraform -chdir=terraform show -no-color "\$TF_PLAN_DIR\/tfplan" \\\s+>"\$TF_PLAN_DIR\/tfplan\.txt"/)
@@ -4916,9 +4921,10 @@ async function render(text) {
 
 const repo = { owner: 'owner', repo: 'repo' }
 const head = { sha: 'a'.repeat(40) }
-const context = { repo, serverUrl: 'https://github.com', runId: 123,
-  payload: { pull_request: { number: 9, head } } }
-async function run(PLAN, comments = [], live = head, RESULT = 'success') {
+const base = { ref: 'main', sha: 'b'.repeat(40) }
+const context = { repo, serverUrl: 'https://github.com', runId: 123, sha: 'c'.repeat(40),
+  payload: { pull_request: { number: 9, base, head } } }
+async function run(PLAN, comments = [], live = {}, RESULT = 'success') {
   const writes = []
   const issues = {
     listComments() { assert.fail('must paginate') },
@@ -4928,7 +4934,7 @@ async function run(PLAN, comments = [], live = head, RESULT = 'success') {
   const github = {
     rest: { issues, pulls: { get(args) {
       assert.deepEqual(args, { ...repo, pull_number: 9 })
-      return { data: { state: 'open', head: live } }
+      return { data: { state: 'open', base, head, ...live } }
     } } },
     paginate(method, args) {
       assert.equal(method, issues.listComments)
@@ -4936,8 +4942,11 @@ async function run(PLAN, comments = [], live = head, RESULT = 'success') {
       return comments
     },
   }
-  const env = { PLAN, RESULT, GITHUB_RUN_ATTEMPT: '2' }
-  await post(github, context, { setFailed: assert.fail }, { env })
+  const env = { PLAN, RESULT, PLAN_ATTEMPT: '1', GITHUB_RUN_ATTEMPT: '2' }
+  await post(github, context, { setFailed(message) {
+    if (message.includes('Stale')) assert.deepEqual(writes, [])
+    assert.fail(message)
+  } }, { env })
   return writes
 }
 
@@ -4953,7 +4962,9 @@ async function test() {
   const created = await run(first, noise)
   assert.equal(created.length, 1)
   assert.equal(created[0].issue_number, 9)
-  assert.ok(created[0].body.includes(head.sha))
+  assert.ok(created[0].body.includes('Base `' + base.sha + '`'))
+  assert.ok(created[0].body.includes('Head `' + head.sha + '`'))
+  assert.ok(created[0].body.includes('Planned merge `' + context.sha + '`'))
   const comments = [...noise, { id: 101, user: bot, body: created[0].body }]
   const large = await render('x' + '🌍'.repeat(30000) + '\n' + summary)
   const updated = await run(large, comments)
@@ -4962,19 +4973,22 @@ async function test() {
   const { body } = updated[0]
   assert.ok(Buffer.byteLength(body) < 65536 && !body.includes('\uFFFD'))
   assert.match(body, /Plan: 1 to add, 2 to change, 3 to destroy\.[\s\S]*truncated[\s\S]*<details>/)
-  assert.ok(body.endsWith('</details>') && body.includes('/actions/runs/123/attempts/2'))
+  assert.ok(body.endsWith('</details>') && body.includes('/actions/runs/123/attempts/1)'))
   assert.match(await render('No changes. Everything matches.'), /^\*\*No changes\.\*\*/)
   for (const prior of [noise, comments]) {
-    assert.deepEqual(await run(first, prior, { sha: 'b'.repeat(40) }), [])
+    const moved = { sha: 'd'.repeat(40) }
+    await assert.rejects(run(first, prior, { head: moved }), /Stale/)
+    await assert.rejects(run(first, prior, { base: { ...base, ...moved } }), /Stale/)
+    await assert.rejects(run('', prior, { base: { ...base, ref: 'other' } }, 'skipped'), /Stale/)
   }
   for (const result of ['failure', 'skipped']) {
-    assert.deepEqual(await run('', noise, head, result), [])
-    const [retired] = await run(first, comments, head, result)
+    assert.deepEqual(await run('', noise, {}, result), [])
+    const [retired] = await run(first, comments, {}, result)
     assert.equal(retired.comment_id, 101)
     assert.ok(!retired.body.includes(summary) && retired.body.includes('No plan available'))
   }
   await assert.rejects(run('', comments), /withheld/)
-  console.log('PASS: sticky Terraform plan, masking, truncation and head guard')
+  console.log('PASS: sticky Terraform plan, masking, truncation, retry link, retirement and revision guards')
 }
 test().catch(error => { console.error(error); process.exitCode = 1 })
 JS

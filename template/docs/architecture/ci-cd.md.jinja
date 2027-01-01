@@ -194,11 +194,19 @@ No deployment or measurement is performed on this path.
 [% if include_terraform %]
 - `terraform.yml` previews infrastructure changes before merge.
   With `TERRAFORM_CI_ENABLED=true`, reviewers of same-repository PRs get
-  one Terraform plan comment. Check its head SHA against the PR before
-  approving. Expand the plan for value diffs or follow the run link if
-  the preview was truncated. If planning fails or a push removes the
-  Terraform changes, the workflow replaces any previous preview with a
-  status message. Forks and merge groups skip publication.
+  one Terraform plan comment. It identifies the base, head and planned
+  merge commit. Expand it for value diffs or follow the link to the
+  attempt that produced the plan if the preview was truncated.
+  The workflow checks both revisions just before publishing. Either can
+  move afterward, and a base push alone does not refresh the comment.
+  Before approving, compare both SHAs with the live PR and require a
+  passing `terraform-verify` for the current revision. If stale, update
+  the PR branch and wait for fresh checks. Rerunning an old workflow
+  reuses its original revisions.
+  If planning fails or a push removes the Terraform changes, the workflow
+  replaces any previous preview with a status message. A failed update
+  blocks `terraform-verify` even when planning was skipped. Forks and
+  merge groups skip publication.
   Only `terraform-plan-comment` has `pull-requests: write`. It receives
   the masked text from `terraform show -no-color`. Mark confidential
   values sensitive in Terraform because unmarked values can appear on the PR.
