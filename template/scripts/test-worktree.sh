@@ -2761,6 +2761,10 @@ printf '{"dependencies":{"convex":"1.52.0"}}\n' >"$fixture/package.json"
 printf '{}\n' >"$fixture/convex.json"
 git -C "$fixture" add package.json convex.json
 cv_base="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m sandbox)"
+printf '\npost-checkout:\n  commands:\n    noop:\n      run: "true"\n' >>"$fixture/lefthook.yml"
+git -C "$fixture" add lefthook.yml
+cv_hook="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m hook)"
+git -C "$fixture" restore --staged --worktree lefthook.yml
 printf 'CONVEX_ALLOW_ANONYMOUS=false\nCONVEX_DEPLOYMENT=anonymous-agent\n' >"$fixture/.env"
 git -C "$fixture" add -f .env
 cv_disabled="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m opt-out)"
@@ -2887,7 +2891,17 @@ chmod +x node_modules/.bin/convex
 INSTALL
 # Both routes require a direct declaration, even when a transitive binary
 # exists. The CLI stub fails on any unexpected worktree.
-new cv/transitive >/dev/null || fail "fallback launched an undeclared Convex CLI"
+printf '[project]\nname = "fixture"\n' >"$fixture/pyproject.toml"
+git -C "$fixture" add pyproject.toml
+cv_unrelated="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m unrelated)"
+git -C "$fixture" restore --staged pyproject.toml
+rm "$fixture/pyproject.toml"
+mkdir "$test_tmp/cv-bin"
+printf '#!/bin/sh\n[ "$1" = sync ] && echo "$HOME" >>"$CV_INSTALL_LOG"\n' >"$test_tmp/cv-bin/uv"
+chmod +x "$test_tmp/cv-bin/uv"
+HOME="$cv_home" PATH="$test_tmp/cv-bin:$PATH" CV_INSTALL_LOG="$test_tmp/unrelated.log" \
+    new cv/transitive --base "$cv_unrelated" >/dev/null || fail "legacy state blocked an unrelated install"
+[ "$(grep -Fxc "$cv_home" "$test_tmp/unrelated.log")" -eq 2 ] || fail "expected both pnpm install and uv sync"
 refute_exists "$fixture/.worktrees/cv/transitive/$cfg" "transitive CLI created a config"
 rm_wt cv/transitive --force >/dev/null
 # No project config or seed CLI. Refuse before an installer can adopt
@@ -2932,7 +2946,12 @@ case "$PWD" in
     CONVEX_AGENT_MODE=anonymous CONVEX_DEPLOYMENT=anonymous:anonymous-agent \
         "$CV_CLI" dev --once --local-cloud-port "$WORKTREE_CONVEX_CLOUD_PORT" --local-site-port "$WORKTREE_CONVEX_SITE_PORT" --skip-push
     ;;
-*/cv/wrong)
+*/cv/hook-replace)
+    mkdir -p "${cfg%/*}"
+    echo '{"ports":{"cloud":3222,"site":3223},"deploymentName":"anonymous-agent","adminKey":"installed","backendVersion":"precompiled-2026-09-01-abc"}' >"$cfg"
+    ;;
+*/cv/wrong*)
+    if [ -n "${CV_SELECTOR:-}" ]; then echo "$CV_SELECTOR" >.env.local; fi
     mkdir -p "${cfg%/*}"
     echo '{"ports":{"cloud":3210,"site":3211},"deploymentName":"anonymous-agent","adminKey":"fresh","backendVersion":"precompiled-2026-09-01-abc"}' >"$cfg"
     ;;
@@ -3010,10 +3029,55 @@ rm_wt cv/dirs --force >/dev/null
 rm_wt cv/local --force >/dev/null
 new cv/dotenv --base "$cv_base" >/dev/null || fail "installer-written deployment ignored"
 [ -z "$(reservation cv/dotenv)" ] || fail "explicit deployment kept its pending reservation"
-if new cv/wrong --base "$cv_base" >"$test_tmp/wrong.log" 2>&1; then
-    fail "silently repinned a sandbox launched on another tree's ports"
+for cv_selector in '' 'CONVEX_DEPLOYMENT=dev:chosen' 'CONVEX_ALLOW_ANONYMOUS=false'; do
+    if CV_SELECTOR="$cv_selector" new cv/wrong --base "$cv_base" >"$test_tmp/wrong.log" 2>&1; then
+        fail "selector hid installer port mismatch: $cv_selector"
+    fi
+    grep -q 'did not save the reserved ports' "$test_tmp/wrong.log" || fail "wrong mismatch failure"
+done
+# Simulate a deferred checkout that can be the first launch or replace an
+# installer-created config. Its marker and exports must agree in both cases.
+cat >"$shared_hooks/post-checkout" <<'HOOK'
+#!/bin/sh
+set -eu
+if [ "${LEFTHOOK:-}" = 0 ]; then exit 0; fi
+if [ -n "${LEFTHOOK_BIN:-}" ]; then exec "$LEFTHOOK_BIN" run post-checkout "$@"; fi
+[ -d ".convex/worktree-ports-$WORKTREE_CONVEX_CLOUD_PORT-$WORKTREE_CONVEX_SITE_PORT" ]
+cfg=.convex/local/default/config.json
+mkdir -p "${cfg%/*}"
+case "$PWD" in
+*/cv/hook-replace)
+    [ -s "$cfg" ]
+    echo 'CONVEX_ALLOW_ANONYMOUS=false' >.env.local
+    WORKTREE_CONVEX_CLOUD_PORT=3210
+    ;;
+*/cv/hook-wrong) WORKTREE_CONVEX_SITE_PORT=3211 ;;
+esac
+printf '{"ports":{"cloud":%s,"site":%s},"deploymentName":"anonymous-agent","adminKey":"hook","backendVersion":"precompiled-2026-09-01-abc"}\n' \
+    "$WORKTREE_CONVEX_CLOUD_PORT" "$WORKTREE_CONVEX_SITE_PORT" >"$cfg"
+HOOK
+chmod +x "$shared_hooks/post-checkout"
+new cv/hook --base "$cv_hook" --no-install >/dev/null || fail "deferred first launch lost reservation"
+jq -e '.ports == {"cloud":3222,"site":3223} and .adminKey == "hook"' "$fixture/.worktrees/cv/hook/$cfg" >/dev/null ||
+    fail "deferred hook did not use reserved ports"
+[ -z "$(reservation cv/hook)" ] || fail "verified hook config left reservation behind"
+rm_wt cv/hook --force >/dev/null
+if HOME="$cv_home" new cv/hook-legacy --base "$cv_hook" --no-install >"$test_tmp/hook-legacy.log" 2>&1; then
+    fail "deferred launch could adopt legacy state"
 fi
-grep -q 'did not save the reserved ports' "$test_tmp/wrong.log" || fail "wrong mismatch failure"
+grep -q 'legacy anonymous-agent sandbox detected' "$test_tmp/hook-legacy.log" || fail "wrong hook legacy refusal"
+if new cv/hook-wrong --base "$cv_hook" --no-install >"$test_tmp/hook-wrong.log" 2>&1; then
+    fail "wrong ports from deferred first launch accepted"
+fi
+if new cv/hook-replace --base "$cv_hook" >"$test_tmp/hook-replace.log" 2>&1; then
+    fail "deferred hook replaced installer config and bypassed validation"
+fi
+for cv_name in hook-wrong hook-replace; do
+    grep -q 'did not save the reserved ports' "$test_tmp/$cv_name.log" || fail "wrong $cv_name refusal"
+    refute_exists "$fixture/.worktrees/cv/$cv_name" "hook mismatch did not roll back"
+done
+rm -f "$shared_hooks/post-checkout"
+
 if new cv/incomplete --base "$cv_base" >"$test_tmp/incomplete.log" 2>&1; then
     fail "accepted ports-only installer config"
 fi

@@ -813,6 +813,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # publication share a lock. Installs and backend downloads can overlap.
 convex_config=.convex/local/default/config.json
 convex_pair=""
+convex_declared=""
 has_convex_sandbox() {
     local root
     if [ -f "$tree/$convex_config" ] || [ -d "$tree/convex" ] || [ -f "$tree/convex.json" ]; then
@@ -959,10 +960,13 @@ def legacy_agent_exists():
     return (Path.home() / name / "anonymous-convex-backend-state" / "anonymous-agent").is_dir()
 
 
-if sys.argv[3:] == ["--before-install"]:
-    if legacy_agent_exists():
-        sys.exit("worktree:new: legacy anonymous-agent sandbox detected; install the project's Convex CLI in the main checkout and retry so it can seed local state before install hooks (docs/guides/convex-codegen-sandbox.md)")
-    sys.exit(0)
+def declares_convex():
+    manifest = tree / "package.json"
+    if not manifest.is_file():
+        return False
+    package = json.loads(manifest.read_bytes())
+    return any("convex" in (package.get(group) or {}) for group in ("dependencies", "devDependencies"))
+
 
 if sys.argv[3:4] == ["--start"]:
     # Isolate only the CLI, never the package manager or its caches.
@@ -975,8 +979,7 @@ if sys.argv[3:4] == ["--start"]:
         sys.exit(subprocess.call(cmd, cwd=tree, env=env, stdin=subprocess.DEVNULL))
 
 if sys.argv[3:] == ["--package"]:
-    package = json.loads((tree / "package.json").read_bytes())
-    if any("convex" in (package.get(group) or {}) for group in ("dependencies", "devDependencies")):
+    if declares_convex():
         print("convex")
     sys.exit(0)
 
@@ -994,28 +997,30 @@ with (common / "convex-ports.lock").open("a") as lock:
         if path.is_symlink():
             sys.exit(f"worktree:new: refusing symlink in {path}")
 
-    if action != "reserve":
-        pair = list(map(int, sys.argv[4].split()))
-        reservation = marker(tree, *pair)
-        if action == "finish" and requested is False:
-            reservation.rmdir()
-            sys.exit(0)
-
+    # Selection controls future launches. It cannot make an anonymous
+    # config already written by an earlier hook safe to ignore.
     local = config(tree)
-    if action == "reserve" and local and str(local.get("deploymentName", "")).startswith("local-"):
-        sys.exit(0)
-    if action == "finish" and not local:
-        print("pending")
-        sys.exit(0)
-    if local:
+    named_local = local and str(local.get("deploymentName", "")).startswith("local-")
+    if local and not named_local:
         validate_local(local)
     if action != "reserve":
-        # A hook that ignored the reservation may already have contacted
-        # another backend. Do not hide that by rewriting ports after launch.
-        if not local or [local["ports"]["cloud"], local["ports"]["site"]] != pair:
-            sys.exit("worktree:new: Convex startup did not save the reserved ports (see docs/guides/convex-codegen-sandbox.md)")
-        if action != "seed":
-            reservation.rmdir()
+        pair = list(map(int, sys.argv[4].split()))
+        if local and not named_local:
+            if [local["ports"]["cloud"], local["ports"]["site"]] != pair:
+                sys.exit("worktree:new: Convex startup did not save the reserved ports (see docs/guides/convex-codegen-sandbox.md)")
+        elif action == "launched":
+            sys.exit("worktree:new: Convex did not create a project-local anonymous config")
+
+        pending = not local and requested is not False
+        if action == "hook" and pending and declares_convex() and legacy_agent_exists():
+            sys.exit("worktree:new: legacy anonymous-agent sandbox detected; install the project's Convex CLI in the main checkout and retry with installation enabled to seed local state before hooks (docs/guides/convex-codegen-sandbox.md)")
+        if action == "finish" and not pending:
+            marker(tree, *pair).rmdir()
+        if pending and action in ("check", "finish"):
+            print("pending")
+        sys.exit(0)
+
+    if named_local:
         sys.exit(0)
 
     used = set()
@@ -1056,14 +1061,14 @@ PY
 }
 convex_start() {
     convex_ports --start "$1" || die "Convex sandbox bootstrap failed in $tree"
-    convex_ports "$2" "$convex_pair"
+    convex_ports launched "$convex_pair"
 }
 
-# An arbitrary lifecycle hook cannot be isolated without changing its
-# installer's HOME. Require a project config before it can adopt legacy data.
-install_in_tree() {
-    if [ -n "$convex_pair" ] && [ ! -f "$tree/$convex_config" ]; then
-        convex_ports --before-install
+# Every installer and deferred checkout hook gets the same reservation.
+# Check state left by earlier steps before another hook can launch Convex.
+run_in_tree() {
+    if [ -n "$convex_pair" ]; then
+        convex_ports hook "$convex_pair" || return 1
     fi
     (cd "$tree" && "$@")
 }
@@ -1079,13 +1084,12 @@ if has_convex_sandbox; then
         export WORKTREE_CONVEX_SITE_PORT="${convex_pair#* }"
         # When the main checkout has the CLI, seed a real config before
         # lifecycle hooks. --skip-push needs no installed project imports.
-        convex_declared=""
         if [ "$do_install" -eq 1 ] && [ -f "$tree/package.json" ]; then
             convex_declared="$(convex_ports --package)"
         fi
         if [ "$convex_declared" = convex ] && [ ! -f "$tree/$convex_config" ] &&
             [ -x "$main_root/node_modules/.bin/convex" ]; then
-            convex_start "$main_root/node_modules/.bin/convex" seed
+            convex_start "$main_root/node_modules/.bin/convex"
         fi
     fi
 fi
@@ -1247,7 +1251,7 @@ if [ "$do_install" -eq 1 ]; then
                 ;;
             esac
             echo "==> Installing Node dependencies ($node_pm ${node_pm_args[*]}) in the new tree"
-            install_in_tree "$node_pm" "${node_pm_args[@]}"
+            run_in_tree "$node_pm" "${node_pm_args[@]}"
         else
             echo "==> Note: package.json carries no package-manager signal (no packageManager field, no lockfile) — skipping the Node install; declare \"packageManager\" in package.json, or install dependencies in the tree yourself"
         fi
@@ -1255,20 +1259,15 @@ if [ "$do_install" -eq 1 ]; then
     if [ -f "$tree/pyproject.toml" ]; then
         have uv || die "pyproject.toml is present but uv is not installed — run 'task bootstrap' (or install uv) and re-run"
         echo "==> Installing Python dependencies (uv sync) in the new tree"
-        install_in_tree uv sync
+        run_in_tree uv sync
     fi
 fi
 
-if [ -n "$convex_pair" ]; then
-    outcome="$(convex_ports finish "$convex_pair")"
+if [ "$convex_declared" = convex ] && [ -x "$tree/node_modules/.bin/convex" ]; then
+    outcome="$(convex_ports check "$convex_pair")"
     if [ "$outcome" = pending ]; then
-        if [ "$convex_declared" = convex ] && [ -x "$tree/node_modules/.bin/convex" ]; then
-            convex_start node_modules/.bin/convex bootstrap
-        else
-            echo "==> Export the reserved ports before installing (docs/guides/convex-codegen-sandbox.md)"
-        fi
+        convex_start node_modules/.bin/convex
     fi
-    unset WORKTREE_CONVEX_CLOUD_PORT WORKTREE_CONVEX_SITE_PORT
 fi
 
 # ── Hooks must FIRE in the new tree, not merely be configured ────────
@@ -1368,8 +1367,17 @@ if [ "$run_post_checkout" -eq 1 ] && [ -x "$hooks_dir/post-checkout" ]; then
     # holds open — an agent harness socket, a task runner pipe — deadlocks the
     # hook here indefinitely (harmon-init#802). Git hands post-checkout no
     # stdin payload, so an immediate EOF loses nothing.
-    (cd "$tree" && "$hooks_dir/post-checkout" "$null_oid" "$new_head" 1 </dev/null) ||
+    run_in_tree "$hooks_dir/post-checkout" "$null_oid" "$new_head" 1 </dev/null ||
         die "the repository's post-checkout hook failed in $tree"
+fi
+
+# Only this final check may release the reservation. Even a hook that
+# changes the selector must leave any anonymous config on the reserved pair.
+if [ -n "$convex_pair" ]; then
+    outcome="$(convex_ports finish "$convex_pair")"
+    if [ "$outcome" = pending ]; then
+        echo "==> Export the reserved ports before installing (docs/guides/convex-codegen-sandbox.md)"
+    fi
 fi
 
 echo

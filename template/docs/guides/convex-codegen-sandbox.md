@@ -28,10 +28,15 @@ until setup finishes. Deleting local state or running a cleanup that removes
 empty directories can release the pair.
 
 Siblings count both reserved and saved ports, even if they differ during
-installation. The reservation protects the pair while an installer writes
-its config. The creating command removes the directory after validating the
-saved ports or detecting a different deployment. Manual setup leaves it in
-place until worktree removal. The lock covers allocation only. Other
+installation. The reservation and both port variables remain available
+through the deferred `post-checkout` hook, even with `--no-install`.
+After that hook, the task checks any saved anonymous config against the
+reserved pair before releasing it. Switching deployments or opting out
+prevents further automatic startup, but a leftover anonymous config must
+still match. A genuine `local-*` deployment keeps its own ports.
+
+If anonymous setup is still pending, the directory remains for manual
+startup until worktree removal. The lock covers allocation only. Other
 repositories and unrelated processes can still occupy a port.
 
 The task pins an existing anonymous config before installation. For a fresh
@@ -53,18 +58,21 @@ uses `.convex-test` for a missing port or port 8050 and
 `.convex-test-<port>` otherwise.
 
 If that directory exists, only the CLI that creates the project config
-gets a temporary `HOME`. When the main checkout lacks a usable CLI, the task
-stops before running an installer whose hooks could adopt the legacy
-sandbox. Install the project's Convex CLI in the main checkout, then retry
-`task worktree:new`. The task seeds the new checkout before installation.
+gets a temporary `HOME`. In a checkout that declares Convex and still
+needs an anonymous config, the task stops before an installer or deferred
+checkout hook can adopt legacy state. A sibling sandbox alone cannot block
+an unrelated install. Install the project's Convex CLI in the main checkout,
+then retry `task worktree:new` with installation enabled so the task can
+seed the checkout first.
 Leave the legacy directory in place. The fallback CLI checks again in case
 installation changed the effective provision host.
 
-## Installer hooks
+## Installer and checkout hooks
 
 In a package that declares Convex, a custom hook that starts the sandbox
-before a config exists **must** pass the reservation on that first launch. Convex does not read these variables
-itself. In the hook's anonymous worktree path, use the following command.
+before a config exists **must** pass the reservation on that first launch.
+Convex does not read these variables itself. After checking that anonymous
+development is still selected, use the following command.
 
 ```sh
 CONVEX_AGENT_MODE=anonymous CONVEX_DEPLOYMENT=anonymous:anonymous-agent \
