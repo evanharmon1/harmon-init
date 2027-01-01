@@ -868,6 +868,15 @@ def anonymous(data):
     return data and str(data.get("deploymentName", "")).startswith("anonymous-")
 
 
+# Convex 1.52 bundles dotenv's LINE grammar. Consume every assignment so
+# selector-like lines inside another variable's quoted value stay data.
+assignment = re.compile(
+    r"""^\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)"""
+    r"""(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?$""",
+    re.MULTILINE | re.ASCII,
+)
+
+
 def convex_environment(root):
     # Match the selector precedence in codegen.sh without sourcing project files.
     values = {}
@@ -876,13 +885,16 @@ def convex_environment(root):
         if not dotenv.is_file():
             continue
         try:
-            lines = dotenv.read_text(encoding="utf-8-sig").splitlines()
+            content = dotenv.read_text(encoding="utf-8-sig")
         except FileNotFoundError:
             continue
-        for line in lines:
-            match = re.match(r"\s*(?:export\s+)?(CONVEX_\w+)\s*[:=]\s*(.*)", line)
-            if match:
-                values[match[1]] = match[2].split("#", 1)[0].strip().strip("'`\x22")
+        for key, raw in assignment.findall(content):
+            value = raw.strip()
+            if len(value) >= 2 and value[0] in "'`\x22" and value[-1] == value[0]:
+                if value[0] == '"':
+                    value = value.replace(r"\n", "\n").replace(r"\r", "\r")
+                value = value[1:-1]
+            values[key] = value
     if root == tree:
         values.update(os.environ)
     return values
@@ -903,7 +915,8 @@ def sandbox_requested(root):
         return False
     if values.get("CONVEX_DEPLOYMENT"):
         # stripDeploymentTypePrefix accepts both bare and qualified names.
-        return values["CONVEX_DEPLOYMENT"].rsplit(":", 1)[-1] == "anonymous-agent"
+        name = values["CONVEX_DEPLOYMENT"].rsplit(":", 1)[-1]
+        return name if name.startswith("anonymous-") else False
     return True if values.get("CONVEX_AGENT_MODE") == "anonymous" else None
 
 
@@ -1000,6 +1013,12 @@ with (common / "convex-ports.lock").open("a") as lock:
     # Selection controls future launches. It cannot make an anonymous
     # config already written by an earlier hook safe to ignore.
     local = config(tree)
+    # Convex uses project state first, then named legacy state, and can
+    # only create anonymous-agent from scratch. Never substitute a name.
+    if isinstance(requested, str):
+        available = local.get("deploymentName") if local else "anonymous-agent"
+        if requested != available:
+            sys.exit("worktree:new: cannot preserve selected anonymous deployment; provide a matching project-local config or explicitly select anonymous-agent for a fresh sandbox")
     named_local = local and str(local.get("deploymentName", "")).startswith("local-")
     if local and not named_local:
         validate_local(local)
