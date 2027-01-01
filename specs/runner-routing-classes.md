@@ -138,6 +138,7 @@ split. Matrix variants inherit their job's class. Pinned placement is an excepti
 | `terraform.yml` | `terraform-changes` | default | Change detection |
 | `terraform.yml` | `terraform-validate` | default | Offline validation |
 | `terraform.yml` | `terraform-plan-apply` | isolated | R2 credentials and Terraform Cloudflare tokens; infrastructure deployment |
+| `terraform.yml` | `terraform-plan-comment` | isolated | API-only PR comment updates with `pull-requests: write` |
 | `terraform.yml` | `terraform-verify` | default | Aggregate check |
 | `deploy-preview.yml` | `changes` | default | Fail-closed docs-only classification |
 | `deploy-preview.yml` | `preflight` | isolated | `CLOUDFLARE_API_TOKEN` |

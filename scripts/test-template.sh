@@ -4861,6 +4861,127 @@ sys.exit(1 if problems else 0)
 PY
     grep -qE '^  terraform-verify:' "$tf_workflow" ||
         err "$tf_workflow has no terraform-verify aggregate job"
+    # Execute the rendered scripts with a saved-plan fixture and a mock API.
+    # Neither provider credentials nor a live pull request belong in this test.
+    if have yq && have node; then
+        yq -o=json '.' "$tf_workflow" >"$job_tmp/terraform.json"
+        node - "$job_tmp/terraform.json" <<'JS' || err "Terraform PR plan comment contract failed"
+const assert = require('node:assert/strict')
+const workflow = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'))
+const { jobs } = workflow
+const plan = jobs['terraform-plan-apply']
+const preview = plan.steps.find(s => s.id === 'preview')
+const comment = jobs['terraform-plan-comment']
+const verify = jobs['terraform-verify']
+const [publish] = comment.steps
+assert.deepEqual(workflow.permissions, { contents: 'read' })
+for (const job of Object.values(jobs)) {
+  if (job !== comment) assert.equal(job.permissions?.['pull-requests'], undefined)
+}
+assert.deepEqual(comment.permissions, { 'pull-requests': 'write' })
+assert.equal(comment.steps.length, 1)
+assert.equal(comment.needs, 'terraform-plan-apply')
+assert.equal(comment.if.trim(), "!cancelled() && github.event_name == 'pull_request' && " +
+  "github.event.pull_request.head.repo.full_name == github.repository && vars.TERRAFORM_CI_ENABLED == 'true'")
+assert.ok(verify.needs.includes('terraform-plan-comment'))
+assert.ok(verify.steps.some(s => s.run?.includes('check_skipped terraform-plan-comment "$COMMENT_RESULT"')))
+assert.ok(verify.steps.some(s => s.run?.includes('terraform-plan-comment=${COMMENT_RESULT}')))
+assert.equal(preview.if, "github.event_name == 'pull_request'")
+assert.equal(plan.outputs.plan, '${{ steps.preview.outputs.plan }}')
+assert.equal(publish.env.PLAN, '${{ needs.terraform-plan-apply.outputs.plan }}')
+assert.equal(publish.env.RESULT, '${{ needs.terraform-plan-apply.result }}')
+assert.match(plan.steps.find(s => s.name === 'Plan summary').run,
+  /terraform -chdir=terraform show -no-color "\$TF_PLAN_DIR\/tfplan" \\\s+>"\$TF_PLAN_DIR\/tfplan\.txt"/)
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+function script(step) {
+  assert.match(step.uses, /^actions\/github-script@[a-f0-9]{40}$/)
+  assert.ok(!step.with.script.includes('${{'), 'never interpolate output into JavaScript')
+  return new AsyncFunction('github', 'context', 'core', 'process', 'require', step.with.script)
+}
+const prepare = script(preview)
+const post = script(publish)
+async function render(text) {
+  const outputs = {}
+  const core = { setOutput: (key, value) => { outputs[key] = value } }
+  await prepare(null, null, core, { env: { TF_PLAN_DIR: '/private' } }, name => {
+    assert.equal(name, 'fs')
+    return { readFileSync(file, encoding) {
+      assert.equal(file, '/private/tfplan.txt')
+      assert.equal(encoding, 'utf8')
+      return text
+    } }
+  })
+  return outputs.plan
+}
+
+const repo = { owner: 'owner', repo: 'repo' }
+const head = { sha: 'a'.repeat(40) }
+const context = { repo, serverUrl: 'https://github.com', runId: 123,
+  payload: { pull_request: { number: 9, head } } }
+async function run(PLAN, comments = [], live = head, RESULT = 'success') {
+  const writes = []
+  const issues = {
+    listComments() { assert.fail('must paginate') },
+    createComment: args => writes.push(args),
+    updateComment: args => writes.push(args),
+  }
+  const github = {
+    rest: { issues, pulls: { get(args) {
+      assert.deepEqual(args, { ...repo, pull_number: 9 })
+      return { data: { state: 'open', head: live } }
+    } } },
+    paginate(method, args) {
+      assert.equal(method, issues.listComments)
+      assert.deepEqual(args, { ...repo, issue_number: 9, per_page: 100 })
+      return comments
+    },
+  }
+  const env = { PLAN, RESULT, GITHUB_RUN_ATTEMPT: '2' }
+  await post(github, context, { setFailed: assert.fail }, { env })
+  return writes
+}
+
+async function test() {
+  const summary = 'Plan: 1 to add, 2 to change, 3 to destroy.'
+  const text = 'password = (sensitive value)\r\n```\n</details>\n' + summary
+  const first = await render(text)
+  assert.ok(first.includes('    password = (sensitive value)\n    ```\n    </details>'))
+  assert.ok(first.includes(summary) && first.indexOf(summary) < first.indexOf('<details>'))
+  const bot = { login: 'github-actions[bot]', type: 'Bot' }
+  const noise = [{ id: 1, user: { type: 'User' }, body: '<!-- terraform-plan -->' },
+    { id: 2, user: { ...bot, login: 'another[bot]' }, body: '<!-- terraform-plan -->' }]
+  const created = await run(first, noise)
+  assert.equal(created.length, 1)
+  assert.equal(created[0].issue_number, 9)
+  assert.ok(created[0].body.includes(head.sha))
+  const comments = [...noise, { id: 101, user: bot, body: created[0].body }]
+  const large = await render('x' + '🌍'.repeat(30000) + '\n' + summary)
+  const updated = await run(large, comments)
+  assert.equal(updated.length, 1)
+  assert.equal(updated[0].comment_id, 101)
+  const { body } = updated[0]
+  assert.ok(Buffer.byteLength(body) < 65536 && !body.includes('\uFFFD'))
+  assert.match(body, /Plan: 1 to add, 2 to change, 3 to destroy\.[\s\S]*truncated[\s\S]*<details>/)
+  assert.ok(body.endsWith('</details>') && body.includes('/actions/runs/123/attempts/2'))
+  assert.match(await render('No changes. Everything matches.'), /^\*\*No changes\.\*\*/)
+  for (const prior of [noise, comments]) {
+    assert.deepEqual(await run(first, prior, { sha: 'b'.repeat(40) }), [])
+  }
+  for (const result of ['failure', 'skipped']) {
+    assert.deepEqual(await run('', noise, head, result), [])
+    const [retired] = await run(first, comments, head, result)
+    assert.equal(retired.comment_id, 101)
+    assert.ok(!retired.body.includes(summary) && retired.body.includes('No plan available'))
+  }
+  await assert.rejects(run('', comments), /withheld/)
+  console.log('PASS: sticky Terraform plan, masking, truncation and head guard')
+}
+test().catch(error => { console.error(error); process.exitCode = 1 })
+JS
+    else
+        have yq || required yq "Terraform plan comment checks" || fail=1
+        have node || required node "Terraform plan comment checks" || fail=1
+    fi
     # A push to main must NOT be scoped by an incremental before..after range.
     # GitHub keeps one pending run per concurrency group, so while an apply is
     # in flight a later unrelated push replaces the pending Terraform push; a

@@ -191,6 +191,19 @@ No deployment or measurement is performed on this path.
     allowed-only audit produces no PR. See
     [security.md](security.md#scheduled-audit-remediation).
 [% endif %]
+[% if include_terraform %]
+- `terraform.yml` previews infrastructure changes before merge.
+  With `TERRAFORM_CI_ENABLED=true`, reviewers of same-repository PRs get
+  one Terraform plan comment. Check its head SHA against the PR before
+  approving. Expand the plan for value diffs or follow the run link if
+  the preview was truncated. If planning fails or a push removes the
+  Terraform changes, the workflow replaces any previous preview with a
+  status message. Forks and merge groups skip publication.
+  Only `terraform-plan-comment` has `pull-requests: write`. It receives
+  the masked text from `terraform show -no-color`. Mark confidential
+  values sensitive in Terraform because unmarked values can appear on the PR.
+  A push to `main` creates and applies its own saved plan.
+[% endif %]
 [% if devcontainer %]
 - `devcontainer-build.yml` — prebuilds the devcontainer images to GHCR and
   aggregates into the **required** `devcontainer-verify` status check. Like
@@ -657,7 +670,7 @@ skills-sync job disables the shared cache in Node profiles.
 
 **Self-hosted update note:** With `ci_runner: self-hosted`, isolated-class jobs
 now default to GitHub-hosted runners instead of the self-hosted default pool.
-This includes web-app `codegen-guard`, the `claude-*` jobs, Terraform plan/apply, deployment jobs and
+This includes web-app `codegen-guard`, the `claude-*` jobs,[% if include_terraform %] Terraform plan/apply and PR comments,[% endif %] deployment jobs and
 `closing-keywords`[% if project_type == 'web-astro' %], `lighthouse-stale-comment`[% endif %][% if deploy_cloudflare_workers %], `preview-stale-comment`[% endif %]. They consume Actions minutes. Terraform that needs endpoints
 reachable only on a private network cannot run on those GitHub-hosted runners;
 configure a suitable disposable isolated pool before using that path.
