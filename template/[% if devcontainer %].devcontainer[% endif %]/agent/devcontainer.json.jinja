@@ -74,10 +74,10 @@
     "source=venv-[[ github_org ]]-[[ project_slug ]]-agent${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=${containerWorkspaceFolder}/.venv,type=volume",
     [% endif %]
     // One cache set per project and profile. Smoke runs prune only their own.
-    "source=cache-pnpm-agent-[[ github_org ]]-[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/pnpm,type=volume",
-    "source=cache-uv-agent-[[ github_org ]]-[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/uv,type=volume",
-    "source=cache-convex-agent-[[ github_org ]]-[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/convex,type=volume",
-    "source=cache-ms-playwright-agent-[[ github_org ]]-[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/ms-playwright,type=volume",
+    "source=cache-pnpm-agent-[[ github_org ]]_[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/pnpm,type=volume",
+    "source=cache-uv-agent-[[ github_org ]]_[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/uv,type=volume",
+    "source=cache-convex-agent-[[ github_org ]]_[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/convex,type=volume",
+    "source=cache-ms-playwright-agent-[[ github_org ]]_[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/ms-playwright,type=volume",
     "source=claude-code-config-[[ github_org ]]-[[ project_slug ]]-agent,target=/home/vscode/.claude,type=volume",
     "source=codex-config-[[ github_org ]]-[[ project_slug ]]-agent,target=/home/vscode/.codex,type=volume",
     "source=shell-history-[[ github_org ]]-[[ project_slug ]]-agent,target=/home/vscode/.shell-history,type=volume"

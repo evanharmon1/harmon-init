@@ -431,14 +431,18 @@ fi
 # CI runs playwright install-deps on hosted runners only, then an idempotent
 # playwright install on every runner. This local install never invokes apt/sudo.
 #
-# The image ships Chromium for offline runs. Even root can see its
-# directory as writable. Installing here would also fetch Firefox and
-# WebKit. Respect an explicit writable path for suites that need them.
+# And never against an IMAGE-OWNED cache: the devcontainer bakes chromium into
+# PLAYWRIGHT_BROWSERS_PATH=/ms-playwright as root and grants o+rx, not write, so
+# an unconditional install there fails with EACCES before a single test runs.
+# When the cache is read-only the image owns it — use what it baked, and add
+# browsers by rebuilding the image, not from inside a task.
 browsers_path="${PLAYWRIGHT_BROWSERS_PATH:-}"
-if [ "${browsers_path%/}" = /ms-playwright ] ||
-    { [ -n "$browsers_path" ] && [ -d "$browsers_path" ] && [ ! -w "$browsers_path" ]; }; then
-    echo "test:e2e: using installed browsers at ${browsers_path}."
-    echo 'test:e2e: for additional browsers, set PLAYWRIGHT_BROWSERS_PATH to a writable directory.'
+if [ -n "$browsers_path" ] && [ -d "$browsers_path" ] && [ ! -w "$browsers_path" ]; then
+    echo "test:e2e: browser cache ${browsers_path} is image-owned and read-only -- using the browsers it ships."
+    echo "test:e2e: if this config needs browsers the image lacks, add them to the"
+    echo "test:e2e: devcontainer Dockerfile and rebuild, or point PLAYWRIGHT_BROWSERS_PATH"
+    echo "test:e2e: at a writable directory. Do NOT run 'npx playwright install' here --"
+    echo "test:e2e: it cannot write to ${browsers_path} and will fail with EACCES."
 else
     npx playwright install
 fi

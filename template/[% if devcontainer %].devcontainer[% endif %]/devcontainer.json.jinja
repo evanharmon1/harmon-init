@@ -68,10 +68,10 @@
     "source=venv-[[ github_org ]]-[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=${containerWorkspaceFolder}/.venv,type=volume",
     [% endif %]
     // One cache set per project and profile. Smoke runs prune only their own.
-    "source=cache-pnpm-bot-[[ github_org ]]-[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/pnpm,type=volume",
-    "source=cache-uv-bot-[[ github_org ]]-[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/uv,type=volume",
-    "source=cache-convex-bot-[[ github_org ]]-[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/convex,type=volume",
-    "source=cache-ms-playwright-bot-[[ github_org ]]-[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/ms-playwright,type=volume",
+    "source=cache-pnpm-bot-[[ github_org ]]_[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/pnpm,type=volume",
+    "source=cache-uv-bot-[[ github_org ]]_[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/uv,type=volume",
+    "source=cache-convex-bot-[[ github_org ]]_[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/convex,type=volume",
+    "source=cache-ms-playwright-bot-[[ github_org ]]_[[ project_slug ]]${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/ms-playwright,type=volume",
     // Smoke fixtures seed Gemini, Copilot, pi, omp and OpenCode config.
     // Only those five config volumes need fresh state for backup/restore
     // checks. The other seven existing volumes keep their usual names.

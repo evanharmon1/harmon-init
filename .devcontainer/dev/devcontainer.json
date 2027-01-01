@@ -60,10 +60,10 @@
   },
   "mounts": [
     // One cache set per project and profile. Smoke runs prune only their own.
-    "source=cache-pnpm-dev-evanharmon1-harmon-init${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/pnpm,type=volume",
-    "source=cache-uv-dev-evanharmon1-harmon-init${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/uv,type=volume",
-    "source=cache-convex-dev-evanharmon1-harmon-init${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/convex,type=volume",
-    "source=cache-ms-playwright-dev-evanharmon1-harmon-init${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/ms-playwright,type=volume",
+    "source=cache-pnpm-dev-evanharmon1_harmon-init${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/pnpm,type=volume",
+    "source=cache-uv-dev-evanharmon1_harmon-init${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/uv,type=volume",
+    "source=cache-convex-dev-evanharmon1_harmon-init${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/convex,type=volume",
+    "source=cache-ms-playwright-dev-evanharmon1_harmon-init${localEnv:HARMON_DEVCONTAINER_SMOKE_VOLUME_SUFFIX},target=/home/vscode/.cache/ms-playwright,type=volume",
     // Smoke fixtures seed Gemini, Copilot, pi, omp and OpenCode config.
     // Only those five config volumes need fresh state for backup/restore
     // checks. The other seven existing volumes keep their usual names.
