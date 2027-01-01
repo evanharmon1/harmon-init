@@ -127,6 +127,17 @@ scheduling only.
   consumes no PR checks, and is not part of branch protection. Generated
   repositories opt into the same workflow explicitly via `snyk_scan_schedule`
   (`weekly` or `daily`). See [security.md](security.md) for quota guidance.
+- Generated repos with `include_terraform=true` get `terraform.yml`.
+  With `TERRAFORM_CI_ENABLED=true`, reviewers of same-repository PRs get
+  one Terraform plan comment. Check its head SHA against the PR before
+  approving. Expand the plan for value diffs or follow the run link if
+  the preview was truncated. If planning fails or a push removes the
+  Terraform changes, the workflow replaces any previous preview with a
+  status message. Forks and merge groups skip publication.
+  Only `terraform-plan-comment` has `pull-requests: write`. It receives
+  the masked text from `terraform show -no-color`. Mark confidential
+  values sensitive in Terraform because unmarked values can appear on the PR.
+  A push to `main` creates and applies its own saved plan.
 - `devcontainer-build.yml` — prebuilds the devcontainer images to GHCR and
   aggregates into the **required** `devcontainer-verify` status check. Like
   `verify` and `terraform-verify`, it carries **no workflow-level `paths:`
@@ -870,7 +881,7 @@ skills-sync job disables the shared cache in Node profiles.
 
 **Self-hosted update note:** With `ci_runner: self-hosted`, isolated-class jobs
 now default to GitHub-hosted runners instead of the self-hosted default pool.
-This includes web-app `codegen-guard`, the `claude-*` jobs, Terraform plan/apply, deployment jobs and
+This includes web-app `codegen-guard`, the `claude-*` jobs, Terraform plan/apply and PR comments, deployment jobs and
 `closing-keywords`. They consume Actions minutes. Terraform that needs endpoints
 reachable only on a private network cannot run on those GitHub-hosted runners;
 configure a suitable disposable isolated pool before using that path.
