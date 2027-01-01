@@ -277,6 +277,7 @@ jobs:
             const existing = comments.find(c => c.user?.login === 'github-actions[bot]' &&
               c.user.type === 'Bot' && c.body?.startsWith(marker))
             const planned = process.env.RESULT === 'success'
+            if (!planned && !existing) return
             let run = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`
             if (process.env.PLAN_ATTEMPT) run += `/attempts/${process.env.PLAN_ATTEMPT}`
             const body = [
@@ -292,7 +293,6 @@ jobs:
             if (pr.base.ref !== base.ref || pr.base.sha !== base.sha || pr.head.sha !== head.sha) {
               return core.setFailed('Stale Terraform run. Update the PR branch for a fresh plan.')
             }
-            if (!planned && !existing) return
             if (existing) {
               await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body })
             } else {
