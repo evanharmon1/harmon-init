@@ -814,18 +814,6 @@ have() { command -v "$1" >/dev/null 2>&1; }
 convex_config=.convex/local/default/config.json
 convex_pair=""
 convex_bootstrap=""
-has_convex_sandbox() {
-    local root
-    if [ -f "$tree/$convex_config" ] || [ -d "$tree/convex" ] || [ -f "$tree/convex.json" ]; then
-        return 0
-    fi
-    while IFS= read -r root; do
-        if [ -f "$root/$convex_config" ]; then
-            return 0
-        fi
-    done <<<"$registered"
-    return 1
-}
 convex_ports() {
     python3 -I - "$tree" "$convex_config" "$@" <<'PY'
 import fcntl
@@ -997,6 +985,13 @@ if sys.argv[3:] == ["--bootstrap"]:
     sys.exit(0)
 
 action = sys.argv[3] if len(sys.argv) > 3 else "reserve"
+# Only target signals establish eligibility. Siblings supply intent and
+# occupied ports inside the lock, even before their first config exists.
+if action == "reserve" and not (
+    (tree / relative).is_file() or (tree / "convex").is_dir()
+    or (tree / "convex.json").is_file() or declares_convex()
+):
+    sys.exit(0)
 requested = sandbox_requested(tree)
 if action == "reserve" and requested is False:
     sys.exit(0)
@@ -1092,7 +1087,10 @@ run_in_tree() {
     (cd "$tree" && "$@")
 }
 
-if has_convex_sandbox; then
+# Avoid requiring Python for unrelated projects. Confirm manifest hits
+# with the JSON dependency check before touching the allocation lock.
+if [ -f "$tree/$convex_config" ] || [ -d "$tree/convex" ] || [ -f "$tree/convex.json" ] ||
+    { [ -f "$tree/package.json" ] && grep -q '"convex"' "$tree/package.json"; }; then
     have python3 || die "install python3 to reserve local Convex ports"
     convex_pair="$(convex_ports)"
     if [ -n "$convex_pair" ]; then
