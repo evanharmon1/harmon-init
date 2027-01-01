@@ -39,16 +39,27 @@ If anonymous setup is still pending, the directory remains for manual
 startup until worktree removal. The lock covers allocation only. Other
 repositories and unrelated processes can still occupy a port.
 
+## Which CLI runs and what it changes
+
 The task pins an existing anonymous config before installation. For a fresh
-sandbox in a package that declares Convex, it uses the main checkout's
-installed CLI when available to run `convex dev --once --skip-push` in the
-new checkout before install hooks. This creates credentials and saves the
-ports without pushing project functions. Otherwise it uses the new checkout's
-CLI after installation with the same `--skip-push` flag if the installer
-has not already started Convex. Both paths require a direct `convex`
-dependency or dev dependency in the checkout's root `package.json`.
-A transitive CLI alone does not qualify.
-Bootstrap can download the backend. Keep `.convex/` and `.env.local` out of Git.
+sandbox it normally installs dependencies first, so a branch upgrading
+Convex uses its own CLI. If the installer has not already started Convex,
+the task runs `convex dev --once --skip-push` in the new checkout. Automatic
+startup requires a direct `convex` dependency or dev dependency in the root
+`package.json`. A transitive CLI alone does not qualify.
+
+**Check `git status --short` and `git diff` in the new worktree before
+editing.** In Convex 1.52.0, `--skip-push` prevents deploying functions,
+but the CLI still initializes a new project. It can download the backend,
+write `.env.local`, add its ignore rule to the root `.gitignore`, and set
+up AI files. In the functions directory (usually `convex/`), it creates
+`_generated/`, adds a missing `tsconfig.json`, writes a README for a new
+directory, and **deletes the legacy `_generated.ts` file if present**.
+The task leaves these changes for review. Keep `.convex/` and `.env.local`
+out of Git. To defer automatic initialization, use `--no-install` and
+check whether your deferred checkout hook starts Convex.
+
+## Legacy sandbox protection
 
 Installers keep their original `HOME`, package manager settings and caches.
 Before the first project-local config exists, Convex can adopt a legacy
@@ -57,15 +68,14 @@ Even an empty directory counts. When `CONVEX_PROVISION_HOST` is set, Convex
 uses `.convex-test` for a missing port or port 8050 and
 `.convex-test-<port>` otherwise.
 
-If that directory exists, only the CLI that creates the project config
-gets a temporary `HOME`. In a checkout that declares Convex and still
-needs an anonymous config, the task stops before an installer or deferred
-checkout hook can adopt legacy state. A sibling sandbox alone cannot block
-an unrelated install. Install the project's Convex CLI in the main checkout,
-then retry `task worktree:new` with installation enabled so the task can
-seed the checkout first.
-Leave the legacy directory in place. The fallback CLI checks again in case
-installation changed the effective provision host.
+Only when that legacy directory exists does the task use the main
+checkout's CLI to create a project-local config before install hooks.
+That CLI gets a temporary `HOME`. If the main CLI is missing or incompatible,
+the task stops before an installer or deferred checkout hook can adopt
+legacy state. Install a compatible Convex CLI in the main checkout, then
+retry `task worktree:new` with installation enabled. Leave the legacy
+directory in place. The task also checks for legacy state before target CLI
+startup in case installation changed the effective provision host.
 
 ## Installer and checkout hooks
 
