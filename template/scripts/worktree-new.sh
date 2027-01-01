@@ -22,6 +22,9 @@
 # rolls back a half-provisioned tree rather than leaving debris behind.
 set -euo pipefail
 
+# Only this invocation can supply ports to checkout and installer hooks.
+unset WORKTREE_CONVEX_CLOUD_PORT WORKTREE_CONVEX_SITE_PORT
+
 usage() {
     cat >&2 <<'EOF'
 Usage: task worktree:new -- <name> [--branch <branch>] [--base <ref>] [--no-install]
@@ -864,8 +867,11 @@ def sandbox_requested(root):
     # Match the selector precedence in codegen.sh without sourcing project files.
     values = {}
     for filename in (".env", ".env.local"):
+        dotenv = root / filename
+        if not dotenv.is_file():
+            continue
         try:
-            lines = (root / filename).read_text(encoding="utf-8-sig").splitlines()
+            lines = dotenv.read_text(encoding="utf-8-sig").splitlines()
         except FileNotFoundError:
             continue
         for line in lines:
@@ -924,8 +930,9 @@ if sys.argv[3:] == ["--package"]:
         print("convex")
     sys.exit(0)
 
+action = sys.argv[3] if len(sys.argv) > 3 else "reserve"
 requested = sandbox_requested(tree)
-if len(sys.argv) == 3 and requested is False:
+if action == "reserve" and requested is False:
     sys.exit(0)
 
 common = Path(os.fsdecode(git("rev-parse", "--path-format=absolute", "--git-common-dir")[:-1]))
@@ -939,14 +946,10 @@ with (common / "convex-ports.lock").open("a") as lock:
     except FileNotFoundError:
         previous = {}
 
-    # An installer can select another deployment even without installing a CLI.
-    if sys.argv[3:] == ["--selected"]:
-        if requested is False:
-            previous.pop(identity, None)
-            save_pending(previous)
-            print("other")
-        else:
-            print("anonymous")
+    # Resolve the installer's selection before interpreting its config.
+    if action == "finish" and requested is False:
+        previous.pop(identity, None)
+        save_pending(previous)
         sys.exit(0)
 
     path = tree
@@ -956,34 +959,29 @@ with (common / "convex-ports.lock").open("a") as lock:
             sys.exit(f"worktree:new: refusing symlink in {path}")
 
     local = config(tree)
-    if local and str(local.get("deploymentName", "")).startswith("local-") and len(sys.argv) == 3:
+    if action == "reserve" and local and str(local.get("deploymentName", "")).startswith("local-"):
+        sys.exit(0)
+    if action == "finish" and not local:
+        print("pending")
         sys.exit(0)
     if local:
         validate_local(local)
-    if len(sys.argv) == 4:
+    if action != "reserve":
         # A hook that ignored the reservation may already have contacted
         # another backend. Do not hide that by rewriting ports after launch.
-        if not local or [local["ports"]["cloud"], local["ports"]["site"]] != list(map(int, sys.argv[3].split())):
+        if not local or [local["ports"]["cloud"], local["ports"]["site"]] != list(map(int, sys.argv[4].split())):
             sys.exit("worktree:new: Convex startup did not save the reserved ports (see docs/guides/convex-codegen-sandbox.md)")
-        if identity in previous:
+        if action != "seed":
             del previous[identity]
             save_pending(previous)
         sys.exit(0)
 
-    # Only pending launches need a reservation. Once a config exists, the
-    # ordinary sibling scan below accounts for its actual ports.
-    reservations = {}
-    for admin in (common / "worktrees").iterdir():
-        if admin.name == identity or admin.name not in previous:
-            continue
-        try:
-            root = Path(os.fsdecode((admin / "gitdir").read_bytes().rstrip(b"\n"))).parent
-        except FileNotFoundError:
-            continue
-        if not (root / relative).exists() and sandbox_requested(root) is not False:
-            reservations[admin.name] = previous[admin.name]
+    # Only the owner can release a live reservation. A sibling cannot
+    # reconstruct its process environment or know whether a config is final.
+    live = {admin.name for admin in (common / "worktrees").iterdir() if admin.is_dir()}
+    reservations = {key: pair for key, pair in previous.items() if key in live and key != identity}
     used = {port for pair in reservations.values() for port in pair}
-    sandbox = bool(reservations)
+    anonymous_sibling = False
     for field in git("worktree", "list", "--porcelain", "-z").split(b"\0"):
         if not field.startswith(b"worktree "):
             continue
@@ -992,10 +990,12 @@ with (common / "convex-ports.lock").open("a") as lock:
             continue
         other = config(root)
         if other:
-            sandbox = sandbox or (anonymous(other) and sandbox_requested(root) is not False)
+            # Every config occupies ports, regardless of deployment selection.
             used.update((other["ports"]["cloud"], other["ports"]["site"]))
+            if anonymous(other) and sandbox_requested(root) is not False:
+                anonymous_sibling = True
 
-    if not (local or sandbox or requested):
+    if not (local or reservations or anonymous_sibling or requested):
         if reservations != previous:
             save_pending(reservations)
         sys.exit(0)
@@ -1009,8 +1009,8 @@ with (common / "convex-ports.lock").open("a") as lock:
 
     if local:
         pin(local, cloud, site)
-    else:
-        reservations[identity] = [cloud, site]
+    # Even a seeded config can be replaced while an installer is running.
+    reservations[identity] = [cloud, site]
     save_pending(reservations)
     print(cloud, site)
 PY
@@ -1021,7 +1021,7 @@ convex_start() {
         "$cli" dev --once --local-cloud-port "$WORKTREE_CONVEX_CLOUD_PORT" \
         --local-site-port "$WORKTREE_CONVEX_SITE_PORT" --skip-push </dev/null) ||
         die "Convex sandbox bootstrap failed in $tree"
-    convex_ports "$convex_pair"
+    convex_ports "$2" "$convex_pair"
 }
 
 if has_convex_sandbox; then
@@ -1039,7 +1039,7 @@ if has_convex_sandbox; then
             [ -x "$main_root/node_modules/.bin/convex" ] && [ -f "$tree/package.json" ]; then
             declared="$(convex_ports --package)"
             if [ "$declared" = convex ]; then
-                convex_start "$main_root/node_modules/.bin/convex"
+                convex_start "$main_root/node_modules/.bin/convex" seed
             fi
         fi
     fi
@@ -1214,21 +1214,16 @@ if [ "$do_install" -eq 1 ]; then
     fi
 fi
 
-# A ports-only config is invalid. Let the CLI create its own credentials
-# and backend version, requesting the reserved pair on the first launch.
 if [ -n "$convex_pair" ]; then
-    if [ -f "$tree/$convex_config" ]; then
-        convex_ports "$convex_pair"
-    else
-        selected="$(convex_ports --selected)"
-        if [ "$selected" = anonymous ]; then
-            if [ "$do_install" -eq 1 ] && [ -x "$tree/node_modules/.bin/convex" ]; then
-                convex_start node_modules/.bin/convex
-            else
-                echo "==> Export the reserved ports before installing (docs/guides/convex-codegen-sandbox.md)"
-            fi
+    outcome="$(convex_ports finish "$convex_pair")"
+    if [ "$outcome" = pending ]; then
+        if [ "$do_install" -eq 1 ] && [ -x "$tree/node_modules/.bin/convex" ]; then
+            convex_start node_modules/.bin/convex bootstrap
+        else
+            echo "==> Export the reserved ports before installing (docs/guides/convex-codegen-sandbox.md)"
         fi
     fi
+    unset WORKTREE_CONVEX_CLOUD_PORT WORKTREE_CONVEX_SITE_PORT
 fi
 
 # ── Hooks must FIRE in the new tree, not merely be configured ────────

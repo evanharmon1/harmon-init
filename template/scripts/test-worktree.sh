@@ -2718,6 +2718,7 @@ if [ "\${1:-}" = "--version" ]; then
     echo 9.0.0
     exit 0
 fi
+[ -z "\${WORKTREE_CONVEX_CLOUD_PORT+x}\${WORKTREE_CONVEX_SITE_PORT+x}" ] || exit 1
 printf '%s %s\n' "\$*" "\$PWD" >>"$pnpm_marker"
 exit 0
 EOF
@@ -2733,7 +2734,7 @@ git -C "$fixture" commit -qm "chore: add package.json" >"$test_tmp/commit.log" 2
         cat "$test_tmp/commit.log" >&2
         fail "committing package.json in the fixture failed"
     }
-new node-tree >/dev/null || fail "worktree-new.sh failed on a Node repo"
+WORKTREE_CONVEX_CLOUD_PORT=3210 WORKTREE_CONVEX_SITE_PORT=3211 new node-tree >/dev/null || fail "worktree-new.sh failed on a Node repo"
 grep -qx "install --frozen-lockfile $fixture/.worktrees/node-tree" "$pnpm_marker" 2>/dev/null ||
     fail "worktree-new.sh did not run 'pnpm install --frozen-lockfile' inside the new tree"
 echo "==> Convex reservations cover both ports and survive parallel creation"
@@ -2757,10 +2758,12 @@ cat >"$stub_bin/pnpm" <<'INSTALL'
 #!/usr/bin/env bash
 set -eu
 if [ "$1" = --version ]; then echo 9.0.0; exit; fi
+# This file cannot reveal the owner's process override to another creation.
+echo 'CONVEX_DEPLOYMENT=dev:chosen' >.env
 printf '%s %s\n' "$WORKTREE_CONVEX_CLOUD_PORT" "$WORKTREE_CONVEX_SITE_PORT" >"$CV_BARRIER"
 while [ ! -f "$CV_BARRIER.release" ]; do sleep 0.1; done
 INSTALL
-CV_BARRIER="$test_tmp/cv-install" CONVEX_AGENT_MODE=anonymous new cv/pending --base "$cv_base" >"$test_tmp/pending.log" &
+CV_BARRIER="$test_tmp/cv-install" CONVEX_DEPLOYMENT=anonymous:anonymous-agent new cv/pending --base "$cv_base" >"$test_tmp/pending.log" &
 cv_pending=$!
 for ((i = 0; i < 100; i++)); do
     [ -s "$test_tmp/cv-install" ] && break
@@ -2768,11 +2771,20 @@ for ((i = 0; i < 100; i++)); do
 done
 [ -s "$test_tmp/cv-install" ] || fail "first installer never received a reservation"
 new cv/follower --base "$cv_base" --no-install >"$test_tmp/follower.log"
+# A transient config also cannot release the pair held by the installer.
+pending_cfg="$fixture/.worktrees/cv/pending/$cfg"
+mkdir -p "${pending_cfg%/*}"
+echo '{"ports":{"cloud":3214,"site":3215},"deploymentName":"local-other"}' >"$pending_cfg"
+new cv/during --base "$cv_base" --no-install >"$test_tmp/during.log"
+rm "$pending_cfg"
 touch "$test_tmp/cv-install.release"
 wait "$cv_pending" || fail "pending installer failed"
 grep -qx '3210 3211' "$test_tmp/cv-install" || fail "installer did not receive first pair"
 grep -q 'Reserved Convex cloud/site ports 3212 3213' "$test_tmp/follower.log" ||
     fail "pending sibling did not establish anonymous intent"
+grep -q 'Reserved Convex cloud/site ports 3216 3217' "$test_tmp/during.log" ||
+    fail "allocator lost live ports or ignored the temporary config"
+rm_wt cv/during --force >/dev/null
 rm_wt cv/pending --force >/dev/null
 git -C "$fixture" worktree move .worktrees/cv/follower .worktrees/cv/moved
 CONVEX_AGENT_MODE=anonymous new cv/next --base "$cv_base" --no-install >/dev/null
@@ -2851,6 +2863,14 @@ case "$PWD" in
     mkdir -p "${cfg%/*}"
     echo '{"ports":{"cloud":3210,"site":3211},"deploymentName":"anonymous-agent","adminKey":"fresh","backendVersion":"precompiled-2026-09-01-abc"}' >"$cfg"
     ;;
+*/cv/local)
+    echo 'CONVEX_DEPLOYMENT=local:local-team-project' >.env.local
+    mkdir -p "${cfg%/*}"
+    echo '{"ports":{"cloud":3222,"site":3223},"deploymentName":"local-team-project","adminKey":"local","backendVersion":"precompiled-2026-09-01-abc"}' >"$cfg"
+    ;;
+*/cv/dirs)
+    mkdir .env .env.local
+    ;;
 */cv/dotenv)
     echo 'CONVEX_DEPLOYMENT=dev:chosen' >.env.local
     mkdir -p node_modules/.bin
@@ -2862,7 +2882,7 @@ case "$PWD" in
     echo '{"ports":{"cloud":3222,"site":3223}}' >"$cfg"
     ;;
 */cv/selected*)
-    [ ! -e "$cfg" ] && [ -z "${WORKTREE_CONVEX_CLOUD_PORT+x}" ] || exit 1
+    [ ! -e "$cfg" ] && [ -z "${WORKTREE_CONVEX_CLOUD_PORT+x}${WORKTREE_CONVEX_SITE_PORT+x}" ] || exit 1
     mkdir -p node_modules/.bin
     printf '#!/bin/sh\nexit 1\n' >node_modules/.bin/convex
     chmod +x node_modules/.bin/convex
@@ -2876,7 +2896,7 @@ PATH="$test_tmp/no-jq:$PATH" new cv/seed --base "$cv_base" >/dev/null ||
     fail "installer ran before sandbox seeding without jq"
 [ -z "$(reservation cv/seed)" ] || fail "completed sandbox still marked pending"
 rm_wt cv/seed --force >/dev/null
-CONVEX_DEPLOYMENT=dev:chosen new cv/selected --base "$cv_base" >/dev/null || fail "explicit deployment overwritten"
+WORKTREE_CONVEX_CLOUD_PORT=3210 WORKTREE_CONVEX_SITE_PORT=3211 CONVEX_DEPLOYMENT=dev:chosen new cv/selected --base "$cv_base" >/dev/null || fail "explicit deployment overwritten"
 CONVEX_DEPLOY_KEY=fixture new cv/selected-key --base "$cv_base" >/dev/null || fail "deploy key ignored"
 CONVEX_SELF_HOSTED_URL=http://localhost:3333 CONVEX_SELF_HOSTED_ADMIN_KEY=fixture \
     new cv/selected-self --base "$cv_base" >/dev/null || fail "self-hosted selector ignored"
@@ -2887,6 +2907,15 @@ mv "$fixture/node_modules/.bin/convex" "$test_tmp/cv-cli"
 CV_CLI="$test_tmp/cv-cli" new cv/custom --base "$cv_base" >/dev/null ||
     fail "installer-triggered first launch did not use its reservation"
 rm_wt cv/custom --force >/dev/null
+new cv/local --base "$cv_base" >/dev/null || fail "installer-selected local deployment rejected"
+[ -z "$(reservation cv/local)" ] || fail "local deployment kept anonymous reservation"
+grep -q '"deploymentName":"local-team-project"' "$fixture/.worktrees/cv/local/$cfg" ||
+    fail "installer-selected local config changed"
+mkdir "$fixture/.worktrees/cv/fresh/.env"
+new cv/dirs --base "$cv_base" >/dev/null || fail "dotenv directory prevented provisioning"
+[ "$(reservation cv/dirs)" = "3224 3225" ] || fail "local config ports reused or dotenv directory rejected"
+rm_wt cv/dirs --force >/dev/null
+rm_wt cv/local --force >/dev/null
 new cv/dotenv --base "$cv_base" >/dev/null || fail "installer-written deployment ignored"
 [ -z "$(reservation cv/dotenv)" ] || fail "explicit deployment kept its pending reservation"
 if new cv/wrong --base "$cv_base" >"$test_tmp/wrong.log" 2>&1; then
