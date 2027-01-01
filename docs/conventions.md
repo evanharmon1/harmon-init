@@ -230,10 +230,11 @@ exact accepted grammar and limits.
 
 For Astro sites, set `site_url` to the production HTTPS origin matching
 Astro’s `site` setting. Replace the `https://example.invalid` placeholder
-before deployment. Copier generates an exclusion in `lychee.toml` so new
-canonical URLs need not be live before merge. Both link checks skip absolute
-production URLs, including navigation links. Use relative or root-relative
-links so offline `task validate:links` can resolve them against `dist/`.
+before deployment. Enter the hostname without a port. To allow unpublished
+canonical URLs, `lychee.toml` excludes HTTPS links on every port of that
+exact hostname, including navigation links and other services. The offline
+check skips remote URLs. Use relative or root-relative links so offline
+`task validate:links` can resolve them against `dist/`.
 
 Run `task validate:links:external` after `task build` to reproduce the final
 link check in CI. It runs last in `task ci` so unreliable hosts cannot

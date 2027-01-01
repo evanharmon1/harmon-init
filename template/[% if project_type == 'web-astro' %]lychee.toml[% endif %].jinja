@@ -2,7 +2,8 @@ max_concurrency = 8
 timeout = 15
 accept = ["200..=299", "429"]
 
-# Skip unpublished pages and hosts that block automated requests.
+# Skip HTTPS links on every port of the exact site_url hostname, including
+# unpublished pages and other services. Also skip hosts that block automation.
 # End the authority after an optional numeric port, never before @ or a suffix.
 exclude = [
   '^https://[[ site_url[8:].rstrip('/') | lower | replace(".", "[.]") ]](?::[0-9]+)?(?:[/?#]|$)',

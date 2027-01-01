@@ -178,7 +178,8 @@ site_url:
   type: str
   help: >-
     ASTRO: Production HTTPS origin (e.g. https://www.example.org).
-    Match Astro's site setting so CI skips unpublished canonical URLs.
+    Match Astro's site setting without a port. To allow unpublished canonical
+    URLs, CI skips HTTPS links on every port of this exact hostname.
   when: "[[ project_type == 'web-astro' ]]"
   default: https://example.invalid
   validator: >-
