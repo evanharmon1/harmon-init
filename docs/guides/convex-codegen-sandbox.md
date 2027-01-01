@@ -29,7 +29,7 @@ empty directories can release the pair.
 
 Siblings count both reserved and saved ports, even if they differ during
 installation. The reservation and both port variables remain available
-through the deferred `post-checkout` hook, even with `--no-install`.
+through the deferred Lefthook `post-checkout` hook, even with `--no-install`.
 After that hook, the task checks any saved anonymous config against the
 reserved pair before releasing it. Switching deployments or opting out
 prevents further automatic startup, but a leftover anonymous config must
@@ -77,9 +77,20 @@ retry `task worktree:new` with installation enabled. Leave the legacy
 directory in place. The task also checks for legacy state before target CLI
 startup in case installation changed the effective provision host.
 
-## Installer and checkout hooks
+## Installers and deferred Lefthook hooks
 
-In a package that declares Convex, a custom hook that starts the sandbox
+**Never start Convex from a hand-written Git `post-checkout` hook during
+worktree creation.** Git runs it at `git worktree add`, before the task
+reserves ports or checks for legacy state. `LEFTHOOK=0` suppresses only
+Lefthook. The task clears inherited port variables, and even values set
+by the hook itself cannot establish a reservation for the new checkout.
+
+Move startup to the installer or the deferred Lefthook `post-checkout` hook.
+Alternatively, wait for provisioning to finish, then use the saved config
+or follow [Manual installation](#manual-installation) if setup is pending.
+
+The following recipe applies only to installers and deferred Lefthook
+`post-checkout` hooks in packages that declare Convex. A hook that starts the sandbox
 before a config exists **must** pass the reservation on that first launch.
 Convex does not read these variables itself. After checking that anonymous
 development is still selected, use the following command.
