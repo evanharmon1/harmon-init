@@ -5816,7 +5816,7 @@ fi
 # Exercise the rendered exclusions without contacting any of the example hosts.
 # The template-test runner has yq, but only the devcontainer guarantees lychee.
 if [ "$profile" = web ]; then
-    if have yq; then
+    if have yq && have task; then
         python3 - <<'PYLINKS' || err "Astro external link validation contract failed"
 import json
 import re
@@ -5852,10 +5852,51 @@ if shutil.which("lychee"):
         links = subprocess.check_output(
             ["lychee", "--config", "lychee.toml", "--dump", probe], text=True
         )
+        probe.unlink()
         assert set(links.splitlines()) == external, links
+
+        # Only loopback URLs enter the live check. Prove the glob reaches
+        # both levels even when an empty scan would also exit successfully.
+        import os
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        seen = set()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.add(self.path)
+                self.send_response(404 if self.path == "/dead" else 200)
+                self.end_headers()
+
+        root = Path(directory)
+        for name in ("Taskfile.yml", "lychee.toml"):
+            shutil.copy(name, root)
+        nested = root / "dist/nested"
+        nested.mkdir(parents=True)
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            (root / "dist/index.html").write_text(f'<a href="{base}/root">root</a>')
+            try:
+                for path in ("/ok", "/dead"):
+                    (nested / "page.html").write_text(f'<a href="{base}{path}">link</a>')
+                    result = subprocess.run(
+                        ["task", task], cwd=root, timeout=30, text=True,
+                        env=dict(os.environ, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"),
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    )
+                    if path == "/ok":
+                        assert result.returncode == 0 and seen == {"/root", "/ok"}, result.stdout
+                    else:
+                        assert result.returncode != 0 and "/dead" in seen, result.stdout
+                        assert base + path in result.stdout and "404" in result.stdout, result.stdout
+            finally:
+                server.shutdown()
 PYLINKS
     else
-        required yq "Astro external link validation contract" || fail=1
+        have yq || required yq "Astro external link validation contract" || fail=1
+        have task || required task "Astro external link validation contract" || fail=1
     fi
 elif [ "$profile" != full ] && [ -f lychee.toml ]; then
     err "lychee.toml should only render for Astro"
