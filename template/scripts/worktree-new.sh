@@ -22,6 +22,9 @@
 # rolls back a half-provisioned tree rather than leaving debris behind.
 set -euo pipefail
 
+# Only this invocation can supply ports to checkout and installer hooks.
+unset WORKTREE_CONVEX_CLOUD_PORT WORKTREE_CONVEX_SITE_PORT
+
 usage() {
     cat >&2 <<'EOF'
 Usage: task worktree:new -- <name> [--branch <branch>] [--base <ref>] [--no-install]
@@ -806,6 +809,307 @@ fi
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# Reserve before install, including --no-install. Only allocation and
+# publication share a lock. Installs and backend downloads can overlap.
+convex_config=.convex/local/default/config.json
+convex_pair=""
+convex_bootstrap=""
+convex_ports() {
+    python3 -I - "$tree" "$convex_config" "$@" <<'PY'
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+tree, relative = map(Path, sys.argv[1:3])
+
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(tree), *args])
+
+
+def config(root, *, pending=False):
+    path = root / relative
+    try:
+        data = json.loads(path.read_bytes())
+        ports = data["ports"]
+        pair = (ports["cloud"], ports["site"])
+        if not all(type(p) is int and 1 <= p <= 65535 for p in pair):
+            raise ValueError
+        return data
+    except FileNotFoundError:
+        return None
+    except (ValueError, KeyError, TypeError):
+        # A sibling installer can truncate the file before filling it in.
+        # Its reservation still protects both ports. The owner validates
+        # strictly before releasing, as do all readers of settled configs.
+        if pending:
+            return None
+        sys.exit(f"worktree:new: check Convex config and ports in {path}")
+
+
+def anonymous(data):
+    return data and str(data.get("deploymentName", "")).startswith("anonymous-")
+
+
+# Convex 1.52 bundles dotenv's LINE grammar. Consume every assignment so
+# selector-like lines inside another variable's quoted value stay data.
+assignment = re.compile(
+    r"""^\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)"""
+    r"""(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?$""",
+    re.MULTILINE | re.ASCII,
+)
+
+
+def convex_environment(root):
+    # Match the selector precedence in codegen.sh without sourcing project files.
+    values = {}
+    for filename in (".env", ".env.local"):
+        dotenv = root / filename
+        if not dotenv.is_file():
+            continue
+        try:
+            content = dotenv.read_text(encoding="utf-8-sig")
+        except FileNotFoundError:
+            continue
+        for key, raw in assignment.findall(content):
+            value = raw.strip()
+            if len(value) >= 2 and value[0] in "'`\x22" and value[-1] == value[0]:
+                if value[0] == '"':
+                    value = value.replace(r"\n", "\n").replace(r"\r", "\r")
+                value = value[1:-1]
+            values[key] = value
+    if root == tree:
+        values.update(os.environ)
+    return values
+
+
+def sandbox_requested(root):
+    values = convex_environment(root)
+    # Convex 1.52 deploymentSelection.ts checks the kill switch even for
+    # an explicit anonymous name. Empty process values override dotenv.
+    if values.get("CONVEX_ALLOW_ANONYMOUS") == "false":
+        return False
+    if any(values.get(key) for key in (
+        "CONVEX_DEPLOY_KEY", "CONVEX_DEPLOYMENT_TOKEN",
+        "CONVEX_SELF_HOSTED_URL", "CONVEX_SELF_HOSTED_ADMIN_KEY",
+    )):
+        return False
+    if values.get("CONVEX_AGENT_MODE") not in (None, "", "anonymous"):
+        return False
+    if values.get("CONVEX_DEPLOYMENT"):
+        # stripDeploymentTypePrefix accepts both bare and qualified names.
+        name = values["CONVEX_DEPLOYMENT"].rsplit(":", 1)[-1]
+        return name if name.startswith("anonymous-") else False
+    return True if values.get("CONVEX_AGENT_MODE") == "anonymous" else None
+
+
+def validate_local(data):
+    # Convex 1.52.0 loadProjectLocalConfig needs a name even though the
+    # underlying schema also supports unnamed legacy deployments.
+    name = data.get("deploymentName")
+    version = data.get("backendVersion")
+    key = data.get("adminKey")
+    if not (
+        isinstance(name, str) and re.fullmatch(r"anonymous-[^/\\\x00]*", name)
+        and isinstance(version, str)
+        and re.fullmatch(r"precompiled-\d{4}-\d{2}-\d{2}-[\w.-]+", version, re.ASCII)
+        and isinstance(key, str) and key.strip()
+        and isinstance(data.get("instanceSecret", ""), str)
+        and type(data.get("cloudProjectId", 0)) is int
+    ):
+        sys.exit("worktree:new: incomplete anonymous Convex config (check deploymentName, backendVersion and credentials)")
+
+
+def pin(local, cloud, site):
+    if (local["ports"]["cloud"], local["ports"]["site"]) != (cloud, site):
+        local["ports"].update(cloud=cloud, site=site)
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as tmp:
+            json.dump(local, tmp, indent=2)
+            tmp.write("\n")
+        os.replace(tmp.name, path)
+
+
+# Git moves and removes an empty directory with its checkout, without
+# adding an untracked file or private state to Git's admin records.
+def marker(root, cloud, site):
+    return root / ".convex" / f"worktree-ports-{cloud}-{site}"
+
+
+def pending_ports(root):
+    ports = set()
+    for entry in (root / ".convex").glob("worktree-ports-*"):
+        match = re.fullmatch(r"worktree-ports-([0-9]+)-([0-9]+)", entry.name)
+        if match and entry.is_dir():
+            ports.update(map(int, match.groups()))
+    return ports
+
+
+def legacy_agent_exists():
+    # Convex 1.52 utils.ts convexName() and filePaths.ts deploymentStateDir().
+    # Directory existence alone redirects a first launch, even without JSON.
+    host = convex_environment(tree).get("CONVEX_PROVISION_HOST")
+    name = ".convex"
+    if host:
+        parts = host.split(":")
+        port = parts[2] if len(parts) > 2 else "8050"
+        name = ".convex-test" if port == "8050" else f".convex-test-{port}"
+    return (Path.home() / name / "anonymous-convex-backend-state" / "anonymous-agent").is_dir()
+
+
+def declares_convex():
+    manifest = tree / "package.json"
+    if not manifest.is_file():
+        return False
+    package = json.loads(manifest.read_bytes())
+    return any("convex" in (package.get(group) or {}) for group in ("dependencies", "devDependencies"))
+
+
+if sys.argv[3:4] == ["--start"]:
+    # Isolate only the CLI, never the package manager or its caches.
+    env = dict(os.environ, CONVEX_AGENT_MODE="anonymous", CONVEX_DEPLOYMENT="anonymous:anonymous-agent")
+    cmd = [sys.argv[4], "dev", "--once", "--local-cloud-port", env["WORKTREE_CONVEX_CLOUD_PORT"],
+           "--local-site-port", env["WORKTREE_CONVEX_SITE_PORT"], "--skip-push"]
+    with tempfile.TemporaryDirectory(prefix="convex-home-") as home:
+        if legacy_agent_exists():
+            env["HOME"] = home
+        sys.exit(subprocess.call(cmd, cwd=tree, env=env, stdin=subprocess.DEVNULL))
+
+if sys.argv[3:] == ["--bootstrap"]:
+    if declares_convex():
+        print("seed" if legacy_agent_exists() else "target")
+    sys.exit(0)
+
+action = sys.argv[3] if len(sys.argv) > 3 else "reserve"
+# Only target signals establish eligibility. Siblings supply intent and
+# occupied ports inside the lock, even before their first config exists.
+if action == "reserve" and not (
+    (tree / relative).is_file() or (tree / "convex").is_dir()
+    or (tree / "convex.json").is_file() or declares_convex()
+):
+    sys.exit(0)
+requested = sandbox_requested(tree)
+if action == "reserve" and requested is False:
+    sys.exit(0)
+
+common = Path(os.fsdecode(git("rev-parse", "--path-format=absolute", "--git-common-dir")[:-1]))
+with (common / "convex-ports.lock").open("a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    path = tree
+    for part in relative.parts:
+        path /= part
+        if path.is_symlink():
+            sys.exit(f"worktree:new: refusing symlink in {path}")
+
+    # Selection controls future launches. It cannot make an anonymous
+    # config already written by an earlier hook safe to ignore.
+    local = config(tree)
+    # Convex uses project state first, then named legacy state, and can
+    # only create anonymous-agent from scratch. Never substitute a name.
+    if isinstance(requested, str):
+        available = local.get("deploymentName") if local else "anonymous-agent"
+        if requested != available:
+            sys.exit("worktree:new: cannot preserve selected anonymous deployment; provide a matching project-local config or explicitly select anonymous-agent for a fresh sandbox")
+    named_local = local and str(local.get("deploymentName", "")).startswith("local-")
+    if local and not named_local:
+        validate_local(local)
+    if action != "reserve":
+        pair = list(map(int, sys.argv[4].split()))
+        if local and not named_local:
+            if [local["ports"]["cloud"], local["ports"]["site"]] != pair:
+                sys.exit("worktree:new: Convex startup did not save the reserved ports (see docs/guides/convex-codegen-sandbox.md)")
+        elif action == "launched":
+            sys.exit("worktree:new: Convex did not create a project-local anonymous config")
+
+        pending = not local and requested is not False
+        if action == "hook" and pending and declares_convex() and legacy_agent_exists():
+            sys.exit("worktree:new: legacy anonymous-agent sandbox detected; install the project's Convex CLI in the main checkout and retry with installation enabled to seed local state before hooks (docs/guides/convex-codegen-sandbox.md)")
+        if action == "finish" and not pending:
+            marker(tree, *pair).rmdir()
+        if pending and action in ("check", "finish"):
+            print("pending")
+        sys.exit(0)
+
+    if named_local:
+        sys.exit(0)
+
+    used = set()
+    anonymous_sibling = False
+    for field in git("worktree", "list", "--porcelain", "-z").split(b"\0"):
+        if not field.startswith(b"worktree "):
+            continue
+        root = Path(os.fsdecode(field[9:]))
+        if root == tree:
+            continue
+        pending = pending_ports(root)
+        if pending:
+            used.update(pending)
+            anonymous_sibling = True
+        other = config(root, pending=bool(pending))
+        if other:
+            # Every config occupies ports, regardless of deployment selection.
+            used.update((other["ports"]["cloud"], other["ports"]["site"]))
+            if anonymous(other) and sandbox_requested(root) is not False:
+                anonymous_sibling = True
+
+    if not (local or anonymous_sibling or requested):
+        sys.exit(0)
+
+    for cloud in range(3210, 65535, 2):
+        site = cloud + 1
+        if cloud not in used and site not in used:
+            break
+    else:
+        sys.exit("worktree:new: no unreserved Convex port pair")
+
+    if local:
+        pin(local, cloud, site)
+    # Even a seeded config can be replaced while an installer is running.
+    marker(tree, cloud, site).mkdir(parents=True)
+    print(cloud, site)
+PY
+}
+convex_start() {
+    convex_ports --start "$1" || die "Convex sandbox bootstrap failed in $tree"
+    convex_ports launched "$convex_pair"
+}
+
+# Every installer and deferred checkout hook gets the same reservation.
+# Check state left by earlier steps before another hook can launch Convex.
+run_in_tree() {
+    if [ -n "$convex_pair" ]; then
+        convex_ports hook "$convex_pair" || return 1
+    fi
+    (cd "$tree" && "$@")
+}
+
+# Avoid requiring Python for unrelated projects. Confirm manifest hits
+# with the JSON dependency check before touching the allocation lock.
+if [ -f "$tree/$convex_config" ] || [ -d "$tree/convex" ] || [ -f "$tree/convex.json" ] ||
+    { [ -f "$tree/package.json" ] && grep -q '"convex"' "$tree/package.json"; }; then
+    have python3 || die "install python3 to reserve local Convex ports"
+    convex_pair="$(convex_ports)"
+    if [ -n "$convex_pair" ]; then
+        echo "==> Reserved Convex cloud/site ports $convex_pair"
+        # Hooks that bootstrap before the new CLI exists must pass these
+        # values explicitly. The CLI has no port environment variables.
+        export WORKTREE_CONVEX_CLOUD_PORT="${convex_pair% *}"
+        export WORKTREE_CONVEX_SITE_PORT="${convex_pair#* }"
+        # Prefer the target ref's CLI. Only legacy state makes installing
+        # before a project-local config exists unsafe for lifecycle hooks.
+        if [ "$do_install" -eq 1 ] && [ ! -f "$tree/$convex_config" ]; then
+            convex_bootstrap="$(convex_ports --bootstrap)"
+        fi
+        if [ "$convex_bootstrap" = seed ] && [ -x "$main_root/node_modules/.bin/convex" ]; then
+            convex_start "$main_root/node_modules/.bin/convex"
+        fi
+    fi
+fi
+
 # ── Per-tree dependency install ──────────────────────────────────────
 # A linked worktree gets its own working files, so node_modules/.venv from the
 # main checkout are NOT there. Detect what this repo needs from the files in the
@@ -963,7 +1267,7 @@ if [ "$do_install" -eq 1 ]; then
                 ;;
             esac
             echo "==> Installing Node dependencies ($node_pm ${node_pm_args[*]}) in the new tree"
-            (cd "$tree" && "$node_pm" "${node_pm_args[@]}")
+            run_in_tree "$node_pm" "${node_pm_args[@]}"
         else
             echo "==> Note: package.json carries no package-manager signal (no packageManager field, no lockfile) — skipping the Node install; declare \"packageManager\" in package.json, or install dependencies in the tree yourself"
         fi
@@ -971,7 +1275,14 @@ if [ "$do_install" -eq 1 ]; then
     if [ -f "$tree/pyproject.toml" ]; then
         have uv || die "pyproject.toml is present but uv is not installed — run 'task bootstrap' (or install uv) and re-run"
         echo "==> Installing Python dependencies (uv sync) in the new tree"
-        (cd "$tree" && uv sync)
+        run_in_tree uv sync
+    fi
+fi
+
+if [ -n "$convex_bootstrap" ] && [ -x "$tree/node_modules/.bin/convex" ]; then
+    outcome="$(convex_ports check "$convex_pair")"
+    if [ "$outcome" = pending ]; then
+        convex_start node_modules/.bin/convex
     fi
 fi
 
@@ -1072,8 +1383,17 @@ if [ "$run_post_checkout" -eq 1 ] && [ -x "$hooks_dir/post-checkout" ]; then
     # holds open — an agent harness socket, a task runner pipe — deadlocks the
     # hook here indefinitely (harmon-init#802). Git hands post-checkout no
     # stdin payload, so an immediate EOF loses nothing.
-    (cd "$tree" && "$hooks_dir/post-checkout" "$null_oid" "$new_head" 1 </dev/null) ||
+    run_in_tree "$hooks_dir/post-checkout" "$null_oid" "$new_head" 1 </dev/null ||
         die "the repository's post-checkout hook failed in $tree"
+fi
+
+# Only this final check may release the reservation. Even a hook that
+# changes the selector must leave any anonymous config on the reserved pair.
+if [ -n "$convex_pair" ]; then
+    outcome="$(convex_ports finish "$convex_pair")"
+    if [ "$outcome" = pending ]; then
+        echo "==> Export the reserved ports before installing (docs/guides/convex-codegen-sandbox.md)"
+    fi
 fi
 
 echo

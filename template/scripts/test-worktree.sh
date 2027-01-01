@@ -2718,6 +2718,7 @@ if [ "\${1:-}" = "--version" ]; then
     echo 9.0.0
     exit 0
 fi
+[ -z "\${WORKTREE_CONVEX_CLOUD_PORT+x}\${WORKTREE_CONVEX_SITE_PORT+x}" ] || exit 1
 printf '%s %s\n' "\$*" "\$PWD" >>"$pnpm_marker"
 exit 0
 EOF
@@ -2733,9 +2734,469 @@ git -C "$fixture" commit -qm "chore: add package.json" >"$test_tmp/commit.log" 2
         cat "$test_tmp/commit.log" >&2
         fail "committing package.json in the fixture failed"
     }
-new node-tree >/dev/null || fail "worktree-new.sh failed on a Node repo"
+WORKTREE_CONVEX_CLOUD_PORT=3210 WORKTREE_CONVEX_SITE_PORT=3211 new node-tree >/dev/null || fail "worktree-new.sh failed on a Node repo"
 grep -qx "install --frozen-lockfile $fixture/.worktrees/node-tree" "$pnpm_marker" 2>/dev/null ||
     fail "worktree-new.sh did not run 'pnpm install --frozen-lockfile' inside the new tree"
+echo "==> Convex reservations cover both ports and survive parallel creation"
+cfg=.convex/local/default/config.json
+refute_exists "$fixture/.worktrees/node-tree/.convex" "ordinary Node tree gained a sandbox"
+refute_exists "$fixture/.git/convex-ports.lock" "ordinary Node tree acquired the Convex lock"
+# A second creation sees an in-flight reservation before either tree has a
+# config. Hold the first install at a barrier instead of racing a sleep.
+unset CONVEX_AGENT_MODE CONVEX_DEPLOYMENT CONVEX_DEPLOY_KEY CONVEX_DEPLOYMENT_TOKEN
+unset CONVEX_SELF_HOSTED_URL CONVEX_SELF_HOSTED_ADMIN_KEY CONVEX_ALLOW_ANONYMOUS CONVEX_PROVISION_HOST
+cv_saved_home="${HOME-}"
+cv_normal="$test_tmp/ordinary-home"
+mkdir -p "$cv_normal/.cache" "$cv_normal/.convex-test-8333/anonymous-convex-backend-state/anonymous-agent"
+touch "$cv_normal/.cache/installer-probe"
+export HOME="$cv_normal"
+# Model legacy state only under the disposable fixture. The CLI stub below
+# must never see this deployment, even when an install hook starts it.
+cv_home="$test_tmp/legacy-home"
+cv_legacy="$cv_home/.convex/anonymous-convex-backend-state/anonymous-agent"
+mkdir -p "$cv_legacy" "$cv_home/.convex-test/anonymous-convex-backend-state/anonymous-agent"
+printf 'legacy fixture\n' >"$cv_legacy/config.json"
+cp "$stub_bin/pnpm" "$test_tmp/pnpm-original"
+printf '{"dependencies":{"convex":"1.52.0"}}\n' >"$fixture/package.json"
+printf '{}\n' >"$fixture/convex.json"
+git -C "$fixture" add package.json
+cv_package="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m package-only)"
+git -C "$fixture" add convex.json
+cv_base="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m sandbox)"
+mkdir -p "$fixture/convex"
+printf 'legacy generated output\n' >"$fixture/convex/_generated.ts"
+git -C "$fixture" add -f convex/_generated.ts
+cv_upgrade="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m upgrade)"
+git -C "$fixture" restore --staged convex/_generated.ts
+rm "$fixture/convex/_generated.ts"
+printf '\npost-checkout:\n  commands:\n    noop:\n      run: "true"\n' >>"$fixture/lefthook.yml"
+git -C "$fixture" add lefthook.yml
+cv_hook="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m hook)"
+git -C "$fixture" restore --staged --worktree lefthook.yml
+printf 'CONVEX_ALLOW_ANONYMOUS=false\nCONVEX_DEPLOYMENT=anonymous-agent\n' >"$fixture/.env"
+git -C "$fixture" add -f .env
+cv_disabled="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m opt-out)"
+reservation() {
+    local entry
+    for entry in "$fixture/.worktrees/$1/.convex"/worktree-ports-*; do
+        [ -d "$entry" ] || continue
+        printf '%s %s\n' "$(basename "$entry" | cut -d- -f3)" "${entry##*-}"
+    done
+}
+# Dotenv consumes quoted values across lines, including non-Convex keys.
+cv_case=0
+for cv_quote in '"' "'" '`'; do
+    for cv_choice in dev:chosen anonymous-agent; do
+        cv_embedded=dev:chosen
+        if [ "$cv_choice" = dev:chosen ]; then cv_embedded=anonymous-agent; fi
+        printf 'CONVEX_DEPLOYMENT=%s\nOTHER=%sfirst # literal\nCONVEX_DEPLOYMENT=%s\nlast%s\n' \
+            "$cv_choice" "$cv_quote" "$cv_embedded" "$cv_quote" >"$fixture/.env"
+        git -C "$fixture" add -f .env
+        cv_multi="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m multiline)"
+        cv_case=$((cv_case + 1))
+        new "cv/multi-$cv_case" --base "$cv_multi" --no-install >/dev/null || fail "multiline dotenv failed"
+        if [ "$cv_choice" = dev:chosen ]; then
+            [ -z "$(reservation "cv/multi-$cv_case")" ] || fail "quoted text overrode cloud selection"
+        else
+            [ -n "$(reservation "cv/multi-$cv_case")" ] || fail "quoted text suppressed anonymous selection"
+        fi
+        rm_wt "cv/multi-$cv_case" --force >/dev/null
+    done
+done
+git -C "$fixture" restore --staged .env
+rm "$fixture/.env"
+git -C "$fixture" restore --staged --worktree package.json
+git -C "$fixture" restore --staged convex.json
+rm "$fixture/convex.json"
+cat >"$stub_bin/pnpm" <<'INSTALL'
+#!/usr/bin/env bash
+set -eu
+if [ "$1" = --version ]; then echo 9.0.0; exit; fi
+# This file cannot reveal the owner's process override to another creation.
+echo 'CONVEX_DEPLOYMENT=dev:chosen' >.env
+printf '%s %s\n' "$WORKTREE_CONVEX_CLOUD_PORT" "$WORKTREE_CONVEX_SITE_PORT" >"$CV_BARRIER"
+while [ ! -f "$CV_BARRIER.release" ]; do sleep 0.1; done
+INSTALL
+CV_BARRIER="$test_tmp/cv-install" CONVEX_DEPLOYMENT=anonymous-agent new cv/pending --base "$cv_base" >"$test_tmp/pending.log" &
+cv_pending=$!
+for ((i = 0; i < 100; i++)); do
+    [ -s "$test_tmp/cv-install" ] && break
+    sleep 0.1
+done
+[ -s "$test_tmp/cv-install" ] || fail "first installer never received a reservation"
+new cv/follower --base "$cv_package" --no-install >"$test_tmp/follower.log"
+# A transient config also cannot release the pair held by the installer.
+pending_cfg="$fixture/.worktrees/cv/pending/$cfg"
+mkdir -p "${pending_cfg%/*}"
+: >"$pending_cfg"
+new cv/truncated --base "$cv_base" --no-install >"$test_tmp/truncated.log"
+grep -q 'Reserved Convex cloud/site ports 3214 3215' "$test_tmp/truncated.log" ||
+    fail "incomplete installer config lost its pending pair"
+rm_wt cv/truncated >/dev/null || fail "reservation blocked ordinary worktree removal"
+echo '{"ports":{"cloud":3214,"site":3215},"deploymentName":"local-other"}' >"$pending_cfg"
+new cv/during --base "$cv_base" --no-install >"$test_tmp/during.log"
+rm "$pending_cfg"
+touch "$test_tmp/cv-install.release"
+wait "$cv_pending" || fail "pending installer failed"
+grep -qx '3210 3211' "$test_tmp/cv-install" || fail "installer did not receive first pair"
+grep -q 'Reserved Convex cloud/site ports 3212 3213' "$test_tmp/follower.log" ||
+    fail "pending sibling did not establish anonymous intent"
+grep -q 'Reserved Convex cloud/site ports 3216 3217' "$test_tmp/during.log" ||
+    fail "allocator lost live ports or ignored the temporary config"
+rm_wt cv/during --force >/dev/null
+rm_wt cv/pending --force >/dev/null
+git -C "$fixture" worktree move .worktrees/cv/follower .worktrees/cv/moved
+CONVEX_AGENT_MODE=anonymous new cv/next --base "$cv_base" --no-install >/dev/null
+new cv/after-move --base "$cv_base" --no-install >"$test_tmp/moved.log"
+grep -q 'Reserved Convex cloud/site ports 3214 3215' "$test_tmp/moved.log" ||
+    fail "moving a pending worktree released its printed ports"
+rm_wt cv/next --force >/dev/null
+rm_wt cv/after-move --force >/dev/null
+rm_wt cv/moved >/dev/null
+# Git reuses the admin name and checkout path. Neither can resurrect a pair.
+CONVEX_AGENT_MODE=anonymous new cv/reuse --base "$cv_base" --no-install >/dev/null
+[ -d "$fixture/.worktrees/cv/reuse/.convex/worktree-ports-3210-3211" ] ||
+    fail "no-install did not leave a worktree-scoped reservation"
+rm_wt cv/reuse >/dev/null
+CONVEX_DEPLOYMENT=dev:chosen new cv/reuse --base "$cv_base" --no-install >/dev/null
+new cv/after-reuse --base "$cv_base" --no-install >"$test_tmp/reused.log"
+if grep -q 'Reserved Convex' "$test_tmp/reused.log"; then
+    fail "replacement inherited a removed worktree's reservation"
+fi
+rm_wt cv/after-reuse >/dev/null
+rm_wt cv/reuse >/dev/null
+cp "$test_tmp/pnpm-original" "$stub_bin/pnpm"
+
+new cv/old --no-install >/dev/null
+mkdir -p "$fixture/.worktrees/cv/old/${cfg%/*}" "$fixture/${cfg%/*}"
+printf '%s\n' '{"ports":{"cloud":3213,"site":3214},"deploymentName":"anonymous-agent"}' >"$fixture/.worktrees/cv/old/$cfg"
+printf '%s\n' '{"ports":{"cloud":3210,"site":3211},"deploymentName":"anonymous-agent","adminKey":"fixture-only","backendVersion":"precompiled-2026-09-01-abc","extra":42}' >"$fixture/$cfg"
+cp "$fixture/$cfg" "$test_tmp/original-config"
+
+new cv/a --base "$cv_base" --no-install >"$test_tmp/cv-a.log" &
+cv_a=$!
+new cv/b --base "$cv_base" --no-install >"$test_tmp/cv-b.log" &
+cv_b=$!
+wait "$cv_a" || fail "first parallel Convex creation failed"
+wait "$cv_b" || fail "second parallel Convex creation failed"
+case "$(reservation cv/a) $(reservation cv/b)" in
+"3216 3217 3218 3219" | "3218 3219 3216 3217") ;;
+*) fail "parallel Convex reservations collided or reused a sibling port" ;;
+esac
+
+# Simulate an installed CLI. Require both requested ports on the FIRST run.
+cp "$stub_bin/pnpm" "$test_tmp/pnpm-original"
+cat >"$stub_bin/pnpm" <<'INSTALL'
+#!/usr/bin/env bash
+set -eu
+if [ "$1" = --version ]; then echo 9.0.0; exit; fi
+if [ -n "${CV_INSTALL_LOG:-}" ]; then echo "$HOME" >>"$CV_INSTALL_LOG"; fi
+if [ -n "${CV_ORIGINAL_HOME:-}" ]; then
+    [ "$HOME" = "$CV_ORIGINAL_HOME" ]
+    [ -f "$HOME/.cache/installer-probe" ]
+fi
+if [ "${PWD##*/}" = late-home ]; then
+    echo 'CONVEX_PROVISION_HOST=http://localhost:8333' >.env.local
+fi
+mkdir -p node_modules/.bin
+cat >node_modules/.bin/convex <<'CLI'
+#!/usr/bin/env bash
+set -eu
+[ -n "$HOME" ] && [ -d "$HOME" ] || exit 1
+[ ! -e "$HOME/.convex/anonymous-convex-backend-state/anonymous-agent" ] || exit 1
+printf '%s\n' "$HOME" >>"$CV_HOMES"
+[ "$CONVEX_AGENT_MODE" = anonymous ]
+[ "$CONVEX_DEPLOYMENT" = anonymous:anonymous-agent ]
+case "$PWD" in
+*/cv/fresh | */cv/late-home) [ "$*" = "dev --once --local-cloud-port 3220 --local-site-port 3221 --skip-push" ] ;;
+*/cv/upgrade)
+    # Convex 1.52 anonymous.ts initializes the functions folder even with
+    # --skip-push. Model codegen.ts and deployment.ts for this existing folder.
+    [ "$*" = "dev --once --local-cloud-port 3222 --local-site-port 3223 --skip-push" ]
+    rm convex/_generated.ts
+    mkdir -p convex/_generated
+    printf '{}\n' >convex/tsconfig.json
+    printf 'CONVEX_DEPLOYMENT=anonymous:anonymous-agent\n' >.env.local
+    printf '\n.env.local\n' >>.gitignore
+    ;;
+*/cv/seed | */cv/custom) [ "$*" = "dev --once --local-cloud-port 3222 --local-site-port 3223 --skip-push" ] ;;
+*) exit 1 ;;
+esac
+mkdir -p .convex/local/default
+printf '{"ports":{"cloud":%s,"site":%s},"adminKey":"fresh","deploymentName":"anonymous-agent","backendVersion":"precompiled-2026-09-01-abc"}\n' "$4" "$6" >.convex/local/default/config.json
+CLI
+chmod +x node_modules/.bin/convex
+INSTALL
+# Both routes require a direct declaration, even when a transitive binary
+# exists. The CLI stub fails on any unexpected worktree.
+printf '[project]\nname = "fixture"\n' >"$fixture/pyproject.toml"
+git -C "$fixture" add pyproject.toml
+cv_unrelated="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m unrelated)"
+git -C "$fixture" restore --staged pyproject.toml
+rm "$fixture/pyproject.toml"
+mkdir "$test_tmp/cv-bin"
+printf '#!/bin/sh\n[ "$1" = sync ] && echo "$HOME" >>"$CV_INSTALL_LOG"\n' >"$test_tmp/cv-bin/uv"
+chmod +x "$test_tmp/cv-bin/uv"
+HOME="$cv_home" PATH="$test_tmp/cv-bin:$PATH" CV_INSTALL_LOG="$test_tmp/unrelated.log" \
+    new cv/transitive --base "$cv_unrelated" >/dev/null || fail "legacy state blocked an unrelated install"
+[ "$(grep -Fxc "$cv_home" "$test_tmp/unrelated.log")" -eq 2 ] || fail "expected both pnpm install and uv sync"
+refute_exists "$fixture/.worktrees/cv/transitive/.convex" "unrelated target inherited sibling state"
+rm_wt cv/transitive --force >/dev/null
+# No project config or seed CLI. Refuse before an installer can adopt
+# the caller's legacy sandbox. Include convexName's default and test roots.
+for cv_host in '' http://localhost http://localhost:8050 http://localhost:8333; do
+    cv_probe_home="$cv_home"
+    if [ "$cv_host" = http://localhost:8333 ]; then cv_probe_home="$cv_normal"; fi
+    if HOME="$cv_probe_home" CONVEX_PROVISION_HOST="$cv_host" CV_INSTALL_LOG="$test_tmp/unsafe-install" \
+        new cv/legacy --base "$cv_base" >"$test_tmp/legacy.log" 2>&1; then
+        fail "legacy sandbox allowed an unseeded install"
+    fi
+    grep -q 'legacy anonymous-agent sandbox detected' "$test_tmp/legacy.log" || fail "wrong legacy refusal"
+    refute_exists "$test_tmp/unsafe-install" "installer ran before legacy refusal"
+    refute_exists "$fixture/.worktrees/cv/legacy" "legacy refusal did not roll back"
+done
+# The installer can change which home namespace the fallback CLI sees.
+CV_ORIGINAL_HOME="$cv_normal" CV_HOMES="$test_tmp/isolated-homes" new cv/late-home --base "$cv_base" >/dev/null ||
+    fail "fallback did not isolate installer-selected legacy state"
+rm_wt cv/late-home --force >/dev/null
+CV_ORIGINAL_HOME="$cv_normal" CV_HOMES="$test_tmp/normal-homes" CONVEX_DEPLOYMENT=anonymous-agent \
+    new cv/fresh --base "$cv_base" >/dev/null || fail "Convex bootstrap failed"
+grep -q '"fresh"' "$fixture/.worktrees/cv/fresh/$cfg" || fail "CLI did not create fresh credentials"
+# A main CLI too old for the hidden flags must never run on a safe
+# upgrade. Exercise the target CLI's first-run effects on tracked files.
+mkdir -p "$fixture/node_modules/.bin"
+cat >"$fixture/node_modules/.bin/convex" <<'OLD'
+#!/usr/bin/env bash
+echo "unknown option --skip-push" >"$CV_OLD_LOG"
+exit 1
+OLD
+chmod +x "$fixture/node_modules/.bin/convex"
+CV_OLD_LOG="$test_tmp/old-cli.log" CV_HOMES="$test_tmp/upgrade-home" \
+    new cv/upgrade --base "$cv_upgrade" >/dev/null || fail "older main CLI blocked target upgrade"
+refute_exists "$test_tmp/old-cli.log" "main CLI ran on a safe upgrade"
+cv_up="$fixture/.worktrees/cv/upgrade"
+grep -q '"fresh"' "$cv_up/$cfg" || fail "target CLI did not initialize the sandbox"
+[ -f "$cv_up/convex/tsconfig.json" ] || fail "first-run tsconfig missing"
+grep -Fxq '.env.local' "$cv_up/.gitignore" || fail "first-run ignore rule missing"
+git -C "$cv_up" diff --name-status | grep -Fx "$(printf 'D\tconvex/_generated.ts')" >/dev/null ||
+    fail "expected tracked legacy output deletion in the upgrade worktree"
+rm_wt cv/upgrade --force >/dev/null
+# Legacy adoption still requires seeding before lifecycle hooks.
+
+cp "$fixture/.worktrees/cv/fresh/node_modules/.bin/convex" "$fixture/node_modules/.bin/convex"
+new cv/undeclared >/dev/null || fail "seed launched an undeclared Convex CLI"
+rm_wt cv/undeclared --force >/dev/null
+cat >"$stub_bin/pnpm" <<'INSTALL'
+#!/usr/bin/env bash
+set -eu
+if [ "$1" = --version ]; then echo 9.0.0; exit; fi
+cfg=.convex/local/default/config.json
+case "$PWD" in
+*/cv/seed)
+    [ "$HOME" = "$CV_ORIGINAL_HOME" ]
+    grep -q '"cloud":3222,"site":3223' "$cfg"
+    grep -q '"adminKey":"fresh"' "$cfg"
+    ;;
+*/cv/custom)
+    [ "$HOME" = "$CV_ORIGINAL_HOME" ]
+    [ -f "$HOME/.cache/installer-probe" ]
+    CONVEX_AGENT_MODE=anonymous CONVEX_DEPLOYMENT=anonymous:anonymous-agent \
+        "$CV_CLI" dev --once --local-cloud-port "$WORKTREE_CONVEX_CLOUD_PORT" --local-site-port "$WORKTREE_CONVEX_SITE_PORT" --skip-push
+    ;;
+*/cv/hook-replace)
+    mkdir -p "${cfg%/*}"
+    echo '{"ports":{"cloud":3222,"site":3223},"deploymentName":"anonymous-agent","adminKey":"installed","backendVersion":"precompiled-2026-09-01-abc"}' >"$cfg"
+    ;;
+*/cv/wrong*)
+    if [ -n "${CV_SELECTOR:-}" ]; then echo "$CV_SELECTOR" >.env.local; fi
+    mkdir -p "${cfg%/*}"
+    echo '{"ports":{"cloud":3210,"site":3211},"deploymentName":"anonymous-agent","adminKey":"fresh","backendVersion":"precompiled-2026-09-01-abc"}' >"$cfg"
+    ;;
+*/cv/local)
+    echo 'CONVEX_DEPLOYMENT=local:local-team-project' >.env.local
+    mkdir -p "${cfg%/*}"
+    echo '{"ports":{"cloud":3222,"site":3223},"deploymentName":"local-team-project","adminKey":"local","backendVersion":"precompiled-2026-09-01-abc"}' >"$cfg"
+    ;;
+*/cv/dirs)
+    mkdir .env .env.local
+    ;;
+*/cv/dotenv | */cv/opt-out)
+    if [ "${PWD##*/}" = opt-out ]; then
+        echo 'CONVEX_ALLOW_ANONYMOUS=false' >.env.local
+    else
+        echo 'CONVEX_DEPLOYMENT=dev:chosen' >.env.local
+    fi
+    mkdir -p node_modules/.bin
+    printf '#!/bin/sh\nexit 1\n' >node_modules/.bin/convex
+    chmod +x node_modules/.bin/convex
+    ;;
+*/cv/incomplete)
+    mkdir -p "${cfg%/*}"
+    echo '{"ports":{"cloud":3222,"site":3223}}' >"$cfg"
+    ;;
+*/cv/selected*)
+    [ -z "${CV_ORIGINAL_HOME:-}" ] || [ "$HOME" = "$CV_ORIGINAL_HOME" ] || exit 1
+    [ ! -e "$cfg" ] && [ -z "${WORKTREE_CONVEX_CLOUD_PORT+x}${WORKTREE_CONVEX_SITE_PORT+x}" ] || exit 1
+    mkdir -p node_modules/.bin
+    printf '#!/bin/sh\nexit 1\n' >node_modules/.bin/convex
+    chmod +x node_modules/.bin/convex
+    ;;
+esac
+INSTALL
+mkdir "$test_tmp/no-jq"
+printf '#!/bin/sh\nexit 127\n' >"$test_tmp/no-jq/jq"
+chmod +x "$test_tmp/no-jq/jq"
+HOME="$cv_home" CV_ORIGINAL_HOME="$cv_home" CV_HOMES="$test_tmp/isolated-homes" CONVEX_ALLOW_ANONYMOUS=true \
+    PATH="$test_tmp/no-jq:$PATH" new cv/seed --base "$cv_disabled" >/dev/null ||
+    fail "installer ran before sandbox seeding without jq"
+[ -z "$(reservation cv/seed)" ] || fail "completed sandbox still marked pending"
+rm_wt cv/seed --force >/dev/null
+WORKTREE_CONVEX_CLOUD_PORT=3210 WORKTREE_CONVEX_SITE_PORT=3211 CONVEX_DEPLOYMENT=dev:chosen new cv/selected --base "$cv_base" >/dev/null || fail "explicit deployment overwritten"
+CONVEX_DEPLOY_KEY=fixture new cv/selected-key --base "$cv_base" >/dev/null || fail "deploy key ignored"
+CONVEX_SELF_HOSTED_URL=http://localhost:3333 CONVEX_SELF_HOSTED_ADMIN_KEY=fixture \
+    new cv/selected-self --base "$cv_base" >/dev/null || fail "self-hosted selector ignored"
+HOME="$cv_home" CV_ORIGINAL_HOME="$cv_home" CONVEX_ALLOW_ANONYMOUS=false CONVEX_DEPLOYMENT=anonymous:anonymous-agent \
+    new cv/selected-off --base "$cv_base" >/dev/null || fail "process opt-out ignored"
+HOME="$cv_home" CV_ORIGINAL_HOME="$cv_home" new cv/selected-file --base "$cv_disabled" >/dev/null ||
+    fail "dotenv opt-out ignored"
+for cv_name in selected selected-key selected-self selected-off selected-file; do
+    rm_wt "cv/$cv_name" --force >/dev/null
+done
+mv "$fixture/node_modules/.bin/convex" "$test_tmp/cv-cli"
+CV_ORIGINAL_HOME="$cv_normal" CV_HOMES="$test_tmp/normal-homes" CV_CLI="$test_tmp/cv-cli" new cv/custom --base "$cv_base" >/dev/null ||
+    fail "installer-triggered first launch did not use its reservation"
+rm_wt cv/custom --force >/dev/null
+[ "$(grep -Fxc "$cv_normal" "$test_tmp/normal-homes")" -eq 2 ] || fail "ordinary CLI or installer lost HOME"
+[ "$(wc -l <"$test_tmp/isolated-homes")" -eq 2 ] || fail "expected two isolated launches"
+while IFS= read -r isolated_home; do
+    refute_exists "$isolated_home" "temporary Convex home survived startup"
+done <"$test_tmp/isolated-homes"
+grep -qx 'legacy fixture' "$cv_legacy/config.json" || fail "legacy sandbox changed"
+new cv/opt-out --base "$cv_base" >/dev/null || fail "installer opt-out did not suppress fallback"
+[ -z "$(reservation cv/opt-out)" ] || fail "installer opt-out kept the reservation"
+rm_wt cv/opt-out --force >/dev/null
+new cv/local --base "$cv_base" >/dev/null || fail "installer-selected local deployment rejected"
+[ -z "$(reservation cv/local)" ] || fail "local deployment kept anonymous reservation"
+grep -q '"deploymentName":"local-team-project"' "$fixture/.worktrees/cv/local/$cfg" ||
+    fail "installer-selected local config changed"
+mkdir "$fixture/.worktrees/cv/fresh/.env"
+new cv/dirs --base "$cv_base" >/dev/null || fail "dotenv directory prevented provisioning"
+[ "$(reservation cv/dirs)" = "3224 3225" ] || fail "local config ports reused or dotenv directory rejected"
+rm_wt cv/dirs --force >/dev/null
+rm_wt cv/local --force >/dev/null
+new cv/dotenv --base "$cv_base" >/dev/null || fail "installer-written deployment ignored"
+[ -z "$(reservation cv/dotenv)" ] || fail "explicit deployment kept its pending reservation"
+for cv_selector in '' 'CONVEX_DEPLOYMENT=dev:chosen' 'CONVEX_ALLOW_ANONYMOUS=false'; do
+    if CV_SELECTOR="$cv_selector" new cv/wrong --base "$cv_base" >"$test_tmp/wrong.log" 2>&1; then
+        fail "selector hid installer port mismatch: $cv_selector"
+    fi
+    grep -q 'did not save the reserved ports' "$test_tmp/wrong.log" || fail "wrong mismatch failure"
+done
+# Simulate a deferred checkout that can be the first launch or replace an
+# installer-created config. Its marker and exports must agree in both cases.
+cat >"$shared_hooks/post-checkout" <<'HOOK'
+#!/bin/sh
+set -eu
+if [ "${LEFTHOOK:-}" = 0 ]; then exit 0; fi
+if [ -n "${LEFTHOOK_BIN:-}" ]; then exec "$LEFTHOOK_BIN" run post-checkout "$@"; fi
+[ -d ".convex/worktree-ports-$WORKTREE_CONVEX_CLOUD_PORT-$WORKTREE_CONVEX_SITE_PORT" ]
+cfg=.convex/local/default/config.json
+mkdir -p "${cfg%/*}"
+case "$PWD" in
+*/cv/hook-replace)
+    [ -s "$cfg" ]
+    echo 'CONVEX_ALLOW_ANONYMOUS=false' >.env.local
+    WORKTREE_CONVEX_CLOUD_PORT=3210
+    ;;
+*/cv/hook-wrong) WORKTREE_CONVEX_SITE_PORT=3211 ;;
+esac
+printf '{"ports":{"cloud":%s,"site":%s},"deploymentName":"anonymous-agent","adminKey":"hook","backendVersion":"precompiled-2026-09-01-abc"}\n' \
+    "$WORKTREE_CONVEX_CLOUD_PORT" "$WORKTREE_CONVEX_SITE_PORT" >"$cfg"
+HOOK
+chmod +x "$shared_hooks/post-checkout"
+new cv/hook --base "$cv_hook" --no-install >/dev/null || fail "deferred first launch lost reservation"
+jq -e '.ports == {"cloud":3222,"site":3223} and .adminKey == "hook"' "$fixture/.worktrees/cv/hook/$cfg" >/dev/null ||
+    fail "deferred hook did not use reserved ports"
+[ -z "$(reservation cv/hook)" ] || fail "verified hook config left reservation behind"
+rm_wt cv/hook --force >/dev/null
+if HOME="$cv_home" new cv/hook-legacy --base "$cv_hook" --no-install >"$test_tmp/hook-legacy.log" 2>&1; then
+    fail "deferred launch could adopt legacy state"
+fi
+grep -q 'legacy anonymous-agent sandbox detected' "$test_tmp/hook-legacy.log" || fail "wrong hook legacy refusal"
+if new cv/hook-wrong --base "$cv_hook" --no-install >"$test_tmp/hook-wrong.log" 2>&1; then
+    fail "wrong ports from deferred first launch accepted"
+fi
+if new cv/hook-replace --base "$cv_hook" >"$test_tmp/hook-replace.log" 2>&1; then
+    fail "deferred hook replaced installer config and bypassed validation"
+fi
+for cv_name in hook-wrong hook-replace; do
+    grep -q 'did not save the reserved ports' "$test_tmp/$cv_name.log" || fail "wrong $cv_name refusal"
+    refute_exists "$fixture/.worktrees/cv/$cv_name" "hook mismatch did not roll back"
+done
+rm -f "$shared_hooks/post-checkout"
+
+if new cv/incomplete --base "$cv_base" >"$test_tmp/incomplete.log" 2>&1; then
+    fail "accepted ports-only installer config"
+fi
+grep -q 'incomplete anonymous Convex config' "$test_tmp/incomplete.log" || fail "wrong installer failure"
+refute_exists "$fixture/.worktrees/cv/incomplete" "invalid installer config failed to roll back"
+cp "$test_tmp/pnpm-original" "$stub_bin/pnpm"
+
+# Supply an existing project config on checkout via a fixture-only branch.
+echo '{"ports":{"cloud":3210,"site":3211}}' >"$fixture/$cfg"
+git -C "$fixture" add -f "$cfg"
+cv_bad="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m incomplete)"
+cp "$test_tmp/original-config" "$fixture/$cfg"
+if new cv/partial --base "$cv_bad" --no-install >"$test_tmp/partial.log" 2>&1; then
+    fail "accepted ports-only checkout config"
+fi
+grep -q 'incomplete anonymous Convex config' "$test_tmp/partial.log" || fail "wrong checkout failure"
+git -C "$fixture" add -f "$cfg"
+cv_commit="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m fixture)"
+git -C "$fixture" restore --staged "$cfg"
+# Only a matching checkout config can preserve a non-agent name.
+cv_chess="${cv_legacy%/*}/anonymous-chess"
+mkdir -p "$cv_chess"
+printf 'legacy chess\n' >"$cv_chess/config.json"
+for cv_ref in "$cv_base" "$cv_commit"; do
+    if HOME="$cv_home" CONVEX_DEPLOYMENT=anonymous:anonymous-chess new cv/named --base "$cv_ref" >"$test_tmp/named.log" 2>&1; then
+        fail "unsafe named anonymous startup"
+    fi
+    grep -q 'cannot preserve selected anonymous deployment' "$test_tmp/named.log" || fail "wrong named deployment refusal"
+done
+sed 's/anonymous-agent/anonymous-chess/' "$test_tmp/original-config" >"$fixture/$cfg"
+git -C "$fixture" add -f "$cfg"
+cv_named="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m named)"
+git -C "$fixture" restore --staged "$cfg"
+cp "$test_tmp/original-config" "$fixture/$cfg"
+HOME="$cv_home" CONVEX_DEPLOYMENT=anonymous-chess new cv/named --base "$cv_named" --no-install >/dev/null
+jq -e '.deploymentName == "anonymous-chess" and .ports == {"cloud":3222,"site":3223}' \
+    "$fixture/.worktrees/cv/named/$cfg" >/dev/null || fail "named sandbox lost selection or isolation"
+grep -qx 'legacy chess' "$cv_chess/config.json" || fail "named legacy state changed"
+rm_wt cv/named --force >/dev/null
+new cv/existing --base "$cv_commit" --no-install >/dev/null
+jq -e '.ports == {"cloud":3222,"site":3223} and .adminKey == "fixture-only" and .extra == 42 and .deploymentName == "anonymous-agent"' \
+    "$fixture/.worktrees/cv/existing/$cfg" >/dev/null || fail "existing Convex config lost fields"
+cmp "$fixture/$cfg" "$test_tmp/original-config" || fail "main config changed"
+printf 'invalid\n' >"$fixture/.worktrees/cv/old/$cfg"
+if new cv/broken --base "$cv_base" --no-install >"$test_tmp/cv-broken.log" 2>&1; then
+    fail "invalid sibling config silently ignored"
+fi
+refute_exists "$fixture/.worktrees/cv/broken" "Convex failure left a tree behind"
+for cv_name in old a b fresh existing; do
+    rm_wt "cv/$cv_name" --force >/dev/null
+done
+rm -f "$fixture/$cfg"
+# cv/dotenv is now the only Convex sibling. Its dev selector must not
+# bootstrap an anonymous deployment in an unconfigured checkout.
+new cv/neutral --base "$cv_base" --no-install >"$test_tmp/cv-neutral.log"
+if grep -q 'Reserved Convex' "$test_tmp/cv-neutral.log"; then
+    fail "superseded reservation propagated anonymous intent"
+fi
+rm_wt cv/neutral --force >/dev/null
+rm_wt cv/dotenv --force >/dev/null
+export HOME="$cv_saved_home"
+
 rm_wt node-tree >/dev/null || fail "cleanup of the node tree failed"
 
 echo "==> a pnpm workspace without a root package.json still installs"
