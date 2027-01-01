@@ -18,12 +18,21 @@ Convex accepts both `anonymous-agent` and `anonymous:anonymous-agent` as
 deployment selectors. Setting `CONVEX_ALLOW_ANONYMOUS=false` disables
 anonymous setup even with either selector.
 
+Other anonymous names, such as `anonymous-chess` or
+`anonymous:anonymous-chess`, require a matching project-local config in
+the new checkout. Convex can otherwise adopt legacy state or create
+`anonymous-agent` instead. The task stops before installation on a mismatch.
+Use the first-launch examples below only for a fresh `anonymous-agent`
+sandbox. Keep the selected name when reusing a configured sandbox.
+
 Before installing dependencies, the task takes a shared repository lock and
 checks both ports in every registered checkout's
 `.convex/local/default/config.json`, including the main checkout. It reserves
 the first disjoint pair starting at 3210/3211 by creating an empty directory
 in the new checkout, for example `.convex/worktree-ports-3230-3231`.
-The directory moves with the worktree and disappears on removal. Keep it
+The directory moves with the worktree and disappears on removal. Wait for
+active creations to finish and pause new ones during `git worktree move`.
+A concurrent scan can miss both the old and new paths. Keep the directory
 until setup finishes. Deleting local state or running a cleanup that removes
 empty directories can release the pair.
 

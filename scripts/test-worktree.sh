@@ -2774,6 +2774,33 @@ git -C "$fixture" restore --staged --worktree lefthook.yml
 printf 'CONVEX_ALLOW_ANONYMOUS=false\nCONVEX_DEPLOYMENT=anonymous-agent\n' >"$fixture/.env"
 git -C "$fixture" add -f .env
 cv_disabled="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m opt-out)"
+reservation() {
+    local entry
+    for entry in "$fixture/.worktrees/$1/.convex"/worktree-ports-*; do
+        [ -d "$entry" ] || continue
+        printf '%s %s\n' "$(basename "$entry" | cut -d- -f3)" "${entry##*-}"
+    done
+}
+# Dotenv consumes quoted values across lines, including non-Convex keys.
+cv_case=0
+for cv_quote in '"' "'" '`'; do
+    for cv_choice in dev:chosen anonymous-agent; do
+        cv_embedded=dev:chosen
+        if [ "$cv_choice" = dev:chosen ]; then cv_embedded=anonymous-agent; fi
+        printf 'CONVEX_DEPLOYMENT=%s\nOTHER=%sfirst # literal\nCONVEX_DEPLOYMENT=%s\nlast%s\n' \
+            "$cv_choice" "$cv_quote" "$cv_embedded" "$cv_quote" >"$fixture/.env"
+        git -C "$fixture" add -f .env
+        cv_multi="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m multiline)"
+        cv_case=$((cv_case + 1))
+        new "cv/multi-$cv_case" --base "$cv_multi" --no-install >/dev/null || fail "multiline dotenv failed"
+        if [ "$cv_choice" = dev:chosen ]; then
+            [ -z "$(reservation "cv/multi-$cv_case")" ] || fail "quoted text overrode cloud selection"
+        else
+            [ -n "$(reservation "cv/multi-$cv_case")" ] || fail "quoted text suppressed anonymous selection"
+        fi
+        rm_wt "cv/multi-$cv_case" --force >/dev/null
+    done
+done
 git -C "$fixture" restore --staged .env
 rm "$fixture/.env"
 git -C "$fixture" restore --staged --worktree package.json
@@ -2850,13 +2877,6 @@ new cv/b --no-install >"$test_tmp/cv-b.log" &
 cv_b=$!
 wait "$cv_a" || fail "first parallel Convex creation failed"
 wait "$cv_b" || fail "second parallel Convex creation failed"
-reservation() {
-    local entry
-    for entry in "$fixture/.worktrees/$1/.convex"/worktree-ports-*; do
-        [ -d "$entry" ] || continue
-        printf '%s %s\n' "$(basename "$entry" | cut -d- -f3)" "${entry##*-}"
-    done
-}
 case "$(reservation cv/a) $(reservation cv/b)" in
 "3216 3217 3218 3219" | "3218 3219 3216 3217") ;;
 *) fail "parallel Convex reservations collided or reused a sibling port" ;;
@@ -3132,6 +3152,26 @@ grep -q 'incomplete anonymous Convex config' "$test_tmp/partial.log" || fail "wr
 git -C "$fixture" add -f "$cfg"
 cv_commit="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m fixture)"
 git -C "$fixture" restore --staged "$cfg"
+# Only a matching checkout config can preserve a non-agent name.
+cv_chess="${cv_legacy%/*}/anonymous-chess"
+mkdir -p "$cv_chess"
+printf 'legacy chess\n' >"$cv_chess/config.json"
+for cv_ref in "$cv_base" "$cv_commit"; do
+    if HOME="$cv_home" CONVEX_DEPLOYMENT=anonymous:anonymous-chess new cv/named --base "$cv_ref" >"$test_tmp/named.log" 2>&1; then
+        fail "unsafe named anonymous startup"
+    fi
+    grep -q 'cannot preserve selected anonymous deployment' "$test_tmp/named.log" || fail "wrong named deployment refusal"
+done
+sed 's/anonymous-agent/anonymous-chess/' "$test_tmp/original-config" >"$fixture/$cfg"
+git -C "$fixture" add -f "$cfg"
+cv_named="$(git -C "$fixture" commit-tree "$(git -C "$fixture" write-tree)" -p HEAD -m named)"
+git -C "$fixture" restore --staged "$cfg"
+cp "$test_tmp/original-config" "$fixture/$cfg"
+HOME="$cv_home" CONVEX_DEPLOYMENT=anonymous-chess new cv/named --base "$cv_named" --no-install >/dev/null
+jq -e '.deploymentName == "anonymous-chess" and .ports == {"cloud":3222,"site":3223}' \
+    "$fixture/.worktrees/cv/named/$cfg" >/dev/null || fail "named sandbox lost selection or isolation"
+grep -qx 'legacy chess' "$cv_chess/config.json" || fail "named legacy state changed"
+rm_wt cv/named --force >/dev/null
 new cv/existing --base "$cv_commit" --no-install >/dev/null
 jq -e '.ports == {"cloud":3222,"site":3223} and .adminKey == "fixture-only" and .extra == 42 and .deploymentName == "anonymous-agent"' \
     "$fixture/.worktrees/cv/existing/$cfg" >/dev/null || fail "existing Convex config lost fields"
