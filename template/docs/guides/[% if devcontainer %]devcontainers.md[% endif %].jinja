@@ -447,15 +447,28 @@ only when `.convex/local/default/config.json` identifies a cached
 alone. The dashboard and local deployment data are separate.
 
 Playwright uses the image's Chromium at `/ms-playwright` by default, even
-if a download in the volume was interrupted. In a Node project that needs
-additional browsers, use the writable volume with network access for the
-install. Playwright manages unused revisions during installation. If checkouts
-need different browser versions, give each one a separate subdirectory under
-`~/.cache/ms-playwright` so an install only cleans up its own downloads.
+if a download in the volume was interrupted. The image provisions OS
+dependencies for Chromium only. In a Node project, `task test:e2e` can
+download browsers to a writable cache, but it does not install OS packages.
+
+For Firefox or WebKit, first install the required system libraries in the
+container with the project's Playwright CLI. This step needs network access
+and permission to install OS packages. Omit any engine you don't use.
+
+```sh
+npx playwright install-deps firefox webkit
+```
+
+Repeat that step after a rebuild or include it in your image build. Then
+run the tests with the writable volume and network access for downloads.
 
 ```sh
 PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" task test:e2e
 ```
+
+Playwright manages unused revisions during installation. If checkouts need
+different browser versions, give each one a separate subdirectory under
+`~/.cache/ms-playwright` so an install only cleans up its own downloads.
 
 **Reset a suspect cache from the Docker host.** Even a `--no-cache` rebuild
 keeps named volumes. Match the destination above and the profile to get the
