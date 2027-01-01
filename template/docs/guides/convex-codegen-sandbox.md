@@ -7,8 +7,8 @@ the other backend and fail with `401 BadAdminKey`.
 ## Create a worktree
 
 Run `task worktree:new -- feature` as usual when a checkout already has an
-anonymous sandbox. To start the first one in a project with `convex/` or
-`convex.json`, run `CONVEX_AGENT_MODE=anonymous task worktree:new -- feature`.
+anonymous sandbox. To start the first one in a project with a direct Convex
+dependency, `convex/` or `convex.json`, run `CONVEX_AGENT_MODE=anonymous task worktree:new -- feature`.
 The allocator requires Python 3 on macOS or Linux. A pending reservation
 also signals anonymous intent while its installer is running. An explicit
 different deployment, deploy key, deployment token or self-hosted selector
@@ -176,10 +176,11 @@ file cannot bootstrap a new sandbox.
 
 ```sh
 cfg=.convex/local/default/config.json
-tmp=$(mktemp "$cfg.XXXXXX") &&
+name=$(jq -er '.deploymentName | select(startswith("anonymous-"))' "$cfg") &&
+  tmp=$(mktemp "$cfg.XXXXXX") &&
   jq '.ports.cloud=3230 | .ports.site=3231' "$cfg" >"$tmp" &&
   mv "$tmp" "$cfg" &&
-  CONVEX_AGENT_MODE=anonymous CONVEX_DEPLOYMENT=anonymous:anonymous-agent \
+  CONVEX_AGENT_MODE=anonymous CONVEX_DEPLOYMENT="anonymous:$name" \
     pnpm exec convex dev --once --skip-push
 ```
 
