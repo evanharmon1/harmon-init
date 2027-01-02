@@ -30,6 +30,16 @@ probed items in the audit's active index; their results live in the issue
 without task lists. Their setup and migration guidance remains here as prose. Their setup and migration guidance remains here as prose. Partial probes (reviewer preferences,
 ruleset content, language coverage, and Snyk posture) still need the items here.
 
+To add a repository-specific checklist item in a generated repository without
+editing `checklist-classes.json`, put `<!-- repo-owned -->` on the checkbox line
+(for example, `- [ ] <!-- repo-owned --> Enable Cloudflare Terraform state`).
+`task test:checklist-classes` accepts `<!-- repo-owned -->` items in generated
+repositories, and `task audit:github` and reconcile probes ignore them. Do not
+add a `reconcile-id` comment to a repo-owned item, and do not combine
+`<!-- repo-owned -->` with `reconcile-id` on the same line. Harmon Init's own
+root and template checklists reject `<!-- repo-owned -->` so template-owned
+items stay strictly cataloged.
+
 ## 1. Local setup
 
 - [ ] **[human-only]** Probe: Read installed tool versions and the configured git hooks, treating unavailable tools as missing. Write: `task install`. <!-- reconcile-id: template-task-install-brewfile-deps-if-use-py-001 --> `task install` — Brewfile deps[% if use_python %], `uv sync`[% endif %][% if use_node %], `pnpm install`[% endif %], and lefthook git hooks

@@ -244,11 +244,29 @@ else
     yq -o=json '.reviews.auto_review' "$node_gen/.coderabbit.yaml" | jq -e '.enabled and .drafts' >/dev/null ||
         err "coderabbit_review_trigger=automatic did not render automatic reviews"
     cp "$node_gen/.coderabbit.yaml" "$work/automatic-coderabbit.yaml"
+    # A repo-owned checklist item survives copier update untouched and passes
+    # test-checklist-classes.sh without editing checklist-classes.json (#2024).
+    cat >>"$node_gen/docs/CHECKLIST.md" <<'EOF'
+
+## 6. Repo-specific setup
+
+- [ ] <!-- repo-owned --> Enable Cloudflare Terraform state
+- [x] <!-- repo-owned --> Verify repo-specific launch step
+EOF
     git -C "$node_gen" init -q
     gitq "$node_gen" add -A
     gitq "$node_gen" commit -qm "customize Node allowances"
     printf '{"allowances":[],"template_note":"must not overwrite consumer"}\n' >"$tmpl/template/[% if use_node %].security-audit-allowances.json[% endif %]"
     printf 'someorg/later-sibling\n' >>"$tmpl/template/[% if devcontainer %].devcontainer[% endif %]/related-repos.txt"
+    awk '
+        { print }
+        !done && /^## 2\. GitHub repo settings$/ {
+            print ""
+            print "<!-- update-test checklist marker -->"
+            done = 1
+        }
+    ' "$tmpl/template/docs/CHECKLIST.md.jinja" >"$work/CHECKLIST.md.jinja" &&
+        mv "$work/CHECKLIST.md.jinja" "$tmpl/template/docs/CHECKLIST.md.jinja"
     gitq "$tmpl" add -A
     gitq "$tmpl" commit -qm "change allowance seed"
     git -C "$tmpl" tag v0.0.3
@@ -259,6 +277,18 @@ else
     grep -qx '_commit: v0.0.3' "$node_gen/.copier-answers.yml" || err "Copier update did not move the Node repository to v0.0.3"
     cmp -s "$work/consumer-allowances.json" "$node_gen/.security-audit-allowances.json" ||
         err "Copier update overwrote consumer-owned security allowances"
+    grep -Fxq -- '- [ ] <!-- repo-owned --> Enable Cloudflare Terraform state' "$node_gen/docs/CHECKLIST.md" ||
+        err "Copier update lost the unchecked repo-owned checklist item"
+    grep -Fxq -- '- [x] <!-- repo-owned --> Verify repo-specific launch step' "$node_gen/docs/CHECKLIST.md" ||
+        err "Copier update lost the checked repo-owned checklist item"
+    grep -Fq 'update-test checklist marker' "$node_gen/docs/CHECKLIST.md" ||
+        err "Copier update did not merge the template-side checklist change"
+    ! grep -q '^<<<<<<<' "$node_gen/docs/CHECKLIST.md" ||
+        err "Copier update left conflict markers in docs/CHECKLIST.md"
+    if ! (cd "$node_gen" && ./scripts/test-checklist-classes.sh) >"$work/node-checklist.log" 2>&1; then
+        err "updated generated repo failed scripts/test-checklist-classes.sh with repo-owned checklist items"
+        cat "$work/node-checklist.log" >&2
+    fi
     for name in harmon-init harmon-devkit own-sibling; do
         has_access "$node_gen" "$name" || err "Copier update lost the agent access entries for $name"
     done

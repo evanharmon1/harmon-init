@@ -81,6 +81,9 @@ def check_noninteractive(path, text):
 def is_item(line):
     return re.match(r"^- \[[ xX]\]", line) is not None
 
+REPO_OWNED_MARKER = "<!-- repo-owned -->"
+
+
 def validate(path, source, subset=False):
     text = path.read_text()
     rows = [line for line in text.splitlines() if is_item(line)]
@@ -92,6 +95,7 @@ def validate(path, source, subset=False):
         heading = re.match(r"^## (.+?)\s*$", line)
         if heading:
             section = heading.group(1)
+        assert not re.fullmatch(r"<!--\s*repo-owned\s*-->", line.strip()), f"{path}:{line_no}: standalone repo-owned marker is invalid"
         indexed = re.fullmatch(r"<!-- reconcile-id: ([a-z0-9-]+) -->", line)
         if indexed:
             item_id = indexed.group(1)
@@ -102,6 +106,14 @@ def validate(path, source, subset=False):
         if not is_item(line):
             continue
         match = re.search(r"<!-- reconcile-id: ([a-z0-9-]+) -->", line)
+        repo_owned_count = line.count(REPO_OWNED_MARKER)
+        if repo_owned_count:
+            assert not re.search(r"<!--\s*reconcile-id:", line), f"{path}:{line_no}: checklist item cannot combine repo-owned and reconcile-id"
+            assert subset, f"{path}:{line_no}: repo-owned checklist items are not allowed in root/template catalogs"
+            assert repo_owned_count == 1, f"{path}:{line_no}: duplicate repo-owned marker"
+            remainder = re.sub(r"^- \[[ xX]\]", "", line, count=1).replace(REPO_OWNED_MARKER, "", 1).strip()
+            assert remainder, f"{path}:{line_no}: repo-owned checklist item is empty"
+            continue
         assert match, f"{path}:{line_no}: checklist item has no catalog id"
         item_id = match.group(1)
         assert item_id in expected, f"{path}:{line_no}: no matching catalog entry for {item_id}"
@@ -160,18 +172,60 @@ with tempfile.TemporaryDirectory(prefix="checklist-classes-") as tmp:
             pass
         else:
             raise AssertionError("checked item with invalid class passed")
+    for repo_line in [
+        "- [ ] <!-- repo-owned --> Enable Cloudflare Terraform state",
+        "- [x] <!-- repo-owned --> Sync changelog entries",
+        "- [X] <!-- repo-owned --> Confirm launch checklist",
+        "- [ ] Enable repo-local automation <!-- repo-owned -->",
+    ]:
+        check(repo_line, "6. Repo-specific setup")
+    fixture.write_text(
+        "## " + entry["section"] + "\n\n" + line + "\n\n"
+        "## 6. Repo-specific setup\n\n"
+        "- [ ] <!-- repo-owned --> Enable Cloudflare Terraform state\n"
+    )
+    validate(fixture, source, subset=True)
     for test_line, section in [
         (line.replace("[" + entry["class"] + "]", "[invalid]", 1), entry["section"]),
         (line.replace(entry["label"].split("[%")[0].strip(), "wrong label", 1), entry["section"]),
         (line, "wrong section"),
         (line.replace(entry["probe"], "", 1), entry["section"]),
+        (line + " <!-- repo-owned -->", entry["section"]),
+        ("- [ ] <!-- repo-owned --> " + re.sub(r"^- \[[ xX]\]\s*", "", line, count=1), entry["section"]),
+        ("- [ ] <!-- repo-owned --> <!-- reconcile-id: repo-custom-001 --> Local item", entry["section"]),
+        ("- [ ] Unmarked repo item", entry["section"]),
+        ("- [ ] <!-- repo-owned -->", entry["section"]),
+        ("- [ ] <!-- repo-owned --> <!-- repo-owned --> Duplicate marker", entry["section"]),
+        ("- [ ] <!--repo-owned--> Tight marker", entry["section"]),
     ]:
         try:
             check(test_line, section)
         except AssertionError:
             pass
         else:
-            raise AssertionError("invalid checklist fixture passed")
+            raise AssertionError(f"invalid checklist fixture passed: {test_line}")
+    fixture.write_text("## " + entry["section"] + "\n\n<!-- repo-owned -->\n" + line + "\n")
+    try:
+        validate(fixture, source, subset=True)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("standalone repo-owned marker passed")
+    # Root/template full-catalog mode must reject repo-owned items.
+    for bad_catalog in [
+        "\n".join(original) + "\n- [ ] <!-- repo-owned --> Disallowed in catalog\n",
+        "\n".join(
+            (doc_line + " <!-- repo-owned -->") if doc_line == line else doc_line
+            for doc_line in original
+        ) + "\n",
+    ]:
+        fixture.write_text(bad_catalog)
+        try:
+            validate(fixture, source, subset=False)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("repo-owned marker passed in full-catalog mode")
 ruleset_lines = [line for line in original if is_item(line) and any(
     "reconcile-id: " + item + " " in line for item in ruleset_writers)]
 if ruleset_lines:
