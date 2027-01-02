@@ -3648,6 +3648,21 @@ CLAUDE
         [ "$(command -v claude)" = "$job_tmp/harness/claude" ]
         if ./scripts/run-stage-review.sh challenge --finder agent-a >"$job_tmp/agent" 2>&1; then exit 1; fi
         grep -q STUB_AGENT_PROMPT_OK "$job_tmp/agent"
+
+        # HEAD supplies instructions for uncommitted work, never executable
+        # parser code or finder selection. The worktree has a third version.
+        sed -e 's/REVIEW_DEFAULT/HEAD_FOCUS/' -e 's|docs/review-guidelines.md|docs/head.md|' \
+            -e 's/"codex-verification", "second"/"codex-verification"/' .devflow.toml >updated.toml
+        mv updated.toml .devflow.toml
+        echo HEAD_GUIDELINE >docs/head.md
+        echo 'throw new Error("HEAD parser ran")' >"$assets/lib/toml-lite.mjs"
+        git add docs/head.md
+        git -c user.name=Fixture -c user.email=fixture@example.org commit -qam instructions
+        echo DIRTY_GUIDELINE >docs/head.md
+        task review -- --finder second --uncommitted >"$job_tmp/copilot"
+        grep -qx HEAD_GUIDELINE "$job_tmp/copilot"
+        grep -qx 'Configured review focus: HEAD_FOCUS' "$job_tmp/copilot"
+        git restore docs/head.md
         git checkout -q main
     )
     cp scripts/codex-review.sh "$assets/finder-review.sh"
@@ -3661,6 +3676,15 @@ CLAUDE
         exit 1
     fi
     grep -q -- '--reasoning' "$job_tmp/refusal"
+    [ ! -s "$CALLS" ]
+    # Even a CLI listed before an agent must not start on an incompatible
+    # base. Check both a different merge base and no default branch.
+    if ./scripts/run-stage-review.sh challenge --base HEAD 2>"$job_tmp/refusal"; then exit 1; fi
+    grep -q 'require the default branch merge base' "$job_tmp/refusal"
+    git branch -m main alternate
+    if ./scripts/run-stage-review.sh challenge --base alternate 2>"$job_tmp/refusal"; then exit 1; fi
+    grep -q 'require a default branch' "$job_tmp/refusal"
+    git branch -m alternate main
     [ ! -s "$CALLS" ]
     COPY_POLICY="$job_tmp/policy.json" task challenge -- inspect >"$job_tmp/results"
     grep -q 'stub result' "$job_tmp/results"
@@ -3710,15 +3734,28 @@ CLAUDE
         esac
     done
     : >"$CALLS"
-    # Only the index changes in the first case. The on-disk file still
-    # matches HEAD, so a single combined worktree diff would miss it.
+    # Stable staged content can disappear from a combined diff. Refuse
+    # before the first Codex call, including when disk matches HEAD.
+    echo intermediate >subject
+    git add subject
+    for contents in change other; do
+        echo "$contents" >subject
+        if ./scripts/run-stage-review.sh review 2>"$job_tmp/refusal"; then exit 1; fi
+        grep -q 'staged and unstaged' "$job_tmp/refusal"
+        if ./scripts/run-stage-review.sh review --finder second --uncommitted 2>"$job_tmp/refusal"; then exit 1; fi
+        grep -q 'staged and unstaged' "$job_tmp/refusal"
+        [ ! -s "$CALLS" ]
+    done
+    task review -- --finder codex-verification --uncommitted
+    [ "$(wc -l <"$CALLS")" -eq 1 ]
+    # Staged and unstaged edits on distinct paths are both representable.
+    git restore subject
+    echo unrelated >>docs/review-guidelines.md
+    task review -- --finder second --uncommitted
+    [ "$(wc -l <"$CALLS")" -eq 2 ]
+    git restore --source=HEAD --staged --worktree subject docs/review-guidelines.md
+    # On a representable initial scope, drift during a finder still fails.
     for change in index unstaged; do
-        if [ "$change" = index ]; then
-            # Keep the same MM status and final bytes across both snapshots.
-            echo initial >subject
-            git add subject
-            echo change >subject
-        fi
         : >"$CALLS"
         if MOVE_REF="$change" ./scripts/run-stage-review.sh review 2>"$job_tmp/refusal"; then exit 1; fi
         grep -q 'worktree or index changed' "$job_tmp/refusal"
