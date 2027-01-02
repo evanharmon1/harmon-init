@@ -278,7 +278,8 @@ review_scope_apply_profile
 # file are read from the review's BASE revision, never the working tree, so the
 # change under review cannot rewrite the instructions that review it: the merge
 # base for a branch-scoped review (explicit --base or the auto-detected union),
-# the parent for --commit, HEAD for --uncommitted. The policy reader is
+# the parent for direct --commit, HEAD for --uncommitted. Public commit
+# reviews also exclude earlier feature-branch edits. The policy reader is
 # materialized from that same revision — a branch editing the reader may not
 # choose how its own policy is read (AGENTS.md "Rigor and Strategy") — and a
 # reader that predates the table, or no reader at all, falls back to the
@@ -291,6 +292,24 @@ base:* | both:*)
     ;;
 commit:*)
     guidelines_rev="$review_commit_parent"
+    if [ -n "${STAGE_REVIEW_REGISTRY:-}" ] && [ -n "${STAGE_REVIEW_COMMIT_REV:-}" ] && [ -n "$policy_file" ]; then
+        # The stage value is an assertion, never an arbitrary reader revision.
+        # Re-derive authority from the actual commit parent and default branch.
+        default_ref="$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+        if [ -z "$default_ref" ]; then
+            for candidate in main master; do
+                if git rev-parse --verify --quiet "$candidate" >/dev/null; then
+                    default_ref="$candidate"
+                    break
+                fi
+            done
+        fi
+        if ! guidelines_rev="$(git merge-base "$default_ref" "$review_commit_parent")" ||
+            [ "$guidelines_rev" != "$STAGE_REVIEW_COMMIT_REV" ]; then
+            echo "cannot confirm the stage's governing commit for review guidelines" >&2
+            exit 2
+        fi
+    fi
     ;;
 worktree)
     guidelines_rev="$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"

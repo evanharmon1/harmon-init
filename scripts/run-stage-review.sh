@@ -94,7 +94,9 @@ done
 [ -z "$metadata" ] || "$envelope" || die "$metadata requires --envelope"
 # shellcheck source=/dev/null
 . "$assets/lib/review-scope.sh"
-g() { GIT_NO_REPLACE_OBJECTS=1 git -C "$repo" "$@"; }
+# The policy reader, dispatchers and diff helpers must see the same history.
+export GIT_NO_REPLACE_OBJECTS=1
+g() { git -C "$repo" "$@"; }
 resolve_commit() {
     g rev-parse --verify --quiet --end-of-options "$1^{commit}"
 }
@@ -114,6 +116,7 @@ if [ "$scope" = commit ]; then
     # merge base excludes earlier policy edits on the same feature branch.
     parent="$(resolve_commit "$anchor^1")" || die "no governing parent for commit $anchor"
     rev="$(g merge-base "$base_sha" "$parent")" || die "cannot resolve the governing revision"
+    export STAGE_REVIEW_COMMIT_REV="$rev"
     # stage-review independently reads the registry at the commit's merge
     # base even with --policy. Refuse a different binding before dispatch.
     g diff --quiet --no-ext-diff --no-textconv "$rev" "$dispatch_rev" -- agent-registry.json ||
@@ -167,8 +170,10 @@ count="${#selected[@]}"
 [ "$count" -gt 0 ] || die "no $stage finders"
 [ -z "$model" ] || [ "$count" = 1 ] || die "--model requires one finder"
 
-# Leave ordinary CLI lists and caller-owned envelopes intact. Only automatic
-# agent passes need separate records (one immutable slot per envelope).
+# Preflight the whole list before dispatching one finder at a time.
+"$envelope" && [ "$count" -gt 1 ] && die "--envelope requires one finder"
+# shellcheck source=/dev/null
+. "$assets/lib/finder-policy.sh"
 agents=()
 for slug in "${selected[@]}"; do
     kind="$(jq -er --arg f "$slug" '.finders[] | select(.slug == $f) | .kind // "cli"' "$registry")" ||
@@ -178,7 +183,13 @@ for slug in "${selected[@]}"; do
         [ -z "$reasoning" ] || die "--reasoning cannot be used with agent finder '$slug' because policy sets its effort"
         agents+=("$slug")
         ;;
-    cli) ;;
+    cli)
+        target="$(jq -er --arg f "$slug" '.finders[] | select(.slug == $f) | .invocation.target' "$registry")" ||
+            die "missing CLI target for $slug"
+        tool="${target#"$stage:"}"
+        finder_binding_check "$registry" "$slug" "$stage" "$tool"
+        [ "$tool" = codex ] || [ "$repo" = . ] || die "--repo-root requires Codex"
+        ;;
     *) die "'$slug' is not a local finder" ;;
     esac
 done
@@ -196,6 +207,22 @@ if [ "${#agents[@]}" -gt 0 ]; then
         exit 1
     fi
 fi
+
+# Use the same separate staged, unstaged and untracked inputs as the prompt.
+# A combined diff against HEAD cannot see an intermediate staged version.
+worktree_snapshot() (
+    cd "$repo"
+    review_status="$(git_status_porcelain)" || die "cannot read review status"
+    : >"$scratch/raw"
+    : >"$scratch/nested"
+    collect_worktree_diff "$scratch"
+    git hash-object "$scratch/raw" "$scratch/nested"
+)
+snapshot=
+if [ "$count" -gt 1 ] && [ "${#agents[@]}" = 0 ]; then
+    snapshot="$(worktree_snapshot)"
+fi
+
 # Every dispatch must start and finish on the captured revision. Explicit
 # refs are pinned above. Implicit scopes must keep their live default base
 # because adding --base would change what the runner reviews.
@@ -209,6 +236,8 @@ check_subject() {
     if [ "${#agents[@]}" -gt 0 ]; then
         dirty="$(cd "$repo" && git_status_porcelain)" || die "cannot check review checkout"
         [ -z "$dirty" ] || die "agent reviews require a clean checkout at $head_sha"
+    elif [ -n "$snapshot" ]; then
+        [ "$(worktree_snapshot)" = "$snapshot" ] || die "review worktree or index changed during dispatch"
     fi
 }
 
@@ -220,16 +249,20 @@ dispatch() {
     check_subject
 }
 
-if "$envelope" || [ "${#agents[@]}" = 0 ]; then
+if "$envelope" || { [ "$count" = 1 ] && [ "${#agents[@]}" = 0 ]; }; then
     [ -z "$base" ] || args+=(--base "$base_sha")
     [ -z "$finder" ] || args+=(--finder "$finder")
     dispatch "$dispatcher" "${args[@]}" --policy "$policy"
     exit "$status"
 fi
 
-[ "$repo" = . ] || die "agent finders require a local branch review"
-args+=(--base "$rev")
-for slug in "${agents[@]}"; do
+if [ "${#agents[@]}" -gt 0 ]; then
+    [ "$repo" = . ] || die "agent finders require a local branch review"
+    args+=(--base "$rev")
+elif [ -n "$base" ]; then
+    args+=(--base "$base_sha")
+fi
+for slug in ${agents[@]+"${agents[@]}"}; do
     record="$scratch/agent-$slug"
     mkdir "$record"
     cp "$policy" "$record/policy.json"
