@@ -107,23 +107,23 @@ fi
 base_ref="${base:-$(cd "$repo" && review_default_base)}"
 [ -n "$base_ref" ] || die "no default review base. For worktree-only Codex review use task $stage:codex -- --uncommitted"
 base_sha="$(resolve_commit "$base_ref")" || die "cannot resolve the review base. For worktree-only Codex review use task $stage:codex -- --uncommitted"
-rev="$(g merge-base "$base_sha" "$anchor")" || die "cannot resolve the review base"
+dispatch_rev="$(g merge-base "$base_sha" "$anchor")" || die "cannot resolve the review base"
+rev="$dispatch_rev"
+if [ "$scope" = commit ]; then
+    # The first parent excludes the reviewed commit even after merge. Its
+    # merge base excludes earlier policy edits on the same feature branch.
+    parent="$(resolve_commit "$anchor^1")" || die "no governing parent for commit $anchor"
+    rev="$(g merge-base "$base_sha" "$parent")" || die "cannot resolve the governing revision"
+    # stage-review independently reads the registry at the commit's merge
+    # base even with --policy. Refuse a different binding before dispatch.
+    g diff --quiet --no-ext-diff --no-textconv "$rev" "$dispatch_rev" -- agent-registry.json ||
+        die "commit review would dispatch with a different agent-registry.json than the governing revision"
+fi
 # The runner receives a SHA, so only this layer knows the upstream name.
 if [ -n "$base" ]; then
     (cd "$repo" && warn_if_base_stale "$base")
 fi
 
-# Auto scope includes uncommitted work. Adding --base would drop it, and
-# commit/worktree scopes cannot take --base. Check the implicit ref around
-# dispatch instead, including when the stage has only one finder.
-check_revision() {
-    [ "$(resolve_commit HEAD)" = "$head_sha" ] || die "review HEAD changed during dispatch"
-    if [ -z "$base" ]; then
-        local current
-        current="$(cd "$repo" && review_default_base)"
-        [ -n "$current" ] && [ "$(resolve_commit "$current")" = "$base_sha" ] || die "default review base changed during dispatch"
-    fi
-}
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 read_base() {
@@ -135,19 +135,22 @@ read_base() {
 }
 registry="$scratch/agent-registry.json"
 read_base agent-registry.json "$registry"
-if [ -z "$policy" ]; then
+if [ -n "$policy" ]; then
+    # Preserve the exact bytes the envelope runner compares to run policy.
+    [ -f "$policy" ] || die "missing policy $policy"
+    cat <"$policy" >"$scratch/policy.json" || die "cannot snapshot policy $policy"
+else
     # Use the pinned reader with per-finder resolution, including in the
     # template repo whose older scripts/ reader lacks finder_models.
     mkdir "$scratch/lib"
     read_base .devflow.toml "$scratch/.devflow.toml"
     read_base "$assets/devflow-policy.mjs" "$scratch/devflow-policy.mjs"
     read_base "$assets/lib/toml-lite.mjs" "$scratch/lib/toml-lite.mjs"
-    policy="$scratch/policy.json"
     # Exit 3 includes a complete projection without a Taskfile target list.
     node "$scratch/devflow-policy.mjs" resolve --policy "$scratch/.devflow.toml" \
-        --registry "$registry" --json >"$policy" || [ "$?" = 3 ] || die "policy resolution failed"
+        --registry "$registry" --json >"$scratch/policy.json" || [ "$?" = 3 ] || die "policy resolution failed"
 fi
-[ -f "$policy" ] || die "missing policy $policy"
+policy="$scratch/policy.json"
 jq -es --arg stage "$stage" --arg finder "$finder" '
     length == 1 and (.[0] | .policy_schema_version != 3 and
     (.cross_validation.errors // []) == [] and
@@ -193,13 +196,34 @@ if [ "${#agents[@]}" -gt 0 ]; then
         exit 1
     fi
 fi
+# Every dispatch must start and finish on the captured revision. Explicit
+# refs are pinned above. Implicit scopes must keep their live default base
+# because adding --base would change what the runner reviews.
+check_subject() {
+    local current dirty
+    [ "$(resolve_commit HEAD)" = "$head_sha" ] || die "review HEAD changed during dispatch"
+    if [ -z "$base" ]; then
+        current="$(cd "$repo" && review_default_base)"
+        [ -n "$current" ] && [ "$(resolve_commit "$current")" = "$base_sha" ] || die "default review base changed during dispatch"
+    fi
+    if [ "${#agents[@]}" -gt 0 ]; then
+        dirty="$(cd "$repo" && git_status_porcelain)" || die "cannot check review checkout"
+        [ -z "$dirty" ] || die "agent reviews require a clean checkout at $head_sha"
+    fi
+}
+
+# Keep the runner status even when later finders must still run.
+dispatch() {
+    check_subject
+    status=0
+    "$@" || status=$?
+    check_subject
+}
+
 if "$envelope" || [ "${#agents[@]}" = 0 ]; then
     [ -z "$base" ] || args+=(--base "$base_sha")
     [ -z "$finder" ] || args+=(--finder "$finder")
-    check_revision
-    status=0
-    "$dispatcher" "${args[@]}" --policy "$policy" || status=$?
-    check_revision
+    dispatch "$dispatcher" "${args[@]}" --policy "$policy"
     exit "$status"
 fi
 
@@ -229,26 +253,16 @@ run_agent() {
     esac
 }
 
-check_subject() {
-    local dirty
-    dirty="$(g status --porcelain)"
-    [ "$(g rev-parse HEAD)" = "$head_sha" ] && [ -z "$dirty" ] ||
-        die "agent reviews require a clean checkout at $head_sha"
-}
-
 first_failure=0
 index=0
 for slug in "${selected[@]}"; do
     index=$((index + 1))
-    check_subject
     echo "==> [$index/$count] $stage finder $slug" >&2
-    status=0
     if [ -d "$scratch/agent-$slug" ]; then
-        run_agent "$slug" || status=$?
+        dispatch run_agent "$slug"
     else
-        "$dispatcher" "${args[@]}" --finder "$slug" --policy "$policy" || status=$?
+        dispatch "$dispatcher" "${args[@]}" --finder "$slug" --policy "$policy"
     fi
-    check_subject
     [ "$first_failure" != 0 ] || first_failure="$status"
 done
 exit "$first_failure"

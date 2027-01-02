@@ -3500,11 +3500,22 @@ test_review_routing() (
 #!/usr/bin/env bash
 set -eu
 echo "$*" >>"$CALLS"
+if [ -n "${COPY_POLICY:-}" ] || [ -n "${REWRITE_POLICY:-}" ]; then
+    if [ "$2" = --policy ]; then projection="$3"; else projection="$4"; fi
+    if [ -n "${COPY_POLICY:-}" ]; then
+        cp "$projection" "$COPY_POLICY"
+    else
+        cmp "$projection" "$REWRITE_POLICY.original"
+        echo '{}' >"$REWRITE_POLICY"
+    fi
+fi
 if [ "${2:-}" = copilot ] && [ "${FAIL_CLI:-}" = yes ]; then exit 7; fi
 if [ "$1" = challenge ] && [ "${2:-}" = --policy ]; then
     case "${FINAL_CHANGE:-}" in
     commit) git -c user.name=Fixture -c user.email=fixture@example.org commit -qm moved --allow-empty ;;
     dirty) echo changed >>subject ;;
+    untracked) echo new >untracked ;;
+    base) git branch -f main HEAD ;;
     esac
 fi
 if [ "$1" = review ]; then
@@ -3528,7 +3539,11 @@ if [ "${2:-}" = agent ]; then
         esac
         shift
     done
-    [ "$envelope_run_id" != explicit ] || exit 0
+    if [ "$envelope_run_id" = explicit ]; then
+        [ "$policy" != "$envelope_record_dir/policy.json" ]
+        cmp "$policy" "$envelope_record_dir/policy.json"
+        exit
+    fi
     review_envelope_prepare challenge agent-a claude-code
     revision="$(finder_agent_revision "$base")"
     [ "$(finder_agent_file "$revision" prompts/a.md 32768)" = "Review this change" ]
@@ -3547,6 +3562,7 @@ STUB
     chmod +x scripts/codex-review.sh
     cp scripts/codex-review.sh "$assets/finder-review.sh"
     git init -q -b main
+    git config core.excludesFile /dev/null
     git add .
     git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
     for stage in challenge review; do
@@ -3584,12 +3600,19 @@ STUB
     fi
     grep -q -- '--reasoning' "$job_tmp/refusal"
     [ ! -s "$CALLS" ]
-    task challenge -- inspect >"$job_tmp/results"
+    COPY_POLICY="$job_tmp/policy.json" task challenge -- inspect >"$job_tmp/results"
     grep -q 'stub result' "$job_tmp/results"
     task review -- --focus inspect
     sed -E 's/ --policy .*//; s/$/ ran/' "$CALLS" >"$job_tmp/order"
     printf '%s ran\n' 'challenge copilot' 'challenge agent' challenge review 'review copilot' | diff - "$job_tmp/order"
     [ "$(grep -c ' inspect$' "$CALLS")" -eq 5 ]
+    : >"$CALLS"
+    # Regenerating the input during the first CLI cannot change later passes.
+    cp "$job_tmp/policy.json" "$job_tmp/input.original"
+    cp "$job_tmp/policy.json" "$job_tmp/input"
+    REWRITE_POLICY="$job_tmp/input" ./scripts/run-stage-review.sh challenge --policy "$job_tmp/input" >"$job_tmp/results"
+    grep -qx '{}' "$job_tmp/input"
+    [ "$(wc -l <"$CALLS")" -eq 3 ]
     : >"$CALLS"
     # A failed CLI must not skip the later agent or lose its exit status.
     status=0
@@ -3600,19 +3623,30 @@ STUB
     : >"$CALLS"
     task review -- --finder second --focus selected
     grep -q '^review copilot .*--finder second .* selected$' "$CALLS"
-    for change in commit dirty; do
+    local main_sha feature_sha
+    main_sha="$(git rev-parse main)"
+    git config status.showUntrackedFiles no
+    for change in commit dirty untracked base; do
         if FINAL_CHANGE="$change" ./scripts/run-stage-review.sh challenge >"$job_tmp/results" 2>"$job_tmp/refusal"; then
             echo "accepted $change during the final finder" >&2
             exit 1
         fi
-        grep -q 'clean checkout' "$job_tmp/refusal"
         grep -q 'codex-adversarial' "$job_tmp/refusal"
+        case "$change" in
+        commit) grep -q 'review HEAD changed' "$job_tmp/refusal" ;;
+        base)
+            grep -q 'default review base changed' "$job_tmp/refusal"
+            git branch -f main "$main_sha"
+            ;;
+        dirty | untracked)
+            grep -q 'clean checkout' "$job_tmp/refusal"
+            echo change >subject
+            if [ -f untracked ]; then mv untracked "$job_tmp/untracked"; fi
+            ;;
+        esac
     done
-    echo change >subject
     : >"$CALLS"
     # CLI-only scopes keep their original shape, with explicit refs pinned.
-    local main_sha feature_sha
-    main_sha="$(git rev-parse main)"
     feature_sha="$(git rev-parse HEAD)"
     task review -- --finder second --base main
     grep -q -- "--base $main_sha$" "$CALLS"
@@ -3630,8 +3664,16 @@ STUB
     if MOVE_REF=head ./scripts/run-stage-review.sh review --finder second --base main 2>"$job_tmp/refusal"; then exit 1; fi
     grep -q 'review HEAD changed' "$job_tmp/refusal"
 
-    task challenge -- --finder agent-a --envelope --run-id explicit --base main
-    grep -q "^challenge agent .*--finder agent-a --envelope --run-id explicit --base $main_sha$" "$CALLS"
+    task challenge -- --finder agent-a --policy "$job_tmp/policy.json" --envelope --run-id explicit --record-dir "$job_tmp" --base main
+    grep -q "^challenge agent .*--finder agent-a --envelope --run-id explicit --record-dir .* --base $main_sha$" "$CALLS"
+
+    # Equivalent JSON with different bytes cannot replace the record policy.
+    printf '\n' >>"$job_tmp/input.original"
+    if ./scripts/run-stage-review.sh challenge --finder agent-a --policy "$job_tmp/input.original" \
+        --envelope --run-id explicit --record-dir "$job_tmp" --base main >"$job_tmp/results" 2>&1; then
+        exit 1
+    fi
+    grep -q 'agent-a exited 1' "$job_tmp/results"
 
     # A change only to the new launcher blocks either type of agent pass.
     echo '# changed' >>scripts/run-stage-review.sh
@@ -3666,6 +3708,27 @@ STUB
         exit 1
     fi
     [ "$(wc -l <"$CALLS")" -eq 1 ]
+
+    # Earlier feature commits cannot govern a later single-commit review.
+    echo followup >>subject
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qam followup
+    task review -- --commit HEAD --finder second feature-scope
+    grep -q ' feature-scope$' "$CALLS"
+
+    # A commit already on main cannot supply its own reader or policy.
+    git checkout -q main
+    echo 'throw new Error("reviewed reader loaded")' >"$assets/devflow-policy.mjs"
+    echo 'invalid policy' >.devflow.toml
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qam merged
+    task review -- --commit HEAD --finder second merged-scope
+    grep -q ' merged-scope$' "$CALLS"
+    # The dispatcher reads the merged commit's registry even with --policy.
+    echo '{}' >agent-registry.json
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qam changed-registry
+    : >"$CALLS"
+    if ./scripts/run-stage-review.sh review --commit HEAD --policy "$job_tmp/policy.json" 2>"$job_tmp/refusal"; then exit 1; fi
+    grep -q 'different agent-registry.json' "$job_tmp/refusal"
+    [ ! -s "$CALLS" ]
 
     git branch -m main develop
     if ./scripts/run-stage-review.sh review --uncommitted 2>"$job_tmp/refusal"; then exit 1; fi
