@@ -83,6 +83,9 @@ def is_item(line):
 
 REPO_OWNED_MARKER = "<!-- repo-owned -->"
 REPO_OWNED_RE = re.compile(r"<!--\s*repo-owned\s*-->")
+RECONCILE_ID_MARKER_RE = re.compile(r"<!--\s*reconcile-id:")
+STANDALONE_INDEX_RE = re.compile(r"<!-- reconcile-id: ([a-z0-9-]+) -->")
+NON_CANONICAL_ITEM_RE = re.compile(r"^\s*[-*+]\s+\[[ xX]\]")
 
 
 def validate(path, source, subset=False):
@@ -96,35 +99,44 @@ def validate(path, source, subset=False):
         heading = re.match(r"^## (.+?)\s*$", line)
         if heading:
             section = heading.group(1)
-        assert not re.fullmatch(r"<!--\s*repo-owned\s*-->", line.strip()), f"{path}:{line_no}: standalone repo-owned marker is invalid"
-        indexed = re.fullmatch(r"<!-- reconcile-id: ([a-z0-9-]+) -->", line)
+        assert not REPO_OWNED_RE.fullmatch(line.strip()), f"{path}:{line_no}: standalone repo-owned marker is invalid"
+        indexed = STANDALONE_INDEX_RE.fullmatch(line)
         if indexed:
             item_id = indexed.group(1)
             assert item_id in expected, f"{path}:{line_no}: unknown status index id"
             assert item_id not in found, f"{path}:{line_no}: duplicate status index id"
             assert section == expected[item_id]["section"], f"{path}:{line_no}: status index section differs"
             found.add(item_id)
-        if not is_item(line) and re.match(r"^\s*[-*+]\s+\[[ xX]\]", line):
-            has_repo_owned = bool(REPO_OWNED_RE.search(line))
-            has_reconcile_id = bool(re.search(r"<!--\s*reconcile-id:", line))
-            if has_repo_owned and has_reconcile_id:
-                raise AssertionError(f"{path}:{line_no}: non-canonical checkbox line cannot combine repo-owned and reconcile-id")
-            if has_repo_owned:
-                raise AssertionError(f"{path}:{line_no}: non-canonical repo-owned checkbox line is invalid")
-            if has_reconcile_id:
-                raise AssertionError(f"{path}:{line_no}: non-canonical checkbox line with reconcile-id is invalid")
-        if not is_item(line):
             continue
-        match = re.search(r"<!-- reconcile-id: ([a-z0-9-]+) -->", line)
-        repo_owned_count = line.count(REPO_OWNED_MARKER)
-        if repo_owned_count:
-            assert not re.search(r"<!--\s*reconcile-id:", line), f"{path}:{line_no}: checklist item cannot combine repo-owned and reconcile-id"
+        has_reconcile_id = bool(RECONCILE_ID_MARKER_RE.search(line))
+        repo_owned_matches = REPO_OWNED_RE.findall(line)
+        if not is_item(line):
+            if NON_CANONICAL_ITEM_RE.match(line):
+                if repo_owned_matches and has_reconcile_id:
+                    raise AssertionError(f"{path}:{line_no}: non-canonical checkbox line cannot combine repo-owned and reconcile-id")
+                if repo_owned_matches:
+                    raise AssertionError(f"{path}:{line_no}: non-canonical repo-owned checkbox line is invalid")
+                if has_reconcile_id:
+                    raise AssertionError(f"{path}:{line_no}: non-canonical checkbox line with reconcile-id is invalid")
+                continue
+            if has_reconcile_id:
+                raise AssertionError(f"{path}:{line_no}: non-canonical reconcile-id marker outside status index or cataloged checkbox")
+            # Ignore inline code spans so checklist documentation prose can quote the marker.
+            if REPO_OWNED_RE.search(re.sub(r"`[^`]*`", "", line)):
+                raise AssertionError(f"{path}:{line_no}: non-canonical repo-owned marker outside subset checkbox")
+            continue
+        if repo_owned_matches:
+            if has_reconcile_id:
+                raise AssertionError(f"{path}:{line_no}: checklist item cannot combine repo-owned and reconcile-id")
             assert subset, f"{path}:{line_no}: repo-owned checklist items are not allowed in root/template catalogs"
-            assert repo_owned_count == 1, f"{path}:{line_no}: duplicate repo-owned marker"
+            assert len(repo_owned_matches) == 1, f"{path}:{line_no}: duplicate repo-owned marker"
+            assert repo_owned_matches[0] == REPO_OWNED_MARKER, f"{path}:{line_no}: non-canonical repo-owned marker spelling"
             remainder = re.sub(r"^- \[[ xX]\]", "", line, count=1).replace(REPO_OWNED_MARKER, "", 1).strip()
             assert remainder, f"{path}:{line_no}: repo-owned checklist item is empty"
             continue
+        match = re.search(r"<!-- reconcile-id: ([a-z0-9-]+) -->", line)
         assert match, f"{path}:{line_no}: checklist item has no catalog id"
+        assert len(RECONCILE_ID_MARKER_RE.findall(line)) == 1, f"{path}:{line_no}: duplicate reconcile-id marker"
         item_id = match.group(1)
         assert item_id in expected, f"{path}:{line_no}: no matching catalog entry for {item_id}"
         assert item_id not in found, f"{path}:{line_no}: duplicate item id {item_id}"
@@ -180,16 +192,23 @@ with tempfile.TemporaryDirectory(prefix="checklist-classes-") as tmp:
     def check(test_line, section):
         fixture.write_text("## " + section + "\n\n" + test_line + "\n")
         validate(fixture, source, subset=True)
+    def assert_fails(content, expected_substr, desc, subset_mode=True):
+        fixture.write_text(content)
+        try:
+            validate(fixture, source, subset=subset_mode)
+        except AssertionError as exc:
+            assert expected_substr in str(exc), f"{desc}: expected {expected_substr!r} in {str(exc)!r}"
+        else:
+            raise AssertionError(f"{desc} passed")
     check(line, entry["section"])
     for mark in (" ", "x", "X"):
         checked = re.sub(r"^- \[[ xX]\]", f"- [{mark}]", line, count=1)
         check(checked, entry["section"])
-        try:
-            check(checked.replace("[" + entry["class"] + "]", "[invalid]", 1), entry["section"])
-        except AssertionError:
-            pass
-        else:
-            raise AssertionError("checked item with invalid class passed")
+        assert_fails(
+            "## " + entry["section"] + "\n\n" + checked.replace("[" + entry["class"] + "]", "[invalid]", 1) + "\n",
+            "missing, invalid, or multiple class tags",
+            f"checked item ({mark}) with invalid class",
+        )
     for repo_line in [
         "- [ ] <!-- repo-owned --> Enable Cloudflare Terraform state",
         "- [x] <!-- repo-owned --> Sync changelog entries",
@@ -205,54 +224,78 @@ with tempfile.TemporaryDirectory(prefix="checklist-classes-") as tmp:
         "- [ ] <!-- repo-owned --> Enable Cloudflare Terraform state\n"
     )
     validate(fixture, source, subset=True)
-    for test_line, section in [
-        (line.replace("[" + entry["class"] + "]", "[invalid]", 1), entry["section"]),
-        (line.replace(entry["label"].split("[%")[0].strip(), "wrong label", 1), entry["section"]),
-        (line, "wrong section"),
-        (line.replace(entry["probe"], "", 1), entry["section"]),
-        (line + " <!-- repo-owned -->", entry["section"]),
-        ("- [ ] <!-- repo-owned --> " + re.sub(r"^- \[[ xX]\]\s*", "", line, count=1), entry["section"]),
-        ("- [ ] <!-- repo-owned --> <!-- reconcile-id: repo-custom-001 --> Local item", entry["section"]),
-        ("- [ ] Unmarked repo item", entry["section"]),
-        ("- [ ] <!-- repo-owned -->", entry["section"]),
-        ("- [ ] <!-- repo-owned --> <!-- repo-owned --> Duplicate marker", entry["section"]),
-        ("- [ ] <!--repo-owned--> Tight marker", entry["section"]),
-        ("  - [ ] <!-- repo-owned --> Indented repo item", entry["section"]),
-        ("  - [ ] <!-- repo-owned --> <!-- reconcile-id: repo-custom-001 --> Indented mixed item", entry["section"]),
-        ("  - [ ] <!-- reconcile-id: repo-custom-001 --> Indented reconcile-id item", entry["section"]),
-        ("  * [ ] <!-- repo-owned --> Indented star repo item", entry["section"]),
-        ("  - [ ] <!--repo-owned--> Tight indented marker", entry["section"]),
+    for test_line, section, expected_err in [
+        (line.replace("[" + entry["class"] + "]", "[invalid]", 1), entry["section"], "missing, invalid, or multiple class tags"),
+        (line.replace(entry["label"].split("[%")[0].strip(), "wrong label", 1), entry["section"], "label differs from catalog"),
+        (line, "wrong section", "section differs from catalog"),
+        (line.replace(entry["probe"], "", 1), entry["section"], "probe missing or differs from catalog"),
+        (line + " <!-- repo-owned -->", entry["section"], "cannot combine repo-owned and reconcile-id"),
+        (line + " <!--repo-owned-->", entry["section"], "cannot combine repo-owned and reconcile-id"),
+        ("- [ ] <!-- repo-owned --> " + re.sub(r"^- \[[ xX]\]\s*", "", line, count=1), entry["section"], "cannot combine repo-owned and reconcile-id"),
+        ("- [ ] <!-- repo-owned --> <!-- reconcile-id: repo-custom-001 --> Local item", entry["section"], "cannot combine repo-owned and reconcile-id"),
+        ("- [ ] Unmarked repo item", entry["section"], "checklist item has no catalog id"),
+        ("- [ ] <!-- repo-owned -->", entry["section"], "repo-owned checklist item is empty"),
+        ("- [ ] <!-- repo-owned --> <!-- repo-owned --> Duplicate marker", entry["section"], "duplicate repo-owned marker"),
+        ("- [ ] <!-- repo-owned --> <!--repo-owned--> Mixed duplicate marker", entry["section"], "duplicate repo-owned marker"),
+        ("- [ ] <!--repo-owned--> Tight marker", entry["section"], "non-canonical repo-owned marker spelling"),
+        (line + " <!-- reconcile-id: extra-001 -->", entry["section"], "duplicate reconcile-id marker"),
     ]:
-        try:
-            check(test_line, section)
-        except AssertionError:
-            pass
-        else:
-            raise AssertionError(f"invalid checklist fixture passed: {test_line}")
-    fixture.write_text("## " + entry["section"] + "\n\n<!-- repo-owned -->\n" + line + "\n")
-    try:
-        validate(fixture, source, subset=True)
-    except AssertionError:
-        pass
-    else:
-        raise AssertionError("standalone repo-owned marker passed")
-    # Root/template full-catalog mode must reject repo-owned items.
-    for bad_catalog in [
-        "\n".join(original) + "\n- [ ] <!-- repo-owned --> Disallowed in catalog\n",
-        "\n".join(original) + "\n  - [ ] <!-- repo-owned --> Disallowed indented in catalog\n",
-        "\n".join(original) + "\n  - [ ] <!-- repo-owned --> <!-- reconcile-id: repo-custom-001 --> Disallowed mixed indented in catalog\n",
-        "\n".join(
+        assert_fails(
+            "## " + section + "\n\n" + test_line + "\n",
+            expected_err,
+            f"invalid checklist fixture: {test_line}",
+        )
+    # Include a valid cataloged checkbox alongside each non-canonical row so
+    # validate() reaches marker rejection instead of failing 'assert rows'.
+    for bad_line, expected_err in [
+        ("  - [ ] <!-- repo-owned --> Indented repo item", "non-canonical repo-owned checkbox line is invalid"),
+        ("  - [ ] <!-- repo-owned --> <!-- reconcile-id: repo-custom-001 --> Indented mixed item", "non-canonical checkbox line cannot combine repo-owned and reconcile-id"),
+        ("  - [ ] <!-- reconcile-id: repo-custom-001 --> Indented reconcile-id item", "non-canonical checkbox line with reconcile-id is invalid"),
+        ("  * [ ] <!-- repo-owned --> Indented star repo item", "non-canonical repo-owned checkbox line is invalid"),
+        ("* [ ] <!-- repo-owned --> Column-0 star repo item", "non-canonical repo-owned checkbox line is invalid"),
+        ("  - [ ] <!--repo-owned--> Tight indented marker", "non-canonical repo-owned checkbox line is invalid"),
+        ("      extra <!--repo-owned-->", "non-canonical repo-owned marker outside subset checkbox"),
+        (f"  <!-- reconcile-id: {item_id} -->", "non-canonical reconcile-id marker outside status index or cataloged checkbox"),
+        ("<!-- reconcile-id: repo-custom-001 --> trailing", "non-canonical reconcile-id marker outside status index or cataloged checkbox"),
+        ("<!--reconcile-id: repo-custom-001-->", "non-canonical reconcile-id marker outside status index or cataloged checkbox"),
+    ]:
+        assert_fails(
+            "## " + entry["section"] + "\n\n" + line + "\n" + bad_line + "\n",
+            expected_err,
+            f"non-canonical fixture: {bad_line}",
+        )
+    assert_fails(
+        "## " + entry["section"] + "\n\n"
+        + line + "\n\n"
+        "- [ ] <!-- repo-owned --> Enable Cloudflare Terraform state\n"
+        "      <!-- reconcile-id: repo-custom-001 -->\n",
+        "non-canonical reconcile-id marker outside status index or cataloged checkbox",
+        "repo-owned item with indented reconcile-id continuation line",
+    )
+    assert_fails(
+        "## " + entry["section"] + "\n\n<!-- repo-owned -->\n" + line + "\n",
+        "standalone repo-owned marker is invalid",
+        "standalone repo-owned marker",
+    )
+    # Root/template full-catalog mode must reject repo-owned items. Strip any
+    # valid repo-owned items present in a generated repo's checklist so each
+    # fixture exercises its own appended defect rather than stopping early.
+    catalog_base = [doc_line for doc_line in original if not (is_item(doc_line) and REPO_OWNED_RE.search(doc_line))]
+    for bad_catalog, expected_err in [
+        ("\n".join(catalog_base) + "\n- [ ] <!-- repo-owned --> Disallowed in catalog\n", "repo-owned checklist items are not allowed in root/template catalogs"),
+        ("\n".join(catalog_base) + "\n  - [ ] <!-- repo-owned --> Disallowed indented in catalog\n", "non-canonical repo-owned checkbox line is invalid"),
+        ("\n".join(catalog_base) + "\n  - [ ] <!-- repo-owned --> <!-- reconcile-id: repo-custom-001 --> Disallowed mixed indented in catalog\n", "non-canonical checkbox line cannot combine repo-owned and reconcile-id"),
+        ("\n".join(catalog_base) + "\n      <!-- reconcile-id: repo-custom-001 -->\n", "non-canonical reconcile-id marker outside status index or cataloged checkbox"),
+        ("\n".join(
             (doc_line + " <!-- repo-owned -->") if doc_line == line else doc_line
-            for doc_line in original
-        ) + "\n",
+            for doc_line in catalog_base
+        ) + "\n", "cannot combine repo-owned and reconcile-id"),
+        ("\n".join(
+            (doc_line + " <!--repo-owned-->") if doc_line == line else doc_line
+            for doc_line in catalog_base
+        ) + "\n", "cannot combine repo-owned and reconcile-id"),
     ]:
-        fixture.write_text(bad_catalog)
-        try:
-            validate(fixture, source, subset=False)
-        except AssertionError:
-            pass
-        else:
-            raise AssertionError("repo-owned marker passed in full-catalog mode")
+        assert_fails(bad_catalog, expected_err, "invalid full-catalog fixture", subset_mode=False)
 ruleset_lines = [line for line in original if is_item(line) and any(
     "reconcile-id: " + item + " " in line for item in ruleset_writers)]
 if ruleset_lines:
