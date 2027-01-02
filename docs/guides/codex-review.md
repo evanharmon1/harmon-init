@@ -134,6 +134,11 @@ pinned `dev-flow-support` assets to the base branch. Its reader, the registry an
 `--focus` and can select one listed finder with `--finder`. Selecting an
 unlisted finder fails before any reviewer starts.
 
+For `--commit`, the governing revision is the merge base of the commit’s
+first parent and the default branch. This excludes the commit itself and
+earlier feature-branch edits. The task refuses a commit without a governing
+parent or when the pinned dispatcher would use a different registry.
+
 ```bash
 task challenge -- --finder codex-adversarial --focus "check rollback"
 task review -- --finder codex-verification --policy ~/policy.json
@@ -157,7 +162,9 @@ text. Without `--policy` they use the script defaults.
 `--policy <file>` supplies an already resolved JSON projection. The stage
 list comes from `stages` and model settings from `finder_models`. A relative
 path starts at the repository root for tasks. Keep the projection outside
-the worktree so it stays out of the review.
+the worktree so it stays out of the review. Public stage tasks with skills
+sync take one snapshot for all finders. An explicit agent envelope still
+requires that snapshot to match the run’s `policy.json` byte for byte.
 
 The dev-flow skills make the policy file and pass it; if you make one yourself,
 resolve it with the vendored reader from the merge base with the default branch,
