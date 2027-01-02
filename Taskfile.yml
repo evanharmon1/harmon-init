@@ -1150,14 +1150,16 @@ tasks:
   # automatic stop-time review for this repo + machine. See
   # docs/guides/codex-review.md for setup, mechanics, and the loop caps.
   review:
-    desc: "Second-model verification review of the current change (Codex; usage: task review -- [--finder <slug>] [--policy <file>] [--base <ref>|--uncommitted] [focus text])"
+    desc: "Second-model verification review of the current change (usage: task review -- [--finder <slug>] [--policy <file>] [--base <ref>|--uncommitted] [focus text])"
+    interactive: true
     cmds:
-      - task: review:codex
+      - ./scripts/run-stage-review.sh review {{.CLI_ARGS}}
 
   challenge:
-    desc: "Second-model adversarial review of the current change (Codex; usage: task challenge -- [--finder <slug>] [--policy <file>] [--base <ref>|--uncommitted] [focus text])"
+    desc: "Second-model adversarial review of the current change (usage: task challenge -- [--finder <slug>] [--policy <file>] [--base <ref>|--uncommitted] [focus text])"
+    interactive: true
     cmds:
-      - task: challenge:codex
+      - ./scripts/run-stage-review.sh challenge {{.CLI_ARGS}}
 
   review:codex:
     desc: "Codex verification review (usage: task review:codex -- [--finder <slug>] [--policy <file>] [--base <ref>|--uncommitted] [focus text])"

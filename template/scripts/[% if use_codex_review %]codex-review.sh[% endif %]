@@ -11,9 +11,9 @@
 # Usage: codex-review.sh <review|challenge> [--repo-root <path>] [--finder <slug>] [--policy <projection.json>] [--model <model>] [--reasoning <low|medium|high|xhigh|max|ultra>] [--profile standardize --release <release> --frozen-render <bundle>] [--base <ref>|--uncommitted|--commit <sha>] [focus text ...]
 #
 # --policy <projection.json> takes the model and reasoning effort from a resolved
-# policy (`devflow-policy.mjs resolve --registry … --json`). One finder runs per
-# stage (codex-adversarial for challenge, codex-verification for review), so
-# --finder accepts only that name. An explicit --model / --reasoning still wins,
+# policy (`devflow-policy.mjs resolve --registry … --json`). Direct calls accept
+# codex-adversarial for challenge and codex-verification for review. The stage
+# dispatcher can also bind a registry alias. An explicit --model or --reasoning wins,
 # and the defaults below apply where neither names a value. See
 # scripts/lib/finder-policy.sh.
 #
@@ -202,8 +202,16 @@ if [ -n "$finder_slug$policy_file" ]; then
     own_finder=codex-verification
     [ "$MODE" = review ] || own_finder=codex-adversarial
     if [ -n "$finder_slug" ] && [ "$finder_slug" != "$own_finder" ]; then
-        printf '%s\n' "--finder: this repository has no runner for finder '$finder_slug'; $MODE runs only $own_finder" >&2
-        exit 2
+        # Only the stage dispatcher supplies a base registry. A projection
+        # alone never authorizes an alias of the built-in Codex runner.
+        if [ -z "$policy_file" ] || [ -z "${STAGE_REVIEW_REGISTRY:-}" ] ||
+            ! jq -e --arg f "$finder_slug" --arg target "$MODE:codex" '
+                any(.finders[]; .slug == $f and (.kind // "cli") == "cli" and .invocation.target == $target)
+            ' "$STAGE_REVIEW_REGISTRY" >/dev/null; then
+            printf '%s\n' "--finder: this repository has no runner for finder '$finder_slug'; $MODE runs only $own_finder" >&2
+            exit 2
+        fi
+        own_finder="$finder_slug"
     fi
     fp_policy_file="$policy_file"
     fp_stage="$MODE"
@@ -270,7 +278,8 @@ review_scope_apply_profile
 # file are read from the review's BASE revision, never the working tree, so the
 # change under review cannot rewrite the instructions that review it: the merge
 # base for a branch-scoped review (explicit --base or the auto-detected union),
-# the parent for --commit, HEAD for --uncommitted. The policy reader is
+# the parent for direct --commit, HEAD for --uncommitted. Public commit
+# reviews also exclude earlier feature-branch edits. The policy reader is
 # materialized from that same revision — a branch editing the reader may not
 # choose how its own policy is read (AGENTS.md "Rigor and Strategy") — and a
 # reader that predates the table, or no reader at all, falls back to the
@@ -283,6 +292,24 @@ base:* | both:*)
     ;;
 commit:*)
     guidelines_rev="$review_commit_parent"
+    if [ -n "${STAGE_REVIEW_REGISTRY:-}" ] && [ -n "${STAGE_REVIEW_COMMIT_REV:-}" ] && [ -n "$policy_file" ]; then
+        # The stage value is an assertion, never an arbitrary reader revision.
+        # Re-derive authority from the actual commit parent and default branch.
+        default_ref="$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+        if [ -z "$default_ref" ]; then
+            for candidate in main master; do
+                if git rev-parse --verify --quiet "$candidate" >/dev/null; then
+                    default_ref="$candidate"
+                    break
+                fi
+            done
+        fi
+        if ! guidelines_rev="$(git merge-base "$default_ref" "$review_commit_parent")" ||
+            [ "$guidelines_rev" != "$STAGE_REVIEW_COMMIT_REV" ]; then
+            echo "cannot confirm the stage's governing commit for review guidelines" >&2
+            exit 2
+        fi
+    fi
     ;;
 worktree)
     guidelines_rev="$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"

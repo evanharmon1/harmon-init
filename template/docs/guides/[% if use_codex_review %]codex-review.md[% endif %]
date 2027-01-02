@@ -77,8 +77,8 @@ runs Codex locally. The rule and its reasons are in AGENTS.md
 
 | Command | What it does |
 |---|---|
-| `task challenge` (= `challenge:codex`) | Adversarial review — tries to break the change: architecture, authz bypasses, data-loss paths, unsafe rollback, races, hidden coupling, operational failure modes, needless complexity |
-| `task review` (= `review:codex`) | Verification checkpoint — double-checks implementation, consistency with repo conventions, error handling, and test coverage |
+| `task challenge` | Adversarial review — tries to break the change: architecture, authz bypasses, data-loss paths, unsafe rollback, races, hidden coupling, operational failure modes, needless complexity |
+| `task review` | Verification checkpoint — double-checks implementation, consistency with repo conventions, error handling, and test coverage |
 
 Both accept an explicit target and free-text focus after `--`:
 
@@ -125,25 +125,62 @@ byte-identical there, so there is nothing to warn about.
 
 ### Finder and policy flags
 
-The dev-flow skills name the reviewer and the run's resolved policy on each
-Codex review. Keep the policy file outside the worktree, so that it does not
-become part of the reviewed change:
+With skills sync enabled, `task challenge` and `task review` run the resolved
+stage list in order and print each finder name. Include `universal` in the
+categories in `.skills-sync.yaml`, run `task sync:skills` and commit the
+pinned `dev-flow-support` assets to the base branch. Its reader, the registry and
+`.devflow.toml` must be present at the merge base with the default branch
+(or the supplied `--base`). The tasks accept trailing focus text or
+`--focus` and can select one listed finder with `--finder`. Selecting an
+unlisted finder fails before any reviewer starts.
+
+Copilot and agent prompts include the repository guidelines. For
+`--uncommitted`, the guidelines table, file and default focus come from
+captured `HEAD`. Finder selection and the TOML parser still come from the
+merge base. Caller focus replaces the stage’s configured default focus and keeps
+the guidelines. The pinned CodeRabbit CLI cannot accept prompt instructions,
+so the task refuses a list containing that CLI when repository instructions
+would be omitted. Codex loads its own guidelines.
+
+Before any finder starts, the task checks that the whole list can review
+the selected scope. For automatic and `--uncommitted` reviews, the pinned
+non-Codex CLI combines tracked edits into one diff. If a path has both
+staged and unstaged edits, that diff can lose the staged version. Select
+the Codex finder alone or separate the edits. Multi-CLI worktree reviews
+also check staged, unstaged and untracked changes between passes.
+Committed-only reviews with `--base` or `--commit` ignore unrelated worktree edits.
+
+For `--commit`, the governing revision is the merge base of the commit’s
+first parent and the default branch. This excludes the commit itself and
+earlier feature-branch edits. The task refuses a commit without a governing
+parent or when the pinned dispatcher would use a different registry.
 
 ```bash
-task challenge -- --finder codex-adversarial --policy ~/policy.json
+task challenge -- --finder codex-adversarial --focus "check rollback"
 task review -- --finder codex-verification --policy ~/policy.json
 ```
 
-- `--policy <file>` reads a resolved policy: the JSON that the vendored
-  `dev-flow-support` policy reader prints. The run takes the model and effort
-  that file gives the finder for this stage (`finder_models`). A relative path is
-  read from the directory the script is called in; a task runs it in the
-  repository root.
-- `--finder <slug>` names the finder this run fills. This script runs one finder
-  per stage, `codex-adversarial` for `challenge` and `codex-verification` for
-  `review`, and `--finder` accepts only that name: this repository has no runner
-  for any other. `--policy` behaves the same with or without it. Without
-  `--policy`, `--finder` is only checked, and the defaults apply.
+A list containing an agent requires a clean local branch and a base that
+shares the default branch's merge base. Each agent gets a temporary record
+with the resolved policy, tier, captured head and finder slot. The task
+prints the candidate JSON before removing the record. To keep a candidate
+in an existing run, select one agent and pass its full `--envelope` arguments
+and run policy. Agent passes cannot review uncommitted work or a single
+commit. Use `--model` only for a single finder. If any selected finder is an
+agent, the task rejects `--reasoning` before starting any reviewer because
+policy sets the agent's effort.
+
+`task challenge:codex` and `task review:codex` always run Codex directly.
+Without skills sync the public tasks keep those same bindings. These direct
+calls accept only the stage's built-in Codex slug and take focus as trailing
+text. Without `--policy` they use the script defaults.
+
+`--policy <file>` supplies an already resolved JSON projection. The stage
+list comes from `stages` and model settings from `finder_models`. A relative
+path starts at the repository root for tasks. Keep the projection outside
+the worktree so it stays out of the review. Public stage tasks with skills
+sync take one snapshot for all finders. An explicit agent envelope still
+requires that snapshot to match the run’s `policy.json` byte for byte.
 
 The dev-flow skills make the policy file and pass it; if you make one yourself,
 resolve it with the vendored reader from the merge base with the default branch,
@@ -161,7 +198,7 @@ and where each value came from, before Codex starts:
 ==> codex-adversarial: model gpt-6.2-sol [default — ...]; reasoning effort high [default — ...]
 ```
 
-The run exits 2, before Codex starts, on a finder this script does not run, a
+The direct Codex script exits 2, before Codex starts, on a finder this script does not run, a
 finder the policy does not list for the stage, a finder the policy gives to
 another tool, a file that is missing, unreadable, or not a resolved policy, a
 policy the reader rejected (`cross_validation.errors`), a schema v3 policy, and
@@ -366,12 +403,14 @@ conventional file, the instructions are the built-in text alone, byte for byte
 **Both the table and the file are read from the review's base revision, never
 the working tree** — the merge base for a branch-scoped review (explicit
 `--base`, or the auto-detected union of commits and worktree), the commit's
-parent for `--commit`, `HEAD` for `--uncommitted`. A change therefore cannot
-rewrite the instructions that review it: editing `docs/review-guidelines.md`
-or `[review_guidelines]` on the branch takes effect for the *next* branch,
-once it has merged. The policy reader is materialized from the same revision
-(harmon-init's own reader in harmon-init; elsewhere the `dev-flow-support` copy,
-where that package is vendored), for the same reason. A reader that predates the table
+parent for direct Codex `--commit`, `HEAD` for `--uncommitted`. For a public
+stage with skills sync, `--commit` reads the guidelines and reader at the
+same governing revision as the finder list, derived from the first parent
+and the default branch. Committed guideline edits take effect immediately
+for `--uncommitted` and after merge for a new branch review. Codex materializes
+the policy reader from the same revision as the instructions. It uses
+harmon-init’s own reader here and the vendored `dev-flow-support` copy
+where available elsewhere. A reader that predates the table
 ignores it — the pinned harmon-devkit reader does until
 evanharmon1/harmon-devkit#1289 is released and pinned — and the finder then
 falls back to the conventional path at that revision, so the table can ship
@@ -956,9 +995,11 @@ Adjudicate it; never disable the gate to get past a BLOCK.
   history with `HEAD` (exit 2). It refuses on a dirty tree too, rather than
   quietly reviewing the worktree alone: which commits are missing is exactly
   what cannot be determined, and a partial review that exits 0 reads as a
-  clean pass. Fix the cached ref (`git remote set-head origin --auto`), name a
-  base with `--base <ref>`, or say the worktree really is the whole target
-  with `--uncommitted`.
+  clean pass. Fix the cached ref (`git remote set-head origin --auto`) or use
+  `--base <ref>` for a committed branch review. With skills sync enabled,
+  public tasks need a governing base even with `--policy` or `--uncommitted`.
+  Without one, use `task challenge:codex -- --uncommitted` or
+  `task review:codex -- --uncommitted` for a worktree-only Codex review.
 - **A captured log is enormous, and the verdict is buried** — the CLI logs
   some errors with the entire API response inlined, so one line can run to
   hundreds of kilobytes and a retry loop repeats it. `codex-review.sh` bounds
