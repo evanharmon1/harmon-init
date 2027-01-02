@@ -151,6 +151,7 @@ split. Matrix variants inherit their job's class. Pinned placement is an excepti
 | `security-audit-fix.yml` | `publish` | isolated | `CI_APP_PRIVATE_KEY` |
 | `snyk-scheduled.yml` | `scan` | isolated | `SNYK_TOKEN`; setup `cache: "false"` |
 | `claude-plan.yml` | `plan` | isolated | OAuth/App secrets and attacker-writable request bodies |
+| `claude-plan.yml` | `implement` | isolated | Reusable-workflow caller with no `runs-on`, inherits callee placement |
 | `claude-implement.yml` | `implement` | isolated | OAuth/App secrets and attacker-writable request bodies |
 | `claude-review.yml` | `review` | isolated | OAuth/App secrets and attacker-writable request bodies |
 | `claim-release.yml` | `on-issue-closed` | isolated | Parses attacker-writable claim bodies |

@@ -2180,7 +2180,7 @@ if [ "$profile" = "minimal" ]; then
         err "strict shared Renovate preset validation route is missing"
 fi
 # renovate: datasource=npm depName=renovate
-RENOVATE_VALIDATOR_VERSION=45.50.2
+RENOVATE_VALIDATOR_VERSION=45.60.0
 if [ "$validation_scope" = "renovate-config" ]; then
     if have npx; then
         run_quiet renovate-config-validator \
@@ -3476,7 +3476,464 @@ grep -q '^sandbox_mode = "read-only"$' .codex/agents/reviewer.toml ||
     err "Codex reviewer does not enforce its read-only contract"
 grep -q '^approval_policy = "never"$' .codex/agents/reviewer.toml ||
     err "Codex reviewer can escalate out of its read-only sandbox"
+# Review routing fixture. Use the pinned dispatcher and reader, with both
+# runner entry points stubbed before the first task invocation.
+test_review_routing() (
+    set -euo pipefail
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX
+    local fixture="$job_tmp/review-routing" assets=.claude/skills/dev-flow-support/assets
+    mkdir -p "$fixture/scripts" "$fixture/$assets/lib"
+    cp Taskfile.yml .devflow.toml agent-registry.json "$fixture/"
+    if [ -f taskfiles/foreman.yml ]; then
+        mkdir "$fixture/taskfiles"
+        cp taskfiles/foreman.yml "$fixture/taskfiles/"
+    fi
+    cp scripts/run-stage-review.sh "$fixture/scripts/"
+    cp scripts/codex-review.sh "$job_tmp/real-codex-review.sh"
+    mkdir "$fixture/scripts/lib" "$fixture/docs"
+    cp scripts/lib/{review-scope.sh,finder-policy.sh} "$fixture/scripts/lib/"
+    echo BASE_GUIDELINE >"$fixture/docs/review-guidelines.md"
+    cp "$repo_root/$assets/"{stage-review.sh,devflow-policy.mjs} "$fixture/$assets/"
+    cp "$repo_root/$assets/lib/"{review-scope.sh,finder-policy.sh,toml-lite.mjs} "$fixture/$assets/lib/"
+    mkdir "$fixture/$assets/schemas"
+    cp "$repo_root/$assets/validate-result-schemas.mjs" "$fixture/$assets/"
+    cp "$repo_root/$assets/schemas/result.challenger.schema.json" "$fixture/$assets/schemas/"
+    cd "$fixture"
+    export CALLS="$job_tmp/review-calls"
+    cat >scripts/codex-review.sh <<'STUB'
+#!/usr/bin/env bash
+set -eu
+# Record one line per call, including multiline repository instructions.
+printf '%s' "$*" | tr '\n' ' ' >>"$CALLS"
+echo >>"$CALLS"
+if [ -n "${COPY_POLICY:-}" ] || [ -n "${REWRITE_POLICY:-}" ]; then
+    if [ "$2" = --policy ]; then projection="$3"; else projection="$4"; fi
+    if [ -n "${COPY_POLICY:-}" ]; then
+        cp "$projection" "$COPY_POLICY"
+    else
+        cmp "$projection" "$REWRITE_POLICY.original"
+        echo '{}' >"$REWRITE_POLICY"
+    fi
+fi
+if [ "${2:-}" = copilot ] && [ "${FAIL_CLI:-}" = yes ]; then exit 7; fi
+if [ "$1" = challenge ] && [ "${2:-}" = --policy ]; then
+    case "${FINAL_CHANGE:-}" in
+    commit) git -c user.name=Fixture -c user.email=fixture@example.org commit -qm moved --allow-empty ;;
+    dirty) echo changed >>subject ;;
+    untracked) echo new >untracked ;;
+    base) git branch -f main HEAD ;;
+    esac
+fi
+if [ "$1" = review ]; then
+    case "${MOVE_REF:-}" in
+    index)
+        echo intermediate >subject
+        git add subject
+        echo change >subject
+        ;;
+    unstaged) echo drift >subject ;;
+    base) git branch -f main HEAD ;;
+    head) git -c user.name=Fixture -c user.email=fixture@example.org commit -qm moved --allow-empty ;;
+    esac
+fi
+if [ "${2:-}" = agent ]; then
+    TOOL=agent
+    . .claude/skills/dev-flow-support/assets/lib/finder-policy.sh
+    . .claude/skills/dev-flow-support/assets/lib/review-scope.sh
+    while [ "$#" -gt 0 ]; do
+        if review_envelope_flag "$@"; then
+            shift "$envelope_shift"
+            continue
+        fi
+        case "$1" in
+        --policy) policy="$2" ;;
+        --base) base="$2" ;;
+        esac
+        shift
+    done
+    if [ "$envelope_run_id" = explicit ]; then
+        [ "$policy" != "$envelope_record_dir/policy.json" ]
+        cmp "$policy" "$envelope_record_dir/policy.json"
+        exit
+    fi
+    # Only in this isolated stub, remove the checkout's harness after
+    # preflight to prove preparation uses the materialized registry.
+    if [ "${DROP_HARNESS:-}" = yes ]; then
+        git show HEAD:agent-registry.json | jq '.harnesses |= map(select(.slug != "claude-code"))' >agent-registry.json
+    fi
+    review_envelope_prepare challenge agent-a claude-code
+    if [ "${DROP_HARNESS:-}" = yes ]; then git restore agent-registry.json; fi
+    [ "$envelope_registry" = "$STAGE_REVIEW_REGISTRY" ]
+    git show main:agent-registry.json | cmp - "$envelope_registry"
+    revision="$(finder_agent_revision "$base")"
+    [ "$(finder_agent_file "$revision" prompts/a.md 32768)" = "Review this change" ]
+    resolve_review_scope --base "$base" >&2
+    review_envelope_bind_scope
+    record="$envelope_record_dir"
+    [ "$base" = "$(git rev-parse main)" ]
+    [ "$envelope_slot" = agent-a ]
+    [ "$policy" = "$record/policy.json" ]
+    jq -e --arg t "$envelope_tier" '.finder_models.challenge[] | select(.finder=="agent-a") | .tier == $t' "$policy" >/dev/null
+    mkdir "$record/candidates"
+    echo '{"payload":"stub result"}' >"$record/candidates/result.json"
+    echo "$record/candidates/result.json"
+fi
+STUB
+    chmod +x scripts/codex-review.sh
+    cp scripts/codex-review.sh "$assets/finder-review.sh"
+    git init -q -b main
+    git config core.excludesFile /dev/null
+    git config commit.gpgsign false
+    git add .
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+    for stage in challenge review; do
+        slug=codex-adversarial
+        [ "$stage" != review ] || slug=codex-verification
+        : >"$CALLS"
+        task "$stage" -- --focus "check scope"
+        grep -q "^$stage .*--finder $slug check scope$" "$CALLS"
+        [ "$(wc -l <"$CALLS")" -eq 1 ]
+        task "$stage:codex" -- direct
+        grep -qx "$stage direct" "$CALLS"
+    done
+    jq '.finders += [.finders[0], .finders[1]] |
+        .finders[-2] |= (.slug="extra" | .invocation.target="challenge:copilot") |
+        .finders[-1] |= (.slug="second" | .invocation.target="review:copilot") |
+        .finders += [(.finders[1] | .slug="unused"), {slug:"agent-a",kind:"agent",role:"challenger",stages:["challenge"],
+                      harness:"claude-code",family:"claude",prompt_file:"prompts/a.md"}]' \
+        agent-registry.json >updated.json
+    mv updated.json agent-registry.json
+    sed -e 's/^finders = \["codex-adversarial"\]/finders = ["extra", "agent-a", "codex-adversarial"]/' \
+        -e 's/^finders = \["codex-verification"\]/finders = ["codex-verification", "second"]/' \
+        .devflow.toml >updated.toml
+    sed -e 's/^challenge_focus *=.*/challenge_focus = "CHALLENGE_DEFAULT"/' \
+        -e 's/^review_focus *=.*/review_focus = "REVIEW_DEFAULT"/' updated.toml >.devflow.toml
+    mv updated.toml "$job_tmp/previous.toml"
+    mkdir prompts
+    echo "Review this change" >prompts/a.md
+    git add prompts/a.md
+    # The actual pinned prompt builder runs only against fixture binaries.
+    cp "$repo_root/$assets/finder-review.sh" "$assets/"
+    cp "$repo_root/$assets/lib/readonly-sandbox.sh" "$assets/lib/"
+    cp -R "$repo_root/$assets/lib/review-instructions" "$assets/lib/"
+    git add "$assets/lib"
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qam prompts
+    (
+        git checkout -qb prompt-test
+        echo BRANCH_GUIDELINE >docs/review-guidelines.md
+        git -c user.name=Fixture -c user.email=fixture@example.org commit -qam subject
+        export FINDER_REVIEW_COPILOT_BIN="$job_tmp/copilot-stub" FINDER_REVIEW_COPILOT_CONFIG_DIR="$job_tmp/empty"
+        cat >"$FINDER_REVIEW_COPILOT_BIN" <<'COPILOT'
+#!/bin/sh
+for arg do :; done
+printf '%s\n' "$arg"
+COPILOT
+        chmod +x "$FINDER_REVIEW_COPILOT_BIN"
+        task review -- --finder second --base main >"$job_tmp/copilot"
+        grep -q 'Repository review guidelines at' "$job_tmp/copilot"
+        grep -q 'Configured review focus: REVIEW_DEFAULT' "$job_tmp/copilot"
+        task review -- --finder second --base main --focus "caller focus" >"$job_tmp/copilot"
+        grep -qx BASE_GUIDELINE "$job_tmp/copilot"
+        grep -qx 'Caller focus: caller focus' "$job_tmp/copilot"
+        ! grep -q 'REVIEW_DEFAULT' "$job_tmp/copilot" || exit 1
+
+        # Stop at the harness boundary after checking the assembled agent
+        # prompt. The stub never returns a candidate or uses a real login.
+        mkdir "$job_tmp/harness" "$job_tmp/home"
+        cat >"$job_tmp/harness/claude" <<'CLAUDE'
+#!/bin/sh
+for arg do :; done
+case "$arg" in
+*"Review this change"*"Repository review guidelines at "*"BASE_GUIDELINE"*"Configured challenge focus: CHALLENGE_DEFAULT"*)
+    echo STUB_AGENT_PROMPT_OK >&2 ;;
+*) echo STUB_AGENT_UNEXPECTED_PROMPT >&2 ;;
+esac
+exit 1
+CLAUDE
+        chmod +x "$job_tmp/harness/claude"
+        export PATH="$job_tmp/harness:$PATH" HOME="$job_tmp/home"
+        . "$assets/lib/finder-policy.sh"
+        PATH="$(finder_trusted_path "$PWD")"
+        [ "$(command -v claude)" = "$job_tmp/harness/claude" ]
+        if ./scripts/run-stage-review.sh challenge --finder agent-a >"$job_tmp/agent" 2>&1; then exit 1; fi
+        # Honor the real runner's checks, in order, on its trusted PATH.
+        if [ "${FOREMAN_DEVCONTAINER:-}" = bot ]; then
+            grep -q 'the bot profile turns permission checks off' "$job_tmp/agent"
+            ! grep -q STUB_AGENT_ "$job_tmp/agent" || exit 1
+        elif ! command -v timeout >/dev/null && ! command -v gtimeout >/dev/null; then
+            grep -q 'neither timeout nor gtimeout is installed to bound the run' "$job_tmp/agent"
+            ! grep -q STUB_AGENT_ "$job_tmp/agent" || exit 1
+            required timeout "agent prompt check"
+        else
+            grep -q STUB_AGENT_PROMPT_OK "$job_tmp/agent"
+        fi
+
+        # HEAD supplies instructions for uncommitted work, never executable
+        # parser code or finder selection. The worktree has a third version.
+        sed -e 's/REVIEW_DEFAULT/HEAD_FOCUS/' -e 's|docs/review-guidelines.md|docs/head.md|' \
+            -e 's/"codex-verification", "second"/"codex-verification"/' .devflow.toml >updated.toml
+        mv updated.toml .devflow.toml
+        echo HEAD_GUIDELINE >docs/head.md
+        echo 'throw new Error("HEAD parser ran")' >"$assets/lib/toml-lite.mjs"
+        git add docs/head.md
+        git -c user.name=Fixture -c user.email=fixture@example.org commit -qam instructions
+        echo DIRTY_GUIDELINE >docs/head.md
+        task review -- --finder second --uncommitted >"$job_tmp/copilot"
+        grep -qx HEAD_GUIDELINE "$job_tmp/copilot"
+        grep -qx 'Configured review focus: HEAD_FOCUS' "$job_tmp/copilot"
+        git restore docs/head.md
+        git checkout -q main
+    )
+    cp scripts/codex-review.sh "$assets/finder-review.sh"
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qam multi
+    : >"$CALLS"
+    git checkout -qb feature
+    echo change >subject
+    git add subject
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qm change
+    if ./scripts/run-stage-review.sh challenge --reasoning high 2>"$job_tmp/refusal"; then
+        exit 1
+    fi
+    grep -q -- '--reasoning' "$job_tmp/refusal"
+    [ ! -s "$CALLS" ]
+    # Even a CLI listed before an agent must not start on an incompatible
+    # base. Check both a different merge base and no default branch.
+    if ./scripts/run-stage-review.sh challenge --base HEAD 2>"$job_tmp/refusal"; then exit 1; fi
+    grep -q 'not the default branch' "$job_tmp/refusal"
+    git branch -m main alternate
+    if ./scripts/run-stage-review.sh challenge --base alternate 2>"$job_tmp/refusal"; then exit 1; fi
+    grep -q 'no default-branch ref is available' "$job_tmp/refusal"
+    git branch -m alternate main
+    [ ! -s "$CALLS" ]
+    DROP_HARNESS=yes COPY_POLICY="$job_tmp/policy.json" task challenge -- inspect >"$job_tmp/results"
+    grep -q 'stub result' "$job_tmp/results"
+    task review -- --focus inspect
+    sed -E 's/ --policy .*//; s/$/ ran/' "$CALLS" >"$job_tmp/order"
+    printf '%s ran\n' 'challenge copilot' 'challenge agent' challenge review 'review copilot' | diff - "$job_tmp/order"
+    [ "$(grep -c ' inspect$' "$CALLS")" -eq 5 ]
+    : >"$CALLS"
+    # Regenerating the input during the first CLI cannot change later passes.
+    cp "$job_tmp/policy.json" "$job_tmp/input.original"
+    cp "$job_tmp/policy.json" "$job_tmp/input"
+    REWRITE_POLICY="$job_tmp/input" ./scripts/run-stage-review.sh challenge --policy "$job_tmp/input" >"$job_tmp/results"
+    grep -qx '{}' "$job_tmp/input"
+    grep -q '^challenge agent .*BASE_GUIDELINE.*Configured challenge focus: CHALLENGE_DEFAULT' "$CALLS"
+    ! grep -q '^challenge --policy .*BASE_GUIDELINE' "$CALLS" || exit 1
+    [ "$(wc -l <"$CALLS")" -eq 3 ]
+    : >"$CALLS"
+    # A failed CLI must not skip the later agent or lose its exit status.
+    status=0
+    FAIL_CLI=yes ./scripts/run-stage-review.sh challenge >"$job_tmp/failed" || status=$?
+    [ "$status" = 7 ]
+    grep -q 'stub result' "$job_tmp/failed"
+    [ "$(wc -l <"$CALLS")" -eq 3 ]
+    : >"$CALLS"
+    task review -- --finder second --focus selected
+    grep -q '^review copilot .*--finder second .* selected$' "$CALLS"
+    local main_sha feature_sha
+    main_sha="$(git rev-parse main)"
+    git config status.showUntrackedFiles no
+    for change in commit dirty untracked base; do
+        if FINAL_CHANGE="$change" ./scripts/run-stage-review.sh challenge >"$job_tmp/results" 2>"$job_tmp/refusal"; then
+            echo "accepted $change during the final finder" >&2
+            exit 1
+        fi
+        grep -q 'codex-adversarial' "$job_tmp/refusal"
+        case "$change" in
+        commit) grep -q 'review HEAD changed' "$job_tmp/refusal" ;;
+        base)
+            grep -q 'default review base changed' "$job_tmp/refusal"
+            git branch -f main "$main_sha"
+            ;;
+        dirty | untracked)
+            grep -q 'clean checkout' "$job_tmp/refusal"
+            echo change >subject
+            if [ -f untracked ]; then mv untracked "$job_tmp/untracked"; fi
+            ;;
+        esac
+    done
+    : >"$CALLS"
+    # Stable staged content can disappear from a combined diff. Refuse
+    # before the first Codex call, including when disk matches HEAD.
+    echo intermediate >subject
+    git add subject
+    for contents in change other; do
+        echo "$contents" >subject
+        if ./scripts/run-stage-review.sh review 2>"$job_tmp/refusal"; then exit 1; fi
+        grep -q 'staged and unstaged' "$job_tmp/refusal"
+        if ./scripts/run-stage-review.sh review --finder second --uncommitted 2>"$job_tmp/refusal"; then exit 1; fi
+        grep -q 'staged and unstaged' "$job_tmp/refusal"
+        [ ! -s "$CALLS" ]
+    done
+    task review -- --finder codex-verification --uncommitted
+    [ "$(wc -l <"$CALLS")" -eq 1 ]
+    # Staged and unstaged edits on distinct paths are both representable.
+    git restore subject
+    echo unrelated >>docs/review-guidelines.md
+    task review -- --finder second --uncommitted
+    [ "$(wc -l <"$CALLS")" -eq 2 ]
+    git restore --source=HEAD --staged --worktree subject docs/review-guidelines.md
+    # On a representable initial scope, drift during a finder still fails.
+    for change in index unstaged; do
+        : >"$CALLS"
+        if MOVE_REF="$change" ./scripts/run-stage-review.sh review 2>"$job_tmp/refusal"; then exit 1; fi
+        grep -q 'worktree or index changed' "$job_tmp/refusal"
+        [ "$(wc -l <"$CALLS")" -eq 1 ]
+        git restore --source=HEAD --staged --worktree subject
+    done
+    for flag in --base --commit; do
+        : >"$CALLS"
+        target=main
+        [ "$flag" != --commit ] || target=HEAD
+        MOVE_REF=unstaged ./scripts/run-stage-review.sh review "$flag" "$target"
+        [ "$(wc -l <"$CALLS")" -eq 2 ]
+        git restore subject
+    done
+    # CLI-only scopes keep their original shape, with explicit refs pinned.
+    feature_sha="$(git rev-parse HEAD)"
+    task review -- --finder second --base main
+    grep -q -- "--base $main_sha " "$CALLS"
+    task review -- --finder second --commit feature
+    grep -q -- "--commit $feature_sha " "$CALLS"
+    : >"$CALLS"
+    task review -- --finder second --uncommitted
+    grep -q -- '--uncommitted ' "$CALLS"
+    ! grep -q -- '--base' "$CALLS" || exit 1
+    : >"$CALLS"
+    if MOVE_REF=unstaged ./scripts/run-stage-review.sh review --uncommitted 2>"$job_tmp/refusal"; then exit 1; fi
+    grep -q 'worktree or index changed' "$job_tmp/refusal"
+    git restore subject
+    if MOVE_REF=base ./scripts/run-stage-review.sh review --finder second 2>"$job_tmp/refusal"; then exit 1; fi
+    grep -q 'default review base changed' "$job_tmp/refusal"
+    ! grep -q -- '--base' "$CALLS" || exit 1
+    git branch -f main "$main_sha"
+    if MOVE_REF=head ./scripts/run-stage-review.sh review --finder second --base main 2>"$job_tmp/refusal"; then exit 1; fi
+    grep -q 'review HEAD changed' "$job_tmp/refusal"
+
+    task challenge -- --finder agent-a --policy "$job_tmp/policy.json" --envelope --run-id explicit --record-dir "$job_tmp" --base main
+    grep -q "^challenge agent .*--finder agent-a --envelope --run-id explicit --record-dir .* --base $main_sha .*BASE_GUIDELINE" "$CALLS"
+
+    # Equivalent JSON with different bytes cannot replace the record policy.
+    printf '\n' >>"$job_tmp/input.original"
+    if ./scripts/run-stage-review.sh challenge --finder agent-a --policy "$job_tmp/input.original" \
+        --envelope --run-id explicit --record-dir "$job_tmp" --base main >"$job_tmp/results" 2>&1; then
+        exit 1
+    fi
+    grep -q 'agent-a exited 1' "$job_tmp/results"
+
+    # A change only to the new launcher blocks either type of agent pass.
+    echo '# changed' >>scripts/run-stage-review.sh
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qam launcher
+    : >"$CALLS"
+    for mode in automatic explicit; do
+        set -- challenge --finder agent-a
+        if [ "$mode" = explicit ]; then set -- "$@" --envelope --run-id explicit --base main; fi
+        if ./scripts/run-stage-review.sh "$@" 2>"$job_tmp/refusal"; then exit 1; fi
+        grep -q 'unavailable:.*scripts/run-stage-review.sh' "$job_tmp/refusal"
+    done
+    [ ! -s "$CALLS" ]
+    git show main:scripts/run-stage-review.sh >scripts/run-stage-review.sh
+
+    # The pinned agent scope check must refuse the whole mixed list before
+    # the first CLI. Restore each path so it is the only governing change.
+    local governing
+    for governing in .devflow.toml Taskfile.yml "$assets/devflow-policy.mjs"; do
+        echo >>"$governing"
+        git -c user.name=Fixture -c user.email=fixture@example.org commit -qam governing
+        if ./scripts/run-stage-review.sh challenge 2>"$job_tmp/refusal"; then exit 1; fi
+        grep -Fq "unavailable: the captured range edits $governing" "$job_tmp/refusal"
+        [ ! -s "$CALLS" ]
+        git show "main:$governing" >"$governing"
+    done
+    jq '.harnesses |= map(select(.slug != "claude-code"))' agent-registry.json >updated.json
+    mv updated.json agent-registry.json
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qam registry
+    if ./scripts/run-stage-review.sh challenge 2>"$job_tmp/refusal"; then exit 1; fi
+    grep -q 'unavailable: the captured range edits agent-registry.json' "$job_tmp/refusal"
+    [ ! -s "$CALLS" ]
+    # A branch cannot opt in a new finder or supply the reader that approves it.
+    echo 'import {writeFileSync} from "node:fs"; writeFileSync(process.env.READER_MARKER, "loaded"); console.log("{}")' >"$assets/devflow-policy.mjs"
+    echo BRANCH_GUIDELINE >docs/review-guidelines.md
+    echo 'invalid policy' >.devflow.toml
+    echo '{}' >agent-registry.json
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qam governance
+    task review -- --finder second --focus trusted
+    grep -q ' trusted$' "$CALLS"
+    if task review -- --finder unused; then
+        echo "accepted an unlisted registered finder" >&2
+        exit 1
+    fi
+    [ "$(wc -l <"$CALLS")" -eq 1 ]
+
+    # Earlier feature commits cannot govern a later single-commit review.
+    echo followup >>subject
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qam followup
+    task review -- --commit HEAD --finder second feature-scope
+    grep -q ' feature-scope$' "$CALLS"
+
+    # Exercise the actual Codex script. Only its binary is a stand-in.
+    (
+        mkdir "$job_tmp/bin"
+        export PATH="$job_tmp/bin:$PATH" READER_MARKER="$job_tmp/reader-loaded"
+        export CODEX_HOME="$job_tmp/home" CODEX_REVIEW_TEST_ROOT="$job_tmp" PROMPT="$job_tmp/prompt"
+        cat >"$job_tmp/bin/codex" <<'CODEX'
+#!/usr/bin/env bash
+if [ "$*" = "exec review --help" ]; then echo '  --effort <LEVEL>'; exit 0; fi
+cat >"$PROMPT"
+CODEX
+        chmod +x "$job_tmp/bin/codex"
+        [ "$(command -v codex)" = "$job_tmp/bin/codex" ]
+        cp "$job_tmp/real-codex-review.sh" scripts/codex-review.sh
+        git replace HEAD HEAD^
+        task review -- --commit HEAD --finder codex-verification
+        grep -q BASE_GUIDELINE "$PROMPT"
+        grep -q '^+followup' "$PROMPT"
+        [ ! -e "$READER_MARKER" ]
+        git replace -d HEAD
+        # An external assertion cannot select a different reader revision.
+        if STAGE_REVIEW_REGISTRY=agent-registry.json STAGE_REVIEW_COMMIT_REV="$(git rev-parse HEAD^)" \
+            ./scripts/codex-review.sh review --commit HEAD --policy "$job_tmp/policy.json" 2>"$job_tmp/refusal"; then
+            exit 1
+        fi
+        grep -q 'cannot confirm the stage' "$job_tmp/refusal"
+        [ ! -e "$READER_MARKER" ]
+        # A direct call keeps the first-parent rule.
+        task review:codex -- --commit HEAD
+        grep -q BRANCH_GUIDELINE "$PROMPT"
+        [ -f "$READER_MARKER" ]
+        git restore scripts/codex-review.sh
+    )
+
+    # A commit already on main cannot supply its own reader or policy.
+    git checkout -q main
+    echo 'throw new Error("reviewed reader loaded")' >"$assets/devflow-policy.mjs"
+    echo 'invalid policy' >.devflow.toml
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qam merged
+    task review -- --commit HEAD --finder second merged-scope
+    grep -q ' merged-scope$' "$CALLS"
+    # The dispatcher reads the merged commit's registry even with --policy.
+    echo '{}' >agent-registry.json
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qam changed-registry
+    : >"$CALLS"
+    if ./scripts/run-stage-review.sh review --commit HEAD --policy "$job_tmp/policy.json" 2>"$job_tmp/refusal"; then exit 1; fi
+    grep -q 'different agent-registry.json' "$job_tmp/refusal"
+    [ ! -s "$CALLS" ]
+
+    git branch -m main develop
+    if ./scripts/run-stage-review.sh review --uncommitted 2>"$job_tmp/refusal"; then exit 1; fi
+    grep -q 'task review:codex -- --uncommitted' "$job_tmp/refusal"
+    task review:codex -- --uncommitted
+    grep -qx 'review --uncommitted' "$CALLS"
+    mv "$assets" "$job_tmp/missing-assets"
+    if ./scripts/run-stage-review.sh review 2>"$job_tmp/refusal"; then exit 1; fi
+    for hint in universal .skills-sync.yaml sync:skills 'merge base' challenge:codex review:codex; do
+        grep -Fq "$hint" "$job_tmp/refusal"
+    done
+)
+# End review routing fixture.
 if [ "$profile" = "full" ] || [ "$profile" = "meta" ]; then
+    [ -x scripts/run-stage-review.sh ] || err "missing review dispatcher wrapper"
+    test_review_routing
     [ -x scripts/codex-review.sh ] || err "scripts/codex-review.sh missing or not executable (use_codex_review=true)"
     [ -x scripts/codex-gate.sh ] || err "scripts/codex-gate.sh missing or not executable (use_codex_review=true)"
     [ -x scripts/test-codex-review.sh ] || err "scripts/test-codex-review.sh missing or not executable (use_codex_review=true)"
@@ -3507,6 +3964,7 @@ if [ "$profile" = "full" ] || [ "$profile" = "meta" ]; then
             err "required CI does not run test:remote-codex-policy (use_codex_review=true)"
     fi
 else
+    [ ! -f scripts/run-stage-review.sh ] || err "review wrapper rendered with use_codex_review off"
     [ ! -f scripts/codex-review.sh ] || err "scripts/codex-review.sh rendered but use_codex_review is off"
     [ ! -f scripts/codex-gate.sh ] || err "scripts/codex-gate.sh rendered but use_codex_review is off"
     [ ! -f docs/guides/codex-review.md ] || err "docs/guides/codex-review.md rendered but use_codex_review is off"

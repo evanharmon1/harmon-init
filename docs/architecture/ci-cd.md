@@ -122,6 +122,15 @@ scheduling only.
   and runner loss, a force-cancel, or the job cap firing can strand the label
   with no cleanup at all. A stranded `claim:claude` blocks further `plan` and
   `implement` mentions on that target until someone removes it by hand.
+  To plan and implement in one run, an authorized sender posts a new **issue**
+  comment containing only `@claude` followed by one space and `chain`. PRs and
+  reviews cannot start the chain. The plan job posts the final plan as a
+  separate issue comment and checks that GitHub returned the same text and a
+  comment ID. Only after publication and claim release succeed does the
+  implementation workflow take a fresh claim and use that exact plan, even
+  if someone later edits the comment. A missing plan, failed post or new
+  competing claim stops the chain. Each stage keeps its own budget and
+  optional zero-usage retry. Use `plan` alone to inspect the plan first.
   `claude-implement` opens a **draft** PR as its normal deliverable and never
   promotes it: it cannot complete the readiness gate, so the handoff belongs to
   a shepherd session.

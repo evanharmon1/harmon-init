@@ -1321,11 +1321,16 @@ if grep -q '^  sync:devkit-release:' Taskfile.yml; then
     assert_streams_live sync:devkit-release scripts/sync-devkit-release.sh 'run v1.2.3' v1.2.3
 fi
 if [ -e scripts/codex-review.sh ]; then
-    # The names people type. Each one only calls its :codex task.
-    # The flags the dev-flow skills pass must reach the script too.
+    # Stand in for the public entry point in each render. Explicit Codex
+    # targets always stream from the Codex script, even with skills sync.
+    review_entry=scripts/codex-review.sh
+    if grep -q '^  sync:skills:' Taskfile.yml; then
+        review_entry=scripts/run-stage-review.sh
+    fi
     for t in review challenge; do
-        assert_streams_live "$t" scripts/codex-review.sh "$t --base main --finder codex-x --policy p.json" \
+        assert_streams_live "$t" "$review_entry" "$t --base main --finder codex-x --policy p.json" \
             --base main --finder codex-x --policy p.json
+        assert_streams_live "$t:codex" scripts/codex-review.sh "$t --uncommitted inspect" --uncommitted inspect
     done
 fi
 

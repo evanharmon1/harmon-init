@@ -199,4 +199,112 @@ mkdir "$scratch/repo"
     git show-ref --verify --quiet refs/heads/claude/default || fail 'empty output removed the current branch'
     [ "$(git branch --show-current)" = claude/default ] || fail 'empty output changed checkout'
 )
+
+# Workflow chaining and plan publication. Exercise the real publication step
+# against stub Claude transcripts and a GitHub stand-in. Keep these runnable
+# in generated repos without a YAML toolchain.
+plan_workflow=.github/workflows/claude-plan.yml
+implement_workflow=.github/workflows/claude-implement.yml
+mention=@claude
+workflow_has() {
+    grep -Fq "$2" "$1" || fail "$1 missing $2"
+}
+for workflow in "$plan_workflow" "$implement_workflow"; do
+    command_name=${workflow##*claude-}
+    command_name=${command_name%.yml}
+    for source in comment review; do
+        workflow_has "$workflow" "contains(github.event.$source.body, '$mention $command_name')"
+    done
+    workflow_has "$workflow" "github.event_name == 'issue_comment'"
+    workflow_has "$workflow" '!github.event.issue.pull_request'
+    workflow_has "$workflow" "github.event.comment.body == '$mention chain'"
+    [ "$(grep -Fc "&& '$mention chain' || '$mention $command_name'" "$workflow")" = 2 ] ||
+        fail "$command_name primary and retry must recognize both commands"
+    # Reusing the workflow must still pass the token-free sender check.
+    awk '/^      - name: Verify sender is authorized/ { found=1 }
+        found && /^        run: / { body=1; next }
+        body && /^      [^ ]/ { exit }
+        body { print substr($0, 11) }' "$workflow" >"$scratch/sender.sh"
+    [ -s "$scratch/sender.sh" ] || fail "missing $command_name sender check"
+    if SENDER=unauthorized.invalid bash -e "$scratch/sender.sh" >/dev/null; then
+        fail "$command_name accepted an unauthorized sender"
+    fi
+done
+workflow_has "$plan_workflow" 'needs: plan'
+workflow_has "$plan_workflow" "if: needs.plan.result == 'success' && github.event.comment.body == '$mention chain'"
+workflow_has "$plan_workflow" 'uses: ./.github/workflows/claude-implement.yml'
+workflow_has "$plan_workflow" "published_plan: \${{ steps.publish.outputs.plan }}"
+workflow_has "$plan_workflow" "published_plan: \${{ fromJSON(needs.plan.outputs.published_plan) }}"
+workflow_has "$implement_workflow" "&& inputs.published_plan != ''"
+[ "$(grep -Fc "            \${{ inputs.published_plan }}" "$implement_workflow")" = 2 ] ||
+    fail 'both implementation prompts must receive the published snapshot'
+awk '/Require the last Claude attempt to succeed/ { gate=1 }
+    gate && /^        id: publish$/ { found=1 }
+    found && /^        run: / { body=1; next }
+    body && /^      [^ ]/ { exit }
+    body { print substr($0, 11) }' "$plan_workflow" >"$scratch/publish.sh"
+workflow_has "$plan_workflow" "if: success() && env.CHAIN == 'true'"
+[ -s "$scratch/publish.sh" ] || fail 'publication must follow the final success check'
+
+cat >"$scratch/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+[ "$#" = 6 ] && [ "$1 $2 $3 $4 $5" = "api -X POST repos/owner/repo/issues/42/comments --input" ] || exit 64
+cp "$6" "$COMMENT_CAPTURE"
+case "$RESPONSE" in
+    rejected) exit 1 ;;
+    missing) echo '{}' ;;
+    changed) echo '{"id":7,"body":"different plan"}' ;;
+    accepted) jq '. + {id:7}' "$6" ;;
+esac
+STUB
+export RUNNER_TEMP="$scratch" PRIMARY_FILE="$EXECUTION_FILE" ALTERNATE_FILE="$scratch/alternate.json"
+export PRIMARY_ARCHIVED=true ALTERNATE_OUTCOME=skipped
+
+publish_case() {
+    local response=$1 expected=$2 status=0
+    : >"$GITHUB_OUTPUT"
+    rm -f "$COMMENT_CAPTURE"
+    RESPONSE="$response" bash -e "$scratch/publish.sh" >"$scratch/log" 2>&1 || status=$?
+    if [ "$expected" = blocked ]; then
+        [ "$status" != 0 ] && [ ! -s "$GITHUB_OUTPUT" ] || fail "$response produced a handoff"
+        return
+    fi
+    [ "$status" = 0 ] || fail 'publication failed'
+    [ "$(wc -l <"$GITHUB_OUTPUT")" -eq 1 ] || fail 'plan escaped the output line'
+    [ "$(cat "$GITHUB_OUTPUT")" = "plan=$(jq -acn --arg text "$expected" '$text')" ] || fail 'wrong plan output'
+    jq -e --arg text "$expected" '. == {body:$text}' "$COMMENT_CAPTURE" >/dev/null ||
+        fail 'implementation did not receive exactly the posted plan'
+}
+
+plan_fixture() {
+    jq -n --arg plan "$1" '[{type:"result", subtype:"success", is_error:false, result:$plan}]' >"$2"
+}
+primary_plan=$'## Implementation plan\n1. Change task-runner docs.\nplan=forged\n2. Test "quotes" and `code`.'
+alternate_plan=$'## Implementation plan\nUse the alternate result.'
+plan_fixture "$primary_plan" "$PRIMARY_FILE"
+ARCHIVE_EXECUTION=true run false false success true
+publish_case accepted "$primary_plan"
+for response in rejected missing changed; do
+    publish_case "$response" blocked
+done
+ALTERNATE_OUTCOME=success
+publish_case accepted blocked # Never reuse the archived primary.
+plan_fixture "$alternate_plan" "$ALTERNATE_FILE"
+publish_case accepted "$alternate_plan"
+ALTERNATE_OUTCOME=skipped
+PRIMARY_ARCHIVED=false # Trusted helper unavailable, primary only.
+plan_fixture "$primary_plan" "$PRIMARY_FILE"
+publish_case accepted "$primary_plan"
+for invalid in '' 'Posted a plan' $'## Implementation plan\n  ' "$primary_plan $REDACT_PRIMARY"; do
+    plan_fixture "$invalid" "$PRIMARY_FILE"
+    publish_case accepted blocked
+    [ ! -e "$COMMENT_CAPTURE" ] || fail 'invalid plan posted to the issue'
+done
+plan_fixture "$primary_plan" "$PRIMARY_FILE"
+jq '. + [.[0] + {is_error:true}]' "$PRIMARY_FILE" >"$PRIMARY_FILE.primary"
+PRIMARY_ARCHIVED=true
+publish_case accepted blocked
+[ ! -e "$COMMENT_CAPTURE" ] || fail 'a prior success masked the final error'
+echo 'PASS: issue-only chain, publication failures and exact plan handoff'
 echo 'Claude workflow result: all cases passed'

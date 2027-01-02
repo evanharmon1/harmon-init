@@ -3,8 +3,8 @@ run-name: ${{ github.actor }} is running Claude Plan
 # Requires: CLAUDE_CODE_OAUTH_TOKEN secret, plus the CI GitHub App
 # (CI_APP_CLIENT_ID variable + CI_APP_PRIVATE_KEY secret). See docs/CHECKLIST.md
 # and docs/architecture/security.md.
-# Mention-only: an explicit `@claude plan` comment or review from an
-# authorized sender is the ONLY way this workflow starts work. There is no
+# Mention-only: an explicit `@claude plan` comment or review, or an exact
+# `@claude chain` issue comment, from an authorized sender. There is no
 # label trigger and no `issues: [opened, assigned]` trigger — a label or an
 # assignment carries no actor the sender allowlist can check on every path.
 on:
@@ -23,7 +23,13 @@ jobs:
     if: >-
       ([% for s in _members %]github.event.sender.login == '[[ s ]]'[% if not loop.last %] || [% endif %][% endfor %]) &&
       (contains(github.event.comment.body, '@claude plan') ||
-       contains(github.event.review.body, '@claude plan'))
+       contains(github.event.review.body, '@claude plan') ||
+       (github.event_name == 'issue_comment' && github.event.issue.number &&
+        !github.event.issue.pull_request && github.event.comment.body == '@claude chain'))
+    env:
+      CHAIN: ${{ github.event.comment.body == '@claude chain' }}
+    outputs:
+      published_plan: ${{ steps.publish.outputs.plan }}
     # Isolated placement never inherits CI_RUNS_ON or a self-hosted default.
     # Override only with a disposable-host pool, encoded as JSON.
     runs-on: ${{ fromJSON(vars.ISOLATED_RUNS_ON || '"ubuntu-latest"') }}
@@ -282,7 +288,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ steps.app-token.outputs.token }}
-          trigger_phrase: "@claude plan"
+          trigger_phrase: ${{ env.CHAIN == 'true' && '@claude chain' || '@claude plan' }}
           track_progress: true
           base_branch: main
           branch_prefix: claude/
@@ -297,7 +303,9 @@ jobs:
           # the runaway guards.
           claude_args: "--model opus --effort xhigh --max-budget-usd 40 --disallowedTools Edit Write Bash --max-turns 120"
           prompt: |
-            Post the plan as a comment. Do not write code or modify files.
+            ${{ env.CHAIN == 'true' && 'Return the complete plan as your final answer, starting with the heading "## Implementation plan" on its own line. The workflow will post it.' ||
+                'Post the plan as a comment.' }}
+            Do not write code or modify files.
             Focus on the specific task described in the triggering comment or
             issue. Cite relevant files and existing patterns in the repo.
       - name: Inspect Claude primary result
@@ -351,7 +359,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}
           github_token: ${{ steps.app-token.outputs.token }}
-          trigger_phrase: "@claude plan"
+          trigger_phrase: ${{ env.CHAIN == 'true' && '@claude chain' || '@claude plan' }}
           track_progress: true
           base_branch: main
           branch_prefix: claude/
@@ -366,7 +374,9 @@ jobs:
           # the runaway guards.
           claude_args: "--model opus --effort xhigh --max-budget-usd 40 --disallowedTools Edit Write Bash --max-turns 120"
           prompt: |
-            Post the plan as a comment. Do not write code or modify files.
+            ${{ env.CHAIN == 'true' && 'Return the complete plan as your final answer, starting with the heading "## Implementation plan" on its own line. The workflow will post it.' ||
+                'Post the plan as a comment.' }}
+            Do not write code or modify files.
             Focus on the specific task described in the triggering comment or
             issue. Cite relevant files and existing patterns in the repo.
       - name: Inspect Claude alternate result
@@ -411,6 +421,57 @@ jobs:
             steps.claude-primary-result.outputs.failed) == 'false') }}
         timeout-minutes: 2
         run: test "$LAST_SUCCESS" = true
+      # Publish a separate issue comment. Progress comments can be updated by
+      # the next action and a successful action alone does not prove delivery.
+      - name: Publish the plan to the issue
+        id: publish
+        if: success() && env.CHAIN == 'true'
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET: ${{ github.event.issue.number }}
+          PRIMARY_FILE: ${{ steps.claude-primary.outputs.execution_file }}
+          PRIMARY_ARCHIVED: ${{ steps.claude-primary-result.outputs.available }}
+          ALTERNATE_OUTCOME: ${{ steps.claude-alternate.outcome }}
+          ALTERNATE_FILE: ${{ steps.claude-alternate.outputs.execution_file }}
+          REDACT_PRIMARY: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          REDACT_ALT: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}
+          REDACT_APP_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          # The helper retires the primary transcript even on success. Never
+          # fall back to it if the alternate ran without producing a file.
+          execution=$PRIMARY_FILE
+          if [ "$ALTERNATE_OUTCOME" = success ]; then
+            execution=$ALTERNATE_FILE
+          elif [ "$PRIMARY_ARCHIVED" = true ]; then
+            execution=$PRIMARY_FILE.primary
+          fi
+          test -n "$execution" && test -f "$execution" || exit 1
+          request="$RUNNER_TEMP/issue-plan.json"
+          jq -cse '
+            select(length == 1 and (.[0] | type == "array"))
+            | [.[0][] | select(type == "object" and .type == "result")] | last
+            | select(.subtype == "success" and .is_error == false)
+            | .result | select(type == "string" and test("^## Implementation plan\\r?\\n\\s*\\S"))
+            | . as $plan
+            | select(all([env.REDACT_PRIMARY, env.REDACT_ALT, env.REDACT_APP_TOKEN, env.GH_TOKEN][];
+                . == null or . == "" or (. as $secret | $plan | contains($secret) | not)))
+            | select(test("\\bsk-[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+") | not)
+            | {body: .}
+          ' "$execution" > "$request" || {
+            echo "::error::Missing or unsafe final plan. Implementation will not start."
+            exit 1
+          }
+          gh api -X POST "repos/$GH_REPO/issues/$TARGET/comments" --input "$request" > "$RUNNER_TEMP/published.json"
+          # Encode the confirmed text as one output line, even for multiline
+          # Markdown. Pass the snapshot directly, never a mutable comment lookup.
+          plan=$(jq -acse --slurpfile request "$request" '
+            select(length == 1) | .[0]
+            | select((.id | type == "number" and . > 0) and .body == $request[0].body)
+            | .body
+          ' "$RUNNER_TEMP/published.json")
+          printf 'plan=%s\n' "$plan" >> "$GITHUB_OUTPUT"
       # Release the claim on EVERY terminal path — success, failure, step
       # timeout, and cancellation alike — so a spent run never leaves a stale
       # claim behind. Gated on this run having ACQUIRED the claim: a claim that
@@ -450,3 +511,21 @@ jobs:
           done
           echo "::error::could not release claim:claude from #$TARGET — the marker is still on it: $result"
           exit 1
+
+  # The planning job keeps read-only contents access. The implementation
+  # job takes its own claim after publication and successful claim release.
+  implement:
+    needs: plan
+    if: needs.plan.result == 'success' && github.event.comment.body == '@claude chain'
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+    uses: ./.github/workflows/claude-implement.yml
+    with:
+      published_plan: ${{ fromJSON(needs.plan.outputs.published_plan) }}
+    secrets:
+      CI_APP_PRIVATE_KEY: ${{ secrets.CI_APP_PRIVATE_KEY }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      CLAUDE_CODE_OAUTH_TOKEN_2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}
