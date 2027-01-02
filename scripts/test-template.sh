@@ -3507,7 +3507,15 @@ if [ "$1" = challenge ] && [ "${2:-}" = --policy ]; then
     dirty) echo changed >>subject ;;
     esac
 fi
+if [ "$1" = review ]; then
+    case "${MOVE_REF:-}" in
+    base) git branch -f main HEAD ;;
+    head) git -c user.name=Fixture -c user.email=fixture@example.org commit -qm moved --allow-empty ;;
+    esac
+fi
 if [ "${2:-}" = agent ]; then
+    TOOL=agent
+    . .claude/skills/dev-flow-support/assets/lib/finder-policy.sh
     . .claude/skills/dev-flow-support/assets/lib/review-scope.sh
     while [ "$#" -gt 0 ]; do
         if review_envelope_flag "$@"; then
@@ -3522,6 +3530,10 @@ if [ "${2:-}" = agent ]; then
     done
     [ "$envelope_run_id" != explicit ] || exit 0
     review_envelope_prepare challenge agent-a claude-code
+    revision="$(finder_agent_revision "$base")"
+    [ "$(finder_agent_file "$revision" prompts/a.md 32768)" = "Review this change" ]
+    resolve_review_scope --base "$base" >&2
+    review_envelope_bind_scope
     record="$envelope_record_dir"
     [ "$base" = "$(git rev-parse main)" ]
     [ "$envelope_slot" = agent-a ]
@@ -3558,14 +3570,14 @@ STUB
         -e 's/^finders = \["codex-verification"\]/finders = ["codex-verification", "second"]/' \
         .devflow.toml >updated.toml
     mv updated.toml .devflow.toml
+    mkdir prompts
+    echo "Review this change" >prompts/a.md
+    git add prompts/a.md
     git -c user.name=Fixture -c user.email=fixture@example.org commit -qam multi
     : >"$CALLS"
     git checkout -qb feature
-    # Only the governing registry still knows the agent's producer harness.
-    jq '.harnesses |= map(select(.slug != "claude-code"))' agent-registry.json >updated.json
-    mv updated.json agent-registry.json
     echo change >subject
-    git add subject agent-registry.json
+    git add subject
     git -c user.name=Fixture -c user.email=fixture@example.org commit -qm change
     if ./scripts/run-stage-review.sh challenge --reasoning high 2>"$job_tmp/refusal"; then
         exit 1
@@ -3598,6 +3610,50 @@ STUB
     done
     echo change >subject
     : >"$CALLS"
+    # CLI-only scopes keep their original shape, with explicit refs pinned.
+    local main_sha feature_sha
+    main_sha="$(git rev-parse main)"
+    feature_sha="$(git rev-parse HEAD)"
+    task review -- --finder second --base main
+    grep -q -- "--base $main_sha$" "$CALLS"
+    task review -- --finder second --commit feature
+    grep -q -- "--commit $feature_sha$" "$CALLS"
+    : >"$CALLS"
+    task review -- --finder second --uncommitted
+    grep -q -- '--uncommitted$' "$CALLS"
+    ! grep -q -- '--base' "$CALLS" || exit 1
+    : >"$CALLS"
+    if MOVE_REF=base ./scripts/run-stage-review.sh review --finder second 2>"$job_tmp/refusal"; then exit 1; fi
+    grep -q 'default review base changed' "$job_tmp/refusal"
+    ! grep -q -- '--base' "$CALLS" || exit 1
+    git branch -f main "$main_sha"
+    if MOVE_REF=head ./scripts/run-stage-review.sh review --finder second --base main 2>"$job_tmp/refusal"; then exit 1; fi
+    grep -q 'review HEAD changed' "$job_tmp/refusal"
+
+    task challenge -- --finder agent-a --envelope --run-id explicit --base main
+    grep -q "^challenge agent .*--finder agent-a --envelope --run-id explicit --base $main_sha$" "$CALLS"
+
+    # A change only to the new launcher blocks either type of agent pass.
+    echo '# changed' >>scripts/run-stage-review.sh
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qam launcher
+    : >"$CALLS"
+    for mode in automatic explicit; do
+        set -- challenge --finder agent-a
+        if [ "$mode" = explicit ]; then set -- "$@" --envelope --run-id explicit --base main; fi
+        if ./scripts/run-stage-review.sh "$@" 2>"$job_tmp/refusal"; then exit 1; fi
+        grep -q 'unavailable:.*scripts/run-stage-review.sh' "$job_tmp/refusal"
+    done
+    [ ! -s "$CALLS" ]
+    git show main:scripts/run-stage-review.sh >scripts/run-stage-review.sh
+
+    # Preparation must find the harness at the base, then the real scope
+    # helper must refuse this range because it changes the registry.
+    jq '.harnesses |= map(select(.slug != "claude-code"))' agent-registry.json >updated.json
+    mv updated.json agent-registry.json
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qam registry
+    if ./scripts/run-stage-review.sh challenge --finder agent-a 2>"$job_tmp/refusal"; then exit 1; fi
+    grep -q 'unavailable: the captured range edits agent-registry.json' "$job_tmp/refusal"
+    : >"$CALLS"
     # A branch cannot opt in a new finder or supply the reader that approves it.
     echo 'throw new Error("branch reader loaded")' >"$assets/devflow-policy.mjs"
     echo 'invalid policy' >.devflow.toml
@@ -3611,8 +3667,11 @@ STUB
     fi
     [ "$(wc -l <"$CALLS")" -eq 1 ]
 
-    task challenge -- --finder agent-a --envelope --run-id explicit --base main
-    grep -q '^challenge agent .*--finder agent-a --envelope --run-id explicit --base main$' "$CALLS"
+    git branch -m main develop
+    if ./scripts/run-stage-review.sh review --uncommitted 2>"$job_tmp/refusal"; then exit 1; fi
+    grep -q 'task review:codex -- --uncommitted' "$job_tmp/refusal"
+    task review:codex -- --uncommitted
+    grep -qx 'review --uncommitted' "$CALLS"
     mv "$assets" "$job_tmp/missing-assets"
     if ./scripts/run-stage-review.sh review 2>"$job_tmp/refusal"; then exit 1; fi
     for hint in universal .skills-sync.yaml sync:skills 'merge base' challenge:codex review:codex; do

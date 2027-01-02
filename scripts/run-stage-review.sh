@@ -24,12 +24,12 @@ esac
 
 repo=.
 envelope=false
-branch_scope=true
+scope=auto
 model=
 reasoning=
 metadata=
 base=
-anchor=HEAD
+commit_ref=
 policy=
 finder=
 args=("$stage")
@@ -52,7 +52,8 @@ while [ "$#" -gt 0 ]; do
             continue
             ;;
         --base)
-            [ -z "$base" ] || die "give --base only once"
+            [ "$scope" = auto ] || die "choose one review scope"
+            scope=base
             base="$2"
             shift 2
             continue
@@ -61,8 +62,11 @@ while [ "$#" -gt 0 ]; do
         --reasoning) reasoning="$2" ;;
         --run-id | --head | --stage | --round | --slot | --tier | --record-dir | --registry) metadata="$1" ;;
         --commit)
-            anchor="$2"
-            branch_scope=false
+            [ "$scope" = auto ] || die "choose one review scope"
+            scope=commit
+            commit_ref="$2"
+            shift 2
+            continue
             ;;
         --repo-root) repo="$2" ;;
         --focus) [[ "$2" != -* ]] || die "focus must not start with a flag" ;;
@@ -75,7 +79,8 @@ while [ "$#" -gt 0 ]; do
         args+=("$1"); shift
         ;;
     --uncommitted)
-        branch_scope=false
+        [ "$scope" = auto ] || die "choose one review scope"
+        scope=uncommitted
         args+=("$1"); shift
         ;;
     -*) die "unknown flag $1" ;;
@@ -90,9 +95,35 @@ done
 # shellcheck source=/dev/null
 . "$assets/lib/review-scope.sh"
 g() { GIT_NO_REPLACE_OBJECTS=1 git -C "$repo" "$@"; }
-head_sha="$(g rev-parse --verify HEAD)"
-default_base="${base:-$(cd "$repo" && review_default_base)}"
-rev="$(g merge-base "$default_base" "$anchor")" || die "cannot resolve the review base"
+resolve_commit() {
+    g rev-parse --verify --quiet --end-of-options "$1^{commit}"
+}
+head_sha="$(resolve_commit HEAD)"
+anchor="$head_sha"
+if [ "$scope" = commit ]; then
+    anchor="$(resolve_commit "$commit_ref")" || die "cannot resolve commit $commit_ref"
+    args+=(--commit "$anchor")
+fi
+base_ref="${base:-$(cd "$repo" && review_default_base)}"
+[ -n "$base_ref" ] || die "no default review base. For worktree-only Codex review use task $stage:codex -- --uncommitted"
+base_sha="$(resolve_commit "$base_ref")" || die "cannot resolve the review base. For worktree-only Codex review use task $stage:codex -- --uncommitted"
+rev="$(g merge-base "$base_sha" "$anchor")" || die "cannot resolve the review base"
+# The runner receives a SHA, so only this layer knows the upstream name.
+if [ -n "$base" ]; then
+    (cd "$repo" && warn_if_base_stale "$base")
+fi
+
+# Auto scope includes uncommitted work. Adding --base would drop it, and
+# commit/worktree scopes cannot take --base. Check the implicit ref around
+# dispatch instead, including when the stage has only one finder.
+check_revision() {
+    [ "$(resolve_commit HEAD)" = "$head_sha" ] || die "review HEAD changed during dispatch"
+    if [ -z "$base" ]; then
+        local current
+        current="$(cd "$repo" && review_default_base)"
+        [ -n "$current" ] && [ "$(resolve_commit "$current")" = "$base_sha" ] || die "default review base changed during dispatch"
+    fi
+}
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 read_base() {
@@ -152,14 +183,27 @@ done
 # dispatcher checks aliases, but does not pass --finder-registry to Codex.
 export STAGE_REVIEW_REGISTRY="$registry"
 dispatcher="$assets/stage-review.sh"
+if [ "${#agents[@]}" -gt 0 ]; then
+    [ "$scope" = auto ] || [ "$scope" = base ] || die "agent finders require a branch review"
+    # The pinned scope helper protects the legacy launchers. This entry
+    # point also governs both automatic and caller-owned agent envelopes.
+    if ! g diff --quiet --no-ext-diff "$rev" "$head_sha" -- scripts/run-stage-review.sh ||
+        ! g diff --quiet --no-ext-diff "$head_sha" -- scripts/run-stage-review.sh; then
+        echo "unavailable: an agent cannot review a change to scripts/run-stage-review.sh" >&2
+        exit 1
+    fi
+fi
 if "$envelope" || [ "${#agents[@]}" = 0 ]; then
-    [ -z "$base" ] || args+=(--base "$base")
+    [ -z "$base" ] || args+=(--base "$base_sha")
     [ -z "$finder" ] || args+=(--finder "$finder")
-    "$dispatcher" "${args[@]}" --policy "$policy"
-    exit
+    check_revision
+    status=0
+    "$dispatcher" "${args[@]}" --policy "$policy" || status=$?
+    check_revision
+    exit "$status"
 fi
 
-"$branch_scope" && [ "$repo" = . ] || die "agent finders require a local branch review"
+[ "$repo" = . ] || die "agent finders require a local branch review"
 args+=(--base "$rev")
 for slug in "${agents[@]}"; do
     record="$scratch/agent-$slug"
