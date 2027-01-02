@@ -3556,7 +3556,15 @@ if [ "${2:-}" = agent ]; then
         cmp "$policy" "$envelope_record_dir/policy.json"
         exit
     fi
+    # Only in this isolated stub, remove the checkout's harness after
+    # preflight to prove preparation uses the materialized registry.
+    if [ "${DROP_HARNESS:-}" = yes ]; then
+        git show HEAD:agent-registry.json | jq '.harnesses |= map(select(.slug != "claude-code"))' >agent-registry.json
+    fi
     review_envelope_prepare challenge agent-a claude-code
+    if [ "${DROP_HARNESS:-}" = yes ]; then git restore agent-registry.json; fi
+    [ "$envelope_registry" = "$STAGE_REVIEW_REGISTRY" ]
+    git show main:agent-registry.json | cmp - "$envelope_registry"
     revision="$(finder_agent_revision "$base")"
     [ "$(finder_agent_file "$revision" prompts/a.md 32768)" = "Review this change" ]
     resolve_review_scope --base "$base" >&2
@@ -3638,6 +3646,7 @@ for arg do :; done
 case "$arg" in
 *"Review this change"*"Repository review guidelines at "*"BASE_GUIDELINE"*"Configured challenge focus: CHALLENGE_DEFAULT"*)
     echo STUB_AGENT_PROMPT_OK >&2 ;;
+*) echo STUB_AGENT_UNEXPECTED_PROMPT >&2 ;;
 esac
 exit 1
 CLAUDE
@@ -3647,7 +3656,17 @@ CLAUDE
         PATH="$(finder_trusted_path "$PWD")"
         [ "$(command -v claude)" = "$job_tmp/harness/claude" ]
         if ./scripts/run-stage-review.sh challenge --finder agent-a >"$job_tmp/agent" 2>&1; then exit 1; fi
-        grep -q STUB_AGENT_PROMPT_OK "$job_tmp/agent"
+        # Honor the real runner's checks, in order, on its trusted PATH.
+        if [ "${FOREMAN_DEVCONTAINER:-}" = bot ]; then
+            grep -q 'the bot profile turns permission checks off' "$job_tmp/agent"
+            ! grep -q STUB_AGENT_ "$job_tmp/agent" || exit 1
+        elif ! command -v timeout >/dev/null && ! command -v gtimeout >/dev/null; then
+            grep -q 'neither timeout nor gtimeout is installed to bound the run' "$job_tmp/agent"
+            ! grep -q STUB_AGENT_ "$job_tmp/agent" || exit 1
+            required timeout "agent prompt check"
+        else
+            grep -q STUB_AGENT_PROMPT_OK "$job_tmp/agent"
+        fi
 
         # HEAD supplies instructions for uncommitted work, never executable
         # parser code or finder selection. The worktree has a third version.
@@ -3680,13 +3699,13 @@ CLAUDE
     # Even a CLI listed before an agent must not start on an incompatible
     # base. Check both a different merge base and no default branch.
     if ./scripts/run-stage-review.sh challenge --base HEAD 2>"$job_tmp/refusal"; then exit 1; fi
-    grep -q 'require the default branch merge base' "$job_tmp/refusal"
+    grep -q 'not the default branch' "$job_tmp/refusal"
     git branch -m main alternate
     if ./scripts/run-stage-review.sh challenge --base alternate 2>"$job_tmp/refusal"; then exit 1; fi
-    grep -q 'require a default branch' "$job_tmp/refusal"
+    grep -q 'no default-branch ref is available' "$job_tmp/refusal"
     git branch -m alternate main
     [ ! -s "$CALLS" ]
-    COPY_POLICY="$job_tmp/policy.json" task challenge -- inspect >"$job_tmp/results"
+    DROP_HARNESS=yes COPY_POLICY="$job_tmp/policy.json" task challenge -- inspect >"$job_tmp/results"
     grep -q 'stub result' "$job_tmp/results"
     task review -- --focus inspect
     sed -E 's/ --policy .*//; s/$/ ran/' "$CALLS" >"$job_tmp/order"
@@ -3815,14 +3834,23 @@ CLAUDE
     [ ! -s "$CALLS" ]
     git show main:scripts/run-stage-review.sh >scripts/run-stage-review.sh
 
-    # Preparation must find the harness at the base, then the real scope
-    # helper must refuse this range because it changes the registry.
+    # The pinned agent scope check must refuse the whole mixed list before
+    # the first CLI. Restore each path so it is the only governing change.
+    local governing
+    for governing in .devflow.toml Taskfile.yml "$assets/devflow-policy.mjs"; do
+        echo >>"$governing"
+        git -c user.name=Fixture -c user.email=fixture@example.org commit -qam governing
+        if ./scripts/run-stage-review.sh challenge 2>"$job_tmp/refusal"; then exit 1; fi
+        grep -Fq "unavailable: the captured range edits $governing" "$job_tmp/refusal"
+        [ ! -s "$CALLS" ]
+        git show "main:$governing" >"$governing"
+    done
     jq '.harnesses |= map(select(.slug != "claude-code"))' agent-registry.json >updated.json
     mv updated.json agent-registry.json
     git -c user.name=Fixture -c user.email=fixture@example.org commit -qam registry
-    if ./scripts/run-stage-review.sh challenge --finder agent-a 2>"$job_tmp/refusal"; then exit 1; fi
+    if ./scripts/run-stage-review.sh challenge 2>"$job_tmp/refusal"; then exit 1; fi
     grep -q 'unavailable: the captured range edits agent-registry.json' "$job_tmp/refusal"
-    : >"$CALLS"
+    [ ! -s "$CALLS" ]
     # A branch cannot opt in a new finder or supply the reader that approves it.
     echo 'import {writeFileSync} from "node:fs"; writeFileSync(process.env.READER_MARKER, "loaded"); console.log("{}")' >"$assets/devflow-policy.mjs"
     echo BRANCH_GUIDELINE >docs/review-guidelines.md
