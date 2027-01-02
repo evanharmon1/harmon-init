@@ -8,6 +8,39 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.33.0](https://github.com/evanharmon1/harmon-init/compare/v5.32.1...v5.33.0) (2027-01-01)
+
+
+### Features
+
+* check external links in Astro CI ([aadf253](https://github.com/evanharmon1/harmon-init/commit/aadf253c1dd882a52fde01cc07f1706dafad52bf))
+* **devcontainer:** persist and prune tool caches per profile ([4a9c1f1](https://github.com/evanharmon1/harmon-init/commit/4a9c1f1de10bc7a9e78f1567d5902a188e888859)), refs [#1251](https://github.com/evanharmon1/harmon-init/issues/1251)
+* show Terraform plans in a sticky pull request comment ([889723a](https://github.com/evanharmon1/harmon-init/commit/889723a7d063ee7e5058b0777732d1357b230ea9))
+* **vscode:** ship profile-aware tasks and debug configurations ([39612eb](https://github.com/evanharmon1/harmon-init/commit/39612eb5eda3a226a5979f7dc7b0edcd62633927)), refs [#1260](https://github.com/evanharmon1/harmon-init/issues/1260)
+* **worktree:** reserve separate Convex ports for sibling worktrees ([1d8593c](https://github.com/evanharmon1/harmon-init/commit/1d8593ce6d8426d9a7ace994d719385e1884e149)), refs [#1104](https://github.com/evanharmon1/harmon-init/issues/1104)
+
+
+### Bug Fixes
+
+* **devcontainer:** clarify browser dependencies and isolate mount tests ([892426e](https://github.com/evanharmon1/harmon-init/commit/892426ed999e9c50d9a5b282ffc2dc6c02144bdd)), refs [#1251](https://github.com/evanharmon1/harmon-init/issues/1251)
+* **devcontainer:** preserve offline Chromium and stable cache volumes ([20f64fe](https://github.com/evanharmon1/harmon-init/commit/20f64fec6b80703e164cf956b10d4b219255bdd4)), refs [#1251](https://github.com/evanharmon1/harmon-init/issues/1251)
+* **devcontainer:** remove browser path shortcut and bound cache pruning ([639bb94](https://github.com/evanharmon1/harmon-init/commit/639bb941c92d8c20b64b810ebefec1f8a641dfca)), refs [#1251](https://github.com/evanharmon1/harmon-init/issues/1251)
+* exercise Astro link failures and document HTTPS port exclusions ([0011cd1](https://github.com/evanharmon1/harmon-init/commit/0011cd18d0331bc0ff7cedf085380c8a0fe7d904))
+* guard Astro link tests and clarify offline coverage ([09618d8](https://github.com/evanharmon1/harmon-init/commit/09618d80950dbded5db583b9b6012224a8a70db3))
+* prevent moved bases from failing Terraform no-op PRs ([ee8bb6c](https://github.com/evanharmon1/harmon-init/commit/ee8bb6c31dabe111b9efa56207f12d332dd2f2bb))
+* reject stale Terraform plans and verify comment retirement ([451ebbc](https://github.com/evanharmon1/harmon-init/commit/451ebbcbd118414fc293266f6921c004f911c3ec))
+* **worktree:** bind pending Convex ports to checkout lifetime ([0cc9abc](https://github.com/evanharmon1/harmon-init/commit/0cc9abc09758a799fef7dad9b9e9d59bb53ed4fc)), refs [#1104](https://github.com/evanharmon1/harmon-init/issues/1104)
+* **worktree:** defer Convex startup until ports are reserved ([c3eb844](https://github.com/evanharmon1/harmon-init/commit/c3eb844a2d87baab68192f80a8d1b724f16fe48f)), refs [#1104](https://github.com/evanharmon1/harmon-init/issues/1104)
+* **worktree:** discover pending Convex ports from package-only refs ([edb2b35](https://github.com/evanharmon1/harmon-init/commit/edb2b356590b23975b1308162862c1856080786a)), refs [#1104](https://github.com/evanharmon1/harmon-init/issues/1104)
+* **worktree:** honor Convex deployment selection before startup ([afc3b8f](https://github.com/evanharmon1/harmon-init/commit/afc3b8fd4f080e5407ca53c87bbeb6ddfc3ce2cc)), refs [#1104](https://github.com/evanharmon1/harmon-init/issues/1104)
+* **worktree:** isolate legacy Convex state and honor anonymous opt-outs ([aab242e](https://github.com/evanharmon1/harmon-init/commit/aab242ee29fe34aedcd7de228811d18d8ad53a28)), refs [#1104](https://github.com/evanharmon1/harmon-init/issues/1104)
+* **worktree:** keep reservations with their owning checkout during installs ([8e99a80](https://github.com/evanharmon1/harmon-init/commit/8e99a80b9c771da6566da6045e2f85584e210c47)), refs [#1104](https://github.com/evanharmon1/harmon-init/issues/1104)
+* **worktree:** prefer the target Convex CLI for sandbox setup ([8644e6e](https://github.com/evanharmon1/harmon-init/commit/8644e6eae76e95e800a89a4286bf5d1ae10e11fb)), refs [#1104](https://github.com/evanharmon1/harmon-init/issues/1104)
+* **worktree:** preserve named Convex selections and quoted dotenv values ([7cfbdfb](https://github.com/evanharmon1/harmon-init/commit/7cfbdfb834bde5ebe3931f249af0e769e44b89be)), refs [#1104](https://github.com/evanharmon1/harmon-init/issues/1104)
+* **worktree:** skip Convex pushes and track pending ports across moves ([edc9181](https://github.com/evanharmon1/harmon-init/commit/edc9181d251c2aefed569aeb5b304f72fb38e2ff)), refs [#1104](https://github.com/evanharmon1/harmon-init/issues/1104)
+* **worktree:** synchronize Git setup in parallel port tests ([8eb57ec](https://github.com/evanharmon1/harmon-init/commit/8eb57ecf01979920eec5132f68c9dfd38129eae6))
+* **worktree:** validate one Convex reservation through the last hook ([90c455a](https://github.com/evanharmon1/harmon-init/commit/90c455a1b629b43e963d4c32c6a7729573c88b6d)), refs [#1104](https://github.com/evanharmon1/harmon-init/issues/1104)
+
 ## [5.32.1](https://github.com/evanharmon1/harmon-init/compare/v5.32.0...v5.32.1) (2026-12-31)
 
 
