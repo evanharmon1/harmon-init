@@ -970,9 +970,11 @@ Adjudicate it; never disable the gate to get past a BLOCK.
   history with `HEAD` (exit 2). It refuses on a dirty tree too, rather than
   quietly reviewing the worktree alone: which commits are missing is exactly
   what cannot be determined, and a partial review that exits 0 reads as a
-  clean pass. Fix the cached ref (`git remote set-head origin --auto`), name a
-  base with `--base <ref>`, or say the worktree really is the whole target
-  with `--uncommitted`.
+  clean pass. Fix the cached ref (`git remote set-head origin --auto`) or use
+  `--base <ref>` for a committed branch review. With skills sync enabled,
+  public tasks need a governing base even with `--policy` or `--uncommitted`.
+  Without one, use `task challenge:codex -- --uncommitted` or
+  `task review:codex -- --uncommitted` for a worktree-only Codex review.
 - **A captured log is enormous, and the verdict is buried** — the CLI logs
   some errors with the entire API response inlined, so one line can run to
   hundreds of kilobytes and a retry loop repeats it. `codex-review.sh` bounds
