@@ -3491,6 +3491,9 @@ test_review_routing() (
     cp scripts/run-stage-review.sh "$fixture/scripts/"
     cp "$repo_root/$assets/"{stage-review.sh,devflow-policy.mjs} "$fixture/$assets/"
     cp "$repo_root/$assets/lib/"{review-scope.sh,finder-policy.sh,toml-lite.mjs} "$fixture/$assets/lib/"
+    mkdir "$fixture/$assets/schemas"
+    cp "$repo_root/$assets/validate-result-schemas.mjs" "$fixture/$assets/"
+    cp "$repo_root/$assets/schemas/result.challenger.schema.json" "$fixture/$assets/schemas/"
     cd "$fixture"
     export CALLS="$job_tmp/review-calls"
     cat >scripts/codex-review.sh <<'STUB'
@@ -3498,27 +3501,32 @@ test_review_routing() (
 set -eu
 echo "$*" >>"$CALLS"
 if [ "${2:-}" = copilot ] && [ "${FAIL_CLI:-}" = yes ]; then exit 7; fi
+if [ "$1" = challenge ] && [ "${2:-}" = --policy ]; then
+    case "${FINAL_CHANGE:-}" in
+    commit) git -c user.name=Fixture -c user.email=fixture@example.org commit -qm moved --allow-empty ;;
+    dirty) echo changed >>subject ;;
+    esac
+fi
 if [ "${2:-}" = agent ]; then
+    . .claude/skills/dev-flow-support/assets/lib/review-scope.sh
     while [ "$#" -gt 0 ]; do
+        if review_envelope_flag "$@"; then
+            shift "$envelope_shift"
+            continue
+        fi
         case "$1" in
-        --record-dir) record="$2" ;;
-        --run-id) run="$2" ;;
-        --head) head="$2" ;;
-        --tier) tier="$2" ;;
         --policy) policy="$2" ;;
         --base) base="$2" ;;
-        --stage) stage="$2" ;;
-        --slot) slot="$2" ;;
         esac
         shift
     done
-    [ "$run" != explicit ] || exit 0
-    [ "$head" = "$(git rev-parse HEAD)" ]
+    [ "$envelope_run_id" != explicit ] || exit 0
+    review_envelope_prepare challenge agent-a claude-code
+    record="$envelope_record_dir"
     [ "$base" = "$(git rev-parse main)" ]
-    [ "$slot" = agent-a ] && [ "$stage" = challenge ] || exit 1
+    [ "$envelope_slot" = agent-a ]
     [ "$policy" = "$record/policy.json" ]
-    jq -e --arg id "$run" '.run_id == $id and .initiated_by == "human"' "$record/run.json" >/dev/null
-    jq -e --arg t "$tier" '.finder_models.challenge[] | select(.finder=="agent-a") | .tier == $t' "$policy" >/dev/null
+    jq -e --arg t "$envelope_tier" '.finder_models.challenge[] | select(.finder=="agent-a") | .tier == $t' "$policy" >/dev/null
     mkdir "$record/candidates"
     echo '{"payload":"stub result"}' >"$record/candidates/result.json"
     echo "$record/candidates/result.json"
@@ -3553,9 +3561,17 @@ STUB
     git -c user.name=Fixture -c user.email=fixture@example.org commit -qam multi
     : >"$CALLS"
     git checkout -qb feature
+    # Only the governing registry still knows the agent's producer harness.
+    jq '.harnesses |= map(select(.slug != "claude-code"))' agent-registry.json >updated.json
+    mv updated.json agent-registry.json
     echo change >subject
-    git add subject
+    git add subject agent-registry.json
     git -c user.name=Fixture -c user.email=fixture@example.org commit -qm change
+    if ./scripts/run-stage-review.sh challenge --reasoning high 2>"$job_tmp/refusal"; then
+        exit 1
+    fi
+    grep -q -- '--reasoning' "$job_tmp/refusal"
+    [ ! -s "$CALLS" ]
     task challenge -- inspect >"$job_tmp/results"
     grep -q 'stub result' "$job_tmp/results"
     task review -- --focus inspect
@@ -3572,6 +3588,16 @@ STUB
     : >"$CALLS"
     task review -- --finder second --focus selected
     grep -q '^review copilot .*--finder second .* selected$' "$CALLS"
+    for change in commit dirty; do
+        if FINAL_CHANGE="$change" ./scripts/run-stage-review.sh challenge >"$job_tmp/results" 2>"$job_tmp/refusal"; then
+            echo "accepted $change during the final finder" >&2
+            exit 1
+        fi
+        grep -q 'clean checkout' "$job_tmp/refusal"
+        grep -q 'codex-adversarial' "$job_tmp/refusal"
+    done
+    echo change >subject
+    : >"$CALLS"
     # A branch cannot opt in a new finder or supply the reader that approves it.
     echo 'throw new Error("branch reader loaded")' >"$assets/devflow-policy.mjs"
     echo 'invalid policy' >.devflow.toml
@@ -3583,10 +3609,15 @@ STUB
         echo "accepted an unlisted registered finder" >&2
         exit 1
     fi
-    [ "$(wc -l <"$CALLS")" -eq 2 ]
+    [ "$(wc -l <"$CALLS")" -eq 1 ]
 
     task challenge -- --finder agent-a --envelope --run-id explicit --base main
     grep -q '^challenge agent .*--finder agent-a --envelope --run-id explicit --base main$' "$CALLS"
+    mv "$assets" "$job_tmp/missing-assets"
+    if ./scripts/run-stage-review.sh review 2>"$job_tmp/refusal"; then exit 1; fi
+    for hint in universal .skills-sync.yaml sync:skills 'merge base' challenge:codex review:codex; do
+        grep -Fq "$hint" "$job_tmp/refusal"
+    done
 )
 # End review routing fixture.
 if [ "$profile" = "full" ] || [ "$profile" = "meta" ]; then

@@ -11,7 +11,10 @@ die() {
 
 assets=.claude/skills/dev-flow-support/assets
 for file in stage-review.sh finder-review.sh; do
-    [ -x "$assets/$file" ] || die "missing executable $assets/$file — run task sync:skills with dev-flow-support"
+    [ -x "$assets/$file" ] || die "missing executable $assets/$file.
+Add universal to categories in .skills-sync.yaml and run task sync:skills.
+Commit the assets on the base branch so the review merge base includes them.
+For Codex alone, use task challenge:codex or task review:codex."
 done
 stage="${1:-}"
 case "$stage" in
@@ -23,6 +26,7 @@ repo=.
 envelope=false
 branch_scope=true
 model=
+reasoning=
 metadata=
 base=
 anchor=HEAD
@@ -54,6 +58,7 @@ while [ "$#" -gt 0 ]; do
             continue
             ;;
         --model) model="$2" ;;
+        --reasoning) reasoning="$2" ;;
         --run-id | --head | --stage | --round | --slot | --tier | --record-dir | --registry) metadata="$1" ;;
         --commit)
             anchor="$2"
@@ -135,7 +140,10 @@ for slug in "${selected[@]}"; do
     kind="$(jq -er --arg f "$slug" '.finders[] | select(.slug == $f) | .kind // "cli"' "$registry")" ||
         die "unregistered finder '$slug'"
     case "$kind" in
-    agent) agents+=("$slug") ;;
+    agent)
+        [ -z "$reasoning" ] || die "--reasoning cannot be used with agent finder '$slug' because policy sets its effort"
+        agents+=("$slug")
+        ;;
     cli) ;;
     *) die "'$slug' is not a local finder" ;;
     esac
@@ -167,7 +175,7 @@ run_agent() {
     local record="$scratch/agent-$1" candidate
     candidate="$("$dispatcher" "${args[@]}" --finder "$1" --policy "$record/policy.json" \
         --envelope --run-id "manual-$$-$1" --head "$head_sha" --stage "$stage" --round 1 \
-        --slot "$1" --tier "$(cat "$record/tier")" --record-dir "$record")" || return $?
+        --slot "$1" --tier "$(cat "$record/tier")" --record-dir "$record" --registry "$registry")" || return $?
     # The runner prints a candidate path. Surface its contents before cleanup.
     case "$candidate" in
     "$record/candidates/"*.json) cat "$candidate" ;;
@@ -177,13 +185,18 @@ run_agent() {
     esac
 }
 
+check_subject() {
+    local dirty
+    dirty="$(g status --porcelain)"
+    [ "$(g rev-parse HEAD)" = "$head_sha" ] && [ -z "$dirty" ] ||
+        die "agent reviews require a clean checkout at $head_sha"
+}
+
 first_failure=0
 index=0
 for slug in "${selected[@]}"; do
     index=$((index + 1))
-    dirty="$(g status --porcelain)"
-    [ "$(g rev-parse HEAD)" = "$head_sha" ] && [ -z "$dirty" ] ||
-        die "agent reviews require a clean checkout at $head_sha"
+    check_subject
     echo "==> [$index/$count] $stage finder $slug" >&2
     status=0
     if [ -d "$scratch/agent-$slug" ]; then
@@ -191,6 +204,7 @@ for slug in "${selected[@]}"; do
     else
         "$dispatcher" "${args[@]}" --finder "$slug" --policy "$policy" || status=$?
     fi
+    check_subject
     [ "$first_failure" != 0 ] || first_failure="$status"
 done
 exit "$first_failure"
