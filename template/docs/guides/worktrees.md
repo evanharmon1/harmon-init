@@ -109,6 +109,12 @@ task worktree:new -- feat-x --branch feat/x          # runnable tree, hooks prov
 herdr worktree open --path .worktrees/feat-x --label feat-x --no-focus
 ```
 
+When `herdr` is on `PATH`, `task worktree:new` prints the exact
+`herdr worktree open --path <ready-path> --label <name> --no-focus` line as a
+suggested next step (shell-quoting `<ready-path>` when it contains shell
+metacharacters); it never runs the command for you. When `herdr` is not on
+`PATH`, it stays silent about Herdr.
+
 `worktree open` binds the existing checkout to a new Herdr workspace whose
 root pane is ready for `herdr agent start`. When the work is verified and
 pushed, close the Herdr side first and let the **repo** remove the tree:

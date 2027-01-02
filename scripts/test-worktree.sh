@@ -4199,4 +4199,98 @@ rm -rf "$trunc_shim"
 
 echo "    worktree:rm target resolution: outside-cone, moved-record, and no-match all refuse without claiming a removal (#963)"
 
+# ── Herdr suggestion line (#1046) ────────────────────────────────────
+# Print the copy-pasteable `herdr worktree open` line when `herdr` is on PATH
+# without ever executing it, and stay completely silent about Herdr when it is
+# absent. Both cases control PATH explicitly so the suite is deterministic
+# whether or not the host has `herdr` installed.
+echo "==> worktree:new prints the herdr worktree open suggestion iff herdr is on PATH (#1046)"
+herdr_on_bin="$test_tmp/herdr-on-bin"
+herdr_invoked="$test_tmp/herdr-invoked"
+mkdir -p "$herdr_on_bin"
+cat >"$herdr_on_bin/herdr" <<HERDRSTUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$herdr_invoked"
+exit 99
+HERDRSTUB
+chmod +x "$herdr_on_bin/herdr"
+rm -f "$herdr_invoked"
+
+herdr_out="$(
+    PATH="$herdr_on_bin:$PATH"
+    export PATH
+    new herdr-present --branch feat/herdr-present --no-install
+)" || fail "worktree:new failed with herdr on PATH (#1046)"
+herdr_expected_path="$fixture/.worktrees/herdr-present"
+case "$herdr_expected_path" in
+*[!A-Za-z0-9._/-]*)
+    herdr_expected_path="'$(printf '%s' "$herdr_expected_path" | sed "s/'/'\\\\''/g")'"
+    ;;
+esac
+herdr_expected_line="Herdr:          herdr worktree open --path $herdr_expected_path --label herdr-present --no-focus"
+grep -qxF "$herdr_expected_line" <<<"$herdr_out" ||
+    fail "worktree:new did not print expected Herdr line ($herdr_expected_line) (#1046): $herdr_out"
+refute_exists "$herdr_invoked" "worktree:new executed herdr instead of only printing the suggestion (#1046)"
+rm_wt herdr-present >/dev/null || fail "cleanup of herdr-present worktree failed (#1046)"
+
+# Filter out every executable `herdr` from PATH without dropping sibling tools
+# that live in the same directory (e.g. /usr/local/bin).
+no_herdr_path=""
+no_herdr_idx=0
+IFS=: read -r -a _herdr_path_dirs <<<"$PATH"
+for _pdir in "${_herdr_path_dirs[@]}"; do
+    [ -n "$_pdir" ] || continue
+    if [ ! -d "$_pdir/herdr" ] && [ -x "$_pdir/herdr" ]; then
+        no_herdr_idx=$((no_herdr_idx + 1))
+        _filtered="$test_tmp/no-herdr-bin-$no_herdr_idx"
+        mkdir -p "$_filtered"
+        for _entry in "$_pdir"/*; do
+            [ -e "$_entry" ] || continue
+            [ "${_entry##*/}" = "herdr" ] && continue
+            ln -s "$_entry" "$_filtered/${_entry##*/}"
+        done
+        _pdir="$_filtered"
+    fi
+    no_herdr_path="${no_herdr_path:+$no_herdr_path:}$_pdir"
+done
+if (PATH="$no_herdr_path" command -v herdr >/dev/null 2>&1); then
+    fail "fixture assumption broken: herdr is still on filtered PATH (#1046)"
+fi
+no_herdr_out="$(
+    PATH="$no_herdr_path"
+    export PATH
+    new plain-absent --no-install
+)" || fail "worktree:new failed without herdr on PATH (#1046)"
+case "$no_herdr_out" in *"Worktree ready:"*) : ;; *) fail "worktree:new did not print ready path without herdr (#1046)" ;; esac
+if grep -qi 'herdr' <<<"$no_herdr_out"; then
+    fail "worktree:new mentioned Herdr when herdr is not on PATH (#1046): $no_herdr_out"
+fi
+rm_wt plain-absent >/dev/null || fail "cleanup of plain-absent worktree failed (#1046)"
+
+# A main worktree path carrying spaces and single quotes must be safely
+# shell-quoted in the printed command so pasting it does not split or break.
+herdr_quoted_repo="$test_tmp/repo with 'quote'"
+mkdir -p "$herdr_quoted_repo/scripts"
+cp "$repo/scripts/worktree-new.sh" "$repo/scripts/worktree-lock.sh" "$herdr_quoted_repo/scripts/"
+chmod +x "$herdr_quoted_repo/scripts/worktree-new.sh"
+printf 'quoted fixture\n' >"$herdr_quoted_repo/README.md"
+git -C "$herdr_quoted_repo" init -q
+git -C "$herdr_quoted_repo" config user.name "Worktree Test"
+git -C "$herdr_quoted_repo" config user.email "worktree-test@example.invalid"
+git -C "$herdr_quoted_repo" config commit.gpgsign false
+git -C "$herdr_quoted_repo" add -A
+git -C "$herdr_quoted_repo" commit -qm "chore: quoted fixture"
+herdr_quoted_out="$(
+    PATH="$herdr_on_bin:$PATH"
+    export PATH
+    run_worktree_op "worktree:new" "$herdr_quoted_repo" scripts/worktree-new.sh herdr-quoted --no-install
+)" || fail "worktree:new failed for quoted repo path with herdr on PATH (#1046)"
+herdr_quoted_tree="$herdr_quoted_repo/.worktrees/herdr-quoted"
+herdr_quoted_arg="'$(printf '%s' "$herdr_quoted_tree" | sed "s/'/'\\\\''/g")'"
+herdr_quoted_line="Herdr:          herdr worktree open --path $herdr_quoted_arg --label herdr-quoted --no-focus"
+grep -qxF "$herdr_quoted_line" <<<"$herdr_quoted_out" ||
+    fail "worktree:new did not safely quote the Herdr path ($herdr_quoted_line) (#1046): $herdr_quoted_out"
+refute_exists "$herdr_invoked" "worktree:new executed herdr on quoted repo path (#1046)"
+rm -rf "$herdr_on_bin" "$herdr_quoted_repo"
+
 echo "worktree entrypoint OK: create → hooks verified → deps installed → removed"

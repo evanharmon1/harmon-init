@@ -40,7 +40,11 @@ it points here.
   the branch — including one that exists only on a remote, which it tracks
   rather than recreating — installs **this tree's** dependencies, proves the
   git hooks fire inside it, prints the ready path, and rolls the tree back if
-  any of that fails. A new branch is based on the **main worktree's HEAD**, not
+  any of that fails. When `herdr` is on `PATH`, it also prints a copy-pasteable
+  `herdr worktree open --path <ready-path> --label <name> --no-focus`
+  suggestion line (shell-quoting `<ready-path>` when it contains shell
+  metacharacters); it never executes `herdr`, and it stays silent about Herdr
+  when `herdr` is not on `PATH`. A new branch is based on the **main worktree's HEAD**, not
   the caller's — and when that branch's configured upstream resolves, the base
   is first verified against it: behind means the fresh upstream tip is used
   (announced), diverged refuses with a `--base` remedy, so a tree never
