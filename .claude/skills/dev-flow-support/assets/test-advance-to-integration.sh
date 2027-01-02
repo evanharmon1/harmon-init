@@ -9,7 +9,7 @@ test_tmp="$(mktemp -d)"
 trap 'rm -rf "$test_tmp"' EXIT
 node --input-type=module - "$asset_dir" "$test_tmp" <<'JS'
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync, mkdirSync, cpSync, chmodSync, rmSync, existsSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, cpSync, chmodSync, rmSync, existsSync, symlinkSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -33,6 +33,43 @@ const bin = join(tmp, 'bin'), stub = join(tmp, 'stub')
 mkdirSync(bin); mkdirSync(stub)
 writeFileSync(join(bin, 'task'), `#!/usr/bin/env bash
 echo "task $*" >>"${stub}/calls.log"
+if [ "$1" = security ] && [ -n "\${STUB_LEASE:-}" ]; then
+    printf '%s %s %s\\n' "$DEVFLOW_PORT_START" "$DEVFLOW_PORT_END" "$DEVFLOW_SANDBOX" >"$STUB_LEASE"
+    perl -MFcntl=:flock -e 'open(my $d, "<", shift) or die; exit(flock($d, LOCK_EX | LOCK_NB) ? 1 : 0)' "$(git rev-parse --absolute-git-dir)" &&
+        echo locked >>"$STUB_LEASE"
+    case "$STUB_SECURITY" in
+        kill-owner)
+            exec perl -MFcntl=:flock -e '
+                alarm 10;
+                my $owner = getppid;
+                $owner > 1 && kill("KILL", $owner) or die "no owner";
+                select undef, undef, undef, 0.02 while getppid == $owner;
+                for (@ARGV) {
+                    open my $fd, "<", $_ or die $!;
+                    die "unlocked $_" if flock($fd, LOCK_EX | LOCK_NB);
+                }
+                print "both locks held after owner death";
+            ' .git "$DEVFLOW_GATE_DIR/lane-0.json" ;;
+        leader-killed|leader-error|leader-success|stop-owner)
+            (sleep 2; echo "$STUB_SECURITY" >>"$STUB_LEASE.late") &
+            echo "started child $!"
+            case "$STUB_SECURITY" in
+                leader-killed) kill -KILL "$$" ;;
+                leader-error) exit 9 ;;
+                leader-success) exit 0 ;;
+                stop-owner) kill -TERM "$PPID"; wait; exit 1 ;;
+            esac
+            ;;
+    esac
+fi
+if [ "$STUB_SECURITY" = descendant ]; then
+    (echo "$1 child-started"; echo child-stderr >&2; sleep 2; echo "$1" >>"$STUB_LEASE.late") &
+    if [ "$1" = security ]; then
+        DEVFLOW_GATE_SLOT= DEVFLOW_GATE_PROBE_ROOT="${stub}" node "${support}/gate-runner.mjs" run verify --wait-max 0
+    fi
+    wait
+    exit 0
+fi
 case "$1" in security) mode="\${STUB_SECURITY:-0}" ;; guard:closing-keywords) mode="\${STUB_GUARD:-0}"; [ -n "\${PR_BODY:-}" ] || exit 7 ;; *) mode=missing ;; esac
 case "$mode" in missing) echo "task: Task \\"$1\\" does not exist" >&2; exit 200 ;; sleep) sleep 30 ;; kill) kill -9 $$ ;; commit) git commit -q --allow-empty -m gate ;; *) exit "$mode" ;; esac
 `)
@@ -59,6 +96,8 @@ process.exit(3)
 `)
 chmodSync(join(bin, 'task'), 0o755); chmodSync(join(bin, 'gh'), 0o755)
 const baseEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: join(tmp, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' }
+delete baseEnv.DEVFLOW_LEASED_PRE_PR // Only the fixture's owner can place its task in a leased group.
+delete baseEnv.DEVFLOW_LEASED_COMMAND
 for (const k of Object.keys(baseEnv)) if (/^(STUB_|RUN_RECORD_OWNER_TOKEN$)/.test(k)) delete baseEnv[k]
 const read = (p) => JSON.parse(readFileSync(p, 'utf8'))
 const put = (p, v) => writeFileSync(p, `${JSON.stringify(v, null, 2)}\n`)
@@ -154,10 +193,10 @@ function fixture({ edit = (toml) => toml, branchEdit, engineEdit, converge = [],
   for (const [i, stage] of converge.entries()) { write('transition', '--stage', stage, '--exit', 'fixture done', ...(i ? bound(converge[i - 1]) : [])); recordRound(stage) }
   const body = join(tmp, `body${n}.md`)
   writeFileSync(body, `Refs #${n}\n`)
-  const advance = (env = {}, extra = [], { as = slate, tool = command } = {}) => {
+  const advance = (env = {}, extra = [], { as = slate, tool = command, cwd = repo } = {}) => {
     const captured = sh('git', ['rev-parse', branch])
     const r = spawnSync('bash', [tool, '--repo', 'example/repo', '--slate', as, '--session', 'fixture', '--run-id', runId, '--title', 'feat: fixture', '--body-file', body, ...pin, ...extra],
-      { cwd: repo, env: { ...baseEnv, ...originEnv, RUN_RECORD_OWNER_TOKEN: token, STUB_HEAD: head, ...env }, encoding: 'utf8' })
+      { cwd, env: { ...baseEnv, ...originEnv, RUN_RECORD_OWNER_TOKEN: token, STUB_HEAD: head, ...env }, encoding: 'utf8' })
     if (r.stdout.trim()) {
       const outcome = JSON.parse(r.stdout)
       assert.deepEqual([outcome.run, outcome.head], [{ run_id: runId, generation: 1 }, captured], 'outcome binds the run, generation and captured head')
@@ -232,6 +271,200 @@ unchanged('dirty policy', () => expect(f.advance(), 3, 'terminal-blocker', 'unco
 f.sh('git', ['checkout', '--', '.devflow.toml'])
 assert.equal(calls(), '', 'no gate or GitHub call before an advance verdict')
 console.log('PASS: only an advance verdict on the captured head starts the chain')
+
+// The trusted stage owner comes from outside the checkout. Schema support
+// and cancellation of the leased task are separate preconditions.
+{
+  const lane = fixture({ converge: ['challenge', 'review'] })
+  const pool = join(tmp, 'gate pool'), trace = join(tmp, 'gate-lease')
+  mkdirSync(pool)
+  const env = { DEVFLOW_GATE_DIR: pool, DEVFLOW_PORT_START: 'ambient', DEVFLOW_PORT_END: 'ambient',
+    DEVFLOW_SANDBOX: 'ambient', STUB_LEASE: trace, STUB_SECURITY: '1' }
+  const advance = (mode = '1', root = lane.repo, selectors = {}) => lane.advance({ ...env, ...selectors, STUB_SECURITY: mode },
+    ['--repo-root', root, '--security-timeout-sec', '1'], { cwd: tmp })
+  resetStubs()
+  expect(advance(), 3, 'terminal-blocker', 'legacy unleased task')
+  assert.equal(readFileSync(trace, 'utf8'), 'ambient ambient ambient\n')
+  const launcher = join(skills, 'orchestrate/assets/provision-lane.mjs')
+  const marker = join(lane.repo, '.git/dev-flow-lease-main.json')
+  assert.ok(!existsSync(marker), 'legacy gate allocated a grant')
+  execFileSync(process.execPath, [launcher, 'lease', lane.repo], { cwd: tmp, env: { ...baseEnv, ...env } })
+  const { id, environment } = read(marker)
+  const binding = join(lane.dir, 'lane-lease.json')
+  const lease = { run_id: lane.record().run_id, generation: 1, id }
+  assert.ok(!existsSync(binding), 'solo run unexpectedly bound a lease')
+  // Model a pre-lease package outside the lane. Keep the real writer and
+  // validator, narrowing only the fixture schema to its older vocabulary.
+  const older = join(tmp, 'older support')
+  cpSync(support, older, { recursive: true })
+  const schemaFile = join(older, 'schemas/run.schema.json')
+  const schema = read(schemaFile)
+  delete schema.properties.receipts.items.oneOf.find(rule => rule.properties.kind.const === 'pass').properties.digest
+  delete schema.properties.escaped_defects
+  put(schemaFile, schema)
+  const runFile = join(tmp, 'governing-run.json')
+  const legacy = read(join(source, 'ai/schemas/fixtures/run.schema/valid/receipts-transition-pass.json'))
+  const { chainDigest, validateFile } = await import(writer)
+  const defect = { introducing_pr: 1, missed_stage: 'review', finder: 'codex', class: 'race', at: legacy.started_at }
+  const digested = structuredClone(legacy)
+  digested.receipts.find(r => r.kind === 'pass').digest = 'sha256:' + 'a'.repeat(64)
+  const attributed = { ...legacy, escaped_defects: [{ ...defect, seq: 0, prev_digest: 'genesis', digest: chainDigest(defect, 'genesis') }] }
+  const { validateFile: validateOlder } = await import(join(older, 'run-record.mjs'))
+  put(runFile, legacy)
+  validateOlder('run', runFile, 'older package')
+  for (const [record, field] of [[digested, 'digest'], [attributed, 'escaped_defects']]) {
+    put(runFile, record)
+    validateFile('run', runFile, 'supported package')
+    assert.throws(() => validateOlder('run', runFile, 'older package'), new RegExp('unexpected property ' + field))
+    assert.deepEqual(read(runFile), record)
+  }
+  resetStubs()
+  const locked = [environment.DEVFLOW_PORT_START, environment.DEVFLOW_PORT_END, environment.DEVFLOW_SANDBOX].join(' ') + '\nlocked\n'
+  rmSync(trace)
+  expect(advance(), 3, 'terminal-blocker', 'standalone leased task')
+  assert.equal(readFileSync(trace, 'utf8'), locked, 'solo gate ignored its checkout lease')
+  resetStubs()
+  renameSync(join(pool, 'lane-0.json'), join(pool, 'lost'))
+  expect(advance(), 3, 'terminal-blocker', 'lost standalone grant')
+  assert.equal(calls(), '', 'lost standalone lease reached the gate')
+  renameSync(join(pool, 'lost'), join(pool, 'lane-0.json'))
+  const instructions = readFileSync(join(support, '../SKILL.md'), 'utf8').split('## Starting a gate')[1].split('\n## ')[0]
+  assert.match(instructions.replace(/\s+/g, ' '), /Before creating a run.*recorder.*writer.*schema.*digest.*escaped_defects/,
+    'missing governing package compatibility check')
+  console.log('PASS: the governing schema must accept planned fields and the owner must verify the standalone lease')
+
+  const sibling = join(tmp, 'reused')
+  const subdir = join(lane.repo, 'subdir')
+  mkdirSync(subdir)
+  const attach = () => lane.sh('git', ['worktree', 'add', '-q', '--detach', sibling, lane.head])
+  attach()
+  const selectors = { GIT_DIR: lane.sh('git', ['-C', sibling, 'rev-parse', '--absolute-git-dir']), GIT_WORK_TREE: sibling }
+  for (const root of [lane.repo, subdir]) {
+    const conflict = advance('1', root, selectors)
+    assert.equal(calls(), '', 'same-head sibling redirected the gate')
+    assert.equal(conflict.status, 2)
+    assert.match(conflict.stderr, /inherited Git selectors conflict/)
+  }
+  expect(advance('1', lane.repo, { GIT_DIR: join(lane.repo, '.git'), GIT_WORK_TREE: lane.repo }),
+    3, 'terminal-blocker', 'matching selectors')
+  assert.equal(calls(), 'task security\n')
+  assert.match(readFileSync(trace, 'utf8'), /locked\n$/)
+
+  // A missing anchor is ambiguous. Only a proven replacement can run
+  // without the predecessor's lease, and a run binding still wins.
+  execFileSync(process.execPath, [launcher, 'lease', sibling], { cwd: tmp, env: { ...baseEnv, ...env } })
+  const linked = join(lane.repo, '.git/dev-flow-lease-linked-reused.json')
+  const anchor = linked + '.anchor'
+  resetStubs()
+  renameSync(anchor, anchor + '.saved')
+  expect(advance('1', sibling), 3, 'terminal-blocker', 'missing anchor')
+  assert.equal(calls(), '')
+  renameSync(anchor + '.saved', anchor)
+  lane.sh('git', ['worktree', 'remove', sibling])
+  attach()
+  put(binding, { ...lease, id: read(linked).id })
+  expect(advance('1', sibling), 3, 'terminal-blocker', 'bound predecessor')
+  assert.equal(calls(), '')
+  rmSync(binding)
+  renameSync(launcher, launcher + '.trusted')
+  expect(advance('1', sibling), 3, 'terminal-blocker', 'unleased replacement')
+  renameSync(launcher + '.trusted', launcher)
+  assert.equal(calls(), 'task security\n', 'stale marker blocked an ordinary replacement')
+  assert.equal(readFileSync(trace, 'utf8'), 'ambient ambient ambient\n')
+  put(binding, lease)
+  expect(advance(), 3, 'terminal-blocker', 'leased task fails')
+  assert.equal(readFileSync(trace, 'utf8'), [environment.DEVFLOW_PORT_START, environment.DEVFLOW_PORT_END,
+    environment.DEVFLOW_SANDBOX].join(' ') + '\nlocked\n')
+  resetStubs()
+  const beforeTimeout = lane.record()
+  const lostOwner = advance('kill-owner')
+  assert.equal(lostOwner.signal, 'SIGKILL')
+  assert.match(lostOwner.stderr, /both locks held after owner death/)
+  assert.equal(calls(), 'task security\n')
+  assert.deepEqual(lane.record(), beforeTimeout)
+  execFileSync('perl', ['-MFcntl=:flock', '-e', 'for (@ARGV) { open my $fd, "<", $_ or die $!; flock($fd, LOCK_EX | LOCK_NB) or die "still locked $_" }',
+    join(lane.repo, '.git'), join(pool, 'lane-0.json')])
+  resetStubs()
+  // Both children inherit the captured streams, so a survivor writes its
+  // sentinel before spawnSync can see EOF. No timing guess or PID probe.
+  const timeout = advance('descendant')
+  expect(timeout, 3, 'terminal-blocker', 'leased task timeout')
+  assert.match(timeout.stderr, /ETIMEDOUT/)
+  assert.match(timeout.stderr, /security child-started/)
+  assert.match(timeout.stderr, /verify child-started/)
+  assert.match(timeout.stderr, /child-stderr/)
+  expect(advance(), 3, 'terminal-blocker', 'immediate leased retry')
+  assert.equal(calls(), 'task security\ntask verify\ntask security\n')
+  assert.match(readFileSync(trace, 'utf8'), /locked\n$/)
+  assert.deepEqual(lane.record(), beforeTimeout)
+  assert.ok(!existsSync(trace + '.late'), 'a direct or nested gate child survived the leased timeout')
+  for (const [mode, diagnostic] of [['leader-killed', /signal SIGKILL/], ['leader-error', /exit 9/], ['stop-owner', /SIGTERM/]]) {
+    resetStubs()
+    const ended = advance(mode)
+    expect(ended, 3, 'terminal-blocker', mode)
+    assert.match(ended.stderr, /started child [1-9]/)
+    assert.match(ended.stderr, diagnostic)
+    assert.equal(readFileSync(trace, 'utf8'), locked)
+    expect(advance(), 3, 'terminal-blocker', 'immediate retry after ' + mode)
+    assert.equal(readFileSync(trace, 'utf8'), locked)
+    assert.equal(calls(), 'task security\ntask security\n')
+    assert.deepEqual(lane.record(), beforeTimeout)
+    assert.ok(!existsSync(trace + '.late'), mode + ' left a gate child running')
+  }
+  // A zero exit cannot authorize publication when group cleanup fails.
+  const denied = join(tmp, 'deny-group-kill.mjs')
+  writeFileSync(denied, `
+const kill = process.kill
+process.kill = (pid, signal) => {
+  if (pid < 0 && signal === 'SIGKILL') throw Object.assign(new Error('fixture denial'), { code: 'EPERM' })
+  return kill(pid, signal)
+}`)
+  resetStubs()
+  const refused = advance('0', lane.repo, { NODE_OPTIONS: '--import="' + denied + '"' })
+  expect(refused, 3, 'terminal-blocker', 'group cleanup denied')
+  assert.match(refused.stderr, /cannot stop gate group: fixture denial/)
+  assert.equal(calls(), 'task security\n')
+  assert.deepEqual(lane.record(), beforeTimeout)
+  for (const change of [{ generation: 2 }, { run_id: 'other' }, { id: undefined }, { id: '00000000-0000-4000-8000-000000000000' }]) {
+    resetStubs()
+    put(binding, { ...lease, ...change })
+    expect(advance(), 3, 'terminal-blocker', 'stale lease')
+    assert.equal(calls(), '', 'invalid lease reached a gate or PR operation')
+  }
+  put(binding, lease)
+  // A Git failure during the locked second checkout check keeps its own
+  // blocked outcome. Only the owner runs this check with the admin lock.
+  const gitStub = join(bin, 'git')
+  writeFileSync(gitStub, `#!/usr/bin/env bash
+if [ "$*" = 'status --porcelain' ] && ! perl -MFcntl=:flock -e 'open(my $d, "<", shift) or die; exit(flock($d, LOCK_EX | LOCK_NB) ? 0 : 1)' "${lane.repo}/.git"; then
+  exit 77
+fi
+exec "${execFileSync('which', ['git'], { encoding: 'utf8' }).trim()}" "$@"
+`)
+  chmodSync(gitStub, 0o755)
+  const gitError = advance()
+  rmSync(gitStub)
+  expect(gitError, 2, 'terminal-blocker', 'locked checkout Git failure')
+  assert.match(gitError.stderr, /git status failed \(exit 77\)/)
+  assert.doesNotMatch(gitError.stderr, /could not verify lane lease/)
+  const feature = join(lane.repo, '.git/feature.mjs')
+  writeFileSync(feature, `import { writeFileSync } from 'node:fs'; writeFileSync(process.env.STUB_LEASE, 'feature')`)
+  rmSync(trace)
+  renameSync(launcher, launcher + '.trusted')
+  symlinkSync(feature, launcher)
+  expect(advance(), 3, 'terminal-blocker', 'feature launcher')
+  const nested = advance('1', subdir)
+  expect(nested, 3, 'terminal-blocker', 'feature launcher outside caller subdirectory')
+  assert.match(nested.stderr, /cannot load a lane launcher from the feature worktree/)
+  assert.ok(!existsSync(trace), 'executed the feature launcher or the gate')
+  rmSync(launcher)
+  renameSync(launcher + '.trusted', launcher)
+  resetStubs([prFor(71, lane.head)])
+  expect(advance('leader-success'), 0, 'progress', 'leased task succeeds on the captured head')
+  assert.ok(!existsSync(trace + '.late'), 'successful leader left a gate child running')
+  assert.equal(lane.record().pr.number, 71)
+  console.log('PASS: external pre_pr owner verifies the generation and holds the checkout lease through the gate')
+}
 
 for (const [label, env, extra = []] of [
   ['gate exits non-zero', { STUB_SECURITY: '1' }],

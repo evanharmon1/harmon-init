@@ -248,6 +248,11 @@
             "required": ["kind", "stage"],
             "properties": {
               "kind": { "const": "transition" },
+              "slot_failure_count": {
+                "description": "Length of the slot_failures prefix at confidence stage entry when the last invocation had no pass receipt.",
+                "type": "integer",
+                "minimum": 1
+              },
               "stage": {
                 "enum": [
                   "kickoff",
@@ -274,7 +279,12 @@
             "required": ["kind", "file"],
             "properties": {
               "kind": { "const": "pass" },
-              "file": { "type": "string", "minLength": 1 }
+              "file": { "type": "string", "minLength": 1 },
+              "digest": {
+                "description": "SHA-256 of the exact pass bytes validated at receipt. Required for prior confidence history in finder prompts. Legacy and integration receipts may omit it.",
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
             }
           }
         ]
@@ -496,6 +506,50 @@
                 "reported_priority": { "enum": ["P0", "P1", "P2", "P3"] }
               }
             }
+          }
+        }
+      }
+    },
+    "escaped_defects": {
+      "description": "Optional attribution history for the one defect fixed by this issue. The locked escaped-defect command appends hash-chained corrections in time order. Each entry identifies the introducing PR in this repository and the stage and finder that missed the defect.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "seq",
+          "prev_digest",
+          "digest",
+          "introducing_pr",
+          "missed_stage",
+          "finder",
+          "class",
+          "at"
+        ],
+        "properties": {
+          "seq": { "type": "integer", "minimum": 0 },
+          "prev_digest": { "type": "string", "pattern": "^(genesis|[0-9a-f]{64})$" },
+          "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "introducing_pr": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "missed_stage": {
+            "enum": [
+              "kickoff",
+              "claim",
+              "explore",
+              "plan",
+              "implement",
+              "verify",
+              "challenge",
+              "review",
+              "security",
+              "integration"
+            ]
+          },
+          "finder": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+          "class": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+          "at": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,3})?Z$"
           }
         }
       }
