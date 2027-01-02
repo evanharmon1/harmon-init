@@ -274,18 +274,25 @@ finder_args() {
 # dispatcher checks aliases, but does not pass --finder-registry to Codex.
 export STAGE_REVIEW_REGISTRY="$registry"
 dispatcher="$assets/stage-review.sh"
+# Bind the captured range exactly as the agent runner will, including its
+# governing paths. Isolate the helper's rewritten scope from CLI dispatch.
+preflight_agent_scope() (
+    TOOL=agent
+    target_kind=base
+    base_ref="$rev"
+    envelope_head="$head_sha"
+    review_envelope_bind_scope
+)
+
 # A stage can start only if every selected finder can review the entire
 # scope. Recheck the mutable inputs at each dispatch boundary.
 preflight_scope() {
-    local canonical canonical_rev dirty entry
+    local dirty entry
     if [ "${#agents[@]}" -gt 0 ]; then
         [ "$repo" = . ] || die "agent finders require a local branch review"
         [ "$scope" = auto ] || [ "$scope" = base ] || die "agent finders require a branch review"
-        canonical="$(review_default_base)"
-        [ -n "$canonical" ] || die "agent finders require a default branch"
-        canonical_rev="$(g merge-base "$canonical" "$head_sha")" || die "cannot resolve the default branch merge base"
-        [ "$canonical_rev" = "$rev" ] || die "agent finders require the default branch merge base"
-        # The pinned scope helper protects the legacy launchers.
+        preflight_agent_scope
+        # The pinned scope helper predates this launcher.
         if ! g diff --quiet --no-ext-diff "$rev" "$head_sha" -- scripts/run-stage-review.sh ||
             ! g diff --quiet --no-ext-diff "$head_sha" -- scripts/run-stage-review.sh; then
             echo "unavailable: an agent cannot review a change to scripts/run-stage-review.sh" >&2
