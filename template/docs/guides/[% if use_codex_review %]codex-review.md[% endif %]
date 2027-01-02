@@ -126,8 +126,9 @@ byte-identical there, so there is nothing to warn about.
 ### Finder and policy flags
 
 With skills sync enabled, `task challenge` and `task review` run the resolved
-stage list in order and print each finder name. Run `task sync:skills` to
-install the pinned `dev-flow-support` package. Its reader, the registry and
+stage list in order and print each finder name. Include `universal` in the
+categories in `.skills-sync.yaml`, run `task sync:skills` and commit the
+pinned `dev-flow-support` assets to the base branch. Its reader, the registry and
 `.devflow.toml` must be present at the merge base with the default branch
 (or the supplied `--base`). The tasks accept trailing focus text or
 `--focus` and can select one listed finder with `--finder`. Selecting an
@@ -144,7 +145,9 @@ with the resolved policy, tier, captured head and finder slot. The task
 prints the candidate JSON before removing the record. To keep a candidate
 in an existing run, select one agent and pass its full `--envelope` arguments
 and run policy. Agent passes cannot review uncommitted work or a single
-commit. Use `--model` only for a single finder.
+commit. Use `--model` only for a single finder. If any selected finder is an
+agent, the task rejects `--reasoning` before starting any reviewer because
+policy sets the agent's effort.
 
 `task challenge:codex` and `task review:codex` always run Codex directly.
 Without skills sync the public tasks keep those same bindings. These direct
