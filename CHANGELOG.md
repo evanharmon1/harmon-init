@@ -8,6 +8,25 @@ remains a manual override. New entries are appended above by release-please;
 entries at and below v3.0.0 were hand-written in
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
+## [5.34.0](https://github.com/evanharmon1/harmon-init/compare/v5.33.0...v5.34.0) (2027-01-02)
+
+
+### Features
+
+* chain issue planning and implementation ([2b9abc9](https://github.com/evanharmon1/harmon-init/commit/2b9abc9a381362cae40107a5bae809ba2e495c93)), refs [#768](https://github.com/evanharmon1/harmon-init/issues/768)
+* run configured finders in challenge and review tasks ([93e62f4](https://github.com/evanharmon1/harmon-init/commit/93e62f4d680ffe699fba2610c4c84ab805c1b23d))
+
+
+### Bug Fixes
+
+* apply governing guidelines to finder prompts and scope snapshots ([48e9a66](https://github.com/evanharmon1/harmon-init/commit/48e9a66de592a0b6bf175d3588fa9e7772d958a3))
+* bind CLI review inputs and commit guidelines to one subject ([c2adc3d](https://github.com/evanharmon1/harmon-init/commit/c2adc3d1eb8bb45c5e86cc268cb6517520765afd))
+* bind finder dispatch to the captured review revision ([0ffeff9](https://github.com/evanharmon1/harmon-init/commit/0ffeff92ddef7aaf6a53dc86ef202690d5e40407))
+* bind mixed reviews to the base registry and captured head ([d2e18cf](https://github.com/evanharmon1/harmon-init/commit/d2e18cf31b80f4227957b7798935fc66a1e999fb))
+* preflight agent scope before running mixed finders ([cb5689e](https://github.com/evanharmon1/harmon-init/commit/cb5689eed3c03b089a44491a1a8c02f3faedd04d))
+* preflight review scope across the selected finder list ([5d31252](https://github.com/evanharmon1/harmon-init/commit/5d31252f2d037708aa163bc0ff03d99d2eee1e1a))
+* unify review subject checks and isolate commit policy ([d347624](https://github.com/evanharmon1/harmon-init/commit/d3476240cb17537f2edbdcdf5354a4b59259e8f5))
+
 ## [5.33.0](https://github.com/evanharmon1/harmon-init/compare/v5.32.1...v5.33.0) (2027-01-01)
 
 
