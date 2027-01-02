@@ -35,7 +35,7 @@ ARG ZELLIJ_VERSION=0.46.2
 # renovate: datasource=github-releases depName=raine/workmux extractVersion=^v?(?<version>.+)$
 ARG WORKMUX_VERSION=0.1.290
 # renovate: datasource=github-releases depName=njbrake/agent-of-empires extractVersion=^v?(?<version>.+)$
-ARG AOE_VERSION=1.31.0
+ARG AOE_VERSION=1.32.0
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
 ARG CLAUDE_CODE_VERSION=2.1.358
 # renovate: datasource=npm depName=@github/copilot
@@ -100,7 +100,7 @@ ARG TTT_SHA256_AMD64=723c77b93c10781f4df4e0d562fba112acee17d7e0ad7c990e48f913de0
 ARG TTT_SHA256_ARM64=9d6aaffd401f232a3f81db0aead0c9231d3c05e6b4d5a667cd9063f1e16a22ca
 # pin-pair: ttt
 # renovate: datasource=github-releases depName=charmbracelet/glow extractVersion=^v?(?<version>.+)$
-ARG GLOW_VERSION=3.1.0
+ARG GLOW_VERSION=3.1.1
 # renovate: datasource=github-releases depName=jesseduffield/lazygit extractVersion=^v?(?<version>.+)$
 ARG LAZYGIT_VERSION=0.69.0
 # Upstream v13.0.0+ publishes no prebuilt binary assets; stay on 13.0.0-alpha.0
@@ -111,7 +111,7 @@ ARG GH_DASH_VERSION=4.28.1
 # renovate: datasource=github-releases depName=charmbracelet/gum extractVersion=^v?(?<version>.+)$
 ARG GUM_VERSION=2.0.2
 # renovate: datasource=github-releases depName=o2sh/onefetch extractVersion=^v?(?<version>.+)$
-ARG ONEFETCH_VERSION=3.5.0
+ARG ONEFETCH_VERSION=3.6.0
 # renovate: datasource=github-releases depName=wtfutil/wtf extractVersion=^v?(?<version>.+)$
 ARG WTF_VERSION=0.51.1
 # renovate: datasource=github-releases depName=ducaale/xh extractVersion=^v?(?<version>.+)$
