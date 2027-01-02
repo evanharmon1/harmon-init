@@ -379,7 +379,11 @@ for mode in challenge review; do
     [[ "$out" != *"it names"* && "$out" != *$'\e'* ]] || fail "an unprintable harness was printed: $out"
 done
 
-echo "==> any finder but the stage's own has no runner here"
+echo "==> the stage dispatcher can bind a Codex alias from its base registry"
+echo '{"finders":[{"slug":"codex-second","kind":"cli","invocation":{"target":"challenge:codex"}}]}' >"$policies/registry.json"
+STAGE_REVIEW_REGISTRY="$policies/registry.json" assert_selection gpt-test-two medium challenge --finder codex-second --policy "$policies/named.json"
+assert_said "==> codex-second: model gpt-test-two"
+echo "==> a direct call accepts only the stage's own finder"
 for mode in challenge review; do
     # codex-second is one the policy lists for challenge; a policy adds no runner.
     for name in codex-second copilot Bad/Slug; do

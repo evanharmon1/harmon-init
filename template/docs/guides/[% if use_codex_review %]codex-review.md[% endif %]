@@ -77,8 +77,8 @@ runs Codex locally. The rule and its reasons are in AGENTS.md
 
 | Command | What it does |
 |---|---|
-| `task challenge` (= `challenge:codex`) | Adversarial review — tries to break the change: architecture, authz bypasses, data-loss paths, unsafe rollback, races, hidden coupling, operational failure modes, needless complexity |
-| `task review` (= `review:codex`) | Verification checkpoint — double-checks implementation, consistency with repo conventions, error handling, and test coverage |
+| `task challenge` | Adversarial review — tries to break the change: architecture, authz bypasses, data-loss paths, unsafe rollback, races, hidden coupling, operational failure modes, needless complexity |
+| `task review` | Verification checkpoint — double-checks implementation, consistency with repo conventions, error handling, and test coverage |
 
 Both accept an explicit target and free-text focus after `--`:
 
@@ -125,25 +125,36 @@ byte-identical there, so there is nothing to warn about.
 
 ### Finder and policy flags
 
-The dev-flow skills name the reviewer and the run's resolved policy on each
-Codex review. Keep the policy file outside the worktree, so that it does not
-become part of the reviewed change:
+With skills sync enabled, `task challenge` and `task review` run the resolved
+stage list in order and print each finder name. Run `task sync:skills` to
+install the pinned `dev-flow-support` package. Its reader, the registry and
+`.devflow.toml` must be present at the merge base with the default branch
+(or the supplied `--base`). The tasks accept trailing focus text or
+`--focus` and can select one listed finder with `--finder`. Selecting an
+unlisted finder fails before any reviewer starts.
 
 ```bash
-task challenge -- --finder codex-adversarial --policy ~/policy.json
+task challenge -- --finder codex-adversarial --focus "check rollback"
 task review -- --finder codex-verification --policy ~/policy.json
 ```
 
-- `--policy <file>` reads a resolved policy: the JSON that the vendored
-  `dev-flow-support` policy reader prints. The run takes the model and effort
-  that file gives the finder for this stage (`finder_models`). A relative path is
-  read from the directory the script is called in; a task runs it in the
-  repository root.
-- `--finder <slug>` names the finder this run fills. This script runs one finder
-  per stage, `codex-adversarial` for `challenge` and `codex-verification` for
-  `review`, and `--finder` accepts only that name: this repository has no runner
-  for any other. `--policy` behaves the same with or without it. Without
-  `--policy`, `--finder` is only checked, and the defaults apply.
+A list containing an agent requires a clean local branch and a base that
+shares the default branch's merge base. Each agent gets a temporary record
+with the resolved policy, tier, captured head and finder slot. The task
+prints the candidate JSON before removing the record. To keep a candidate
+in an existing run, select one agent and pass its full `--envelope` arguments
+and run policy. Agent passes cannot review uncommitted work or a single
+commit. Use `--model` only for a single finder.
+
+`task challenge:codex` and `task review:codex` always run Codex directly.
+Without skills sync the public tasks keep those same bindings. These direct
+calls accept only the stage's built-in Codex slug and take focus as trailing
+text. Without `--policy` they use the script defaults.
+
+`--policy <file>` supplies an already resolved JSON projection. The stage
+list comes from `stages` and model settings from `finder_models`. A relative
+path starts at the repository root for tasks. Keep the projection outside
+the worktree so it stays out of the review.
 
 The dev-flow skills make the policy file and pass it; if you make one yourself,
 resolve it with the vendored reader from the merge base with the default branch,
@@ -161,7 +172,7 @@ and where each value came from, before Codex starts:
 ==> codex-adversarial: model gpt-6.2-sol [default — ...]; reasoning effort high [default — ...]
 ```
 
-The run exits 2, before Codex starts, on a finder this script does not run, a
+The direct Codex script exits 2, before Codex starts, on a finder this script does not run, a
 finder the policy does not list for the stage, a finder the policy gives to
 another tool, a file that is missing, unreadable, or not a resolved policy, a
 policy the reader rejected (`cross_validation.errors`), a schema v3 policy, and

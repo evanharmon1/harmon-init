@@ -3476,7 +3476,122 @@ grep -q '^sandbox_mode = "read-only"$' .codex/agents/reviewer.toml ||
     err "Codex reviewer does not enforce its read-only contract"
 grep -q '^approval_policy = "never"$' .codex/agents/reviewer.toml ||
     err "Codex reviewer can escalate out of its read-only sandbox"
+# Review routing fixture. Use the pinned dispatcher and reader, with both
+# runner entry points stubbed before the first task invocation.
+test_review_routing() (
+    set -euo pipefail
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX
+    local fixture="$job_tmp/review-routing" assets=.claude/skills/dev-flow-support/assets
+    mkdir -p "$fixture/scripts" "$fixture/$assets/lib"
+    cp Taskfile.yml .devflow.toml agent-registry.json "$fixture/"
+    if [ -f taskfiles/foreman.yml ]; then
+        mkdir "$fixture/taskfiles"
+        cp taskfiles/foreman.yml "$fixture/taskfiles/"
+    fi
+    cp scripts/run-stage-review.sh "$fixture/scripts/"
+    cp "$repo_root/$assets/"{stage-review.sh,devflow-policy.mjs} "$fixture/$assets/"
+    cp "$repo_root/$assets/lib/"{review-scope.sh,finder-policy.sh,toml-lite.mjs} "$fixture/$assets/lib/"
+    cd "$fixture"
+    export CALLS="$job_tmp/review-calls"
+    cat >scripts/codex-review.sh <<'STUB'
+#!/usr/bin/env bash
+set -eu
+echo "$*" >>"$CALLS"
+if [ "${2:-}" = copilot ] && [ "${FAIL_CLI:-}" = yes ]; then exit 7; fi
+if [ "${2:-}" = agent ]; then
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+        --record-dir) record="$2" ;;
+        --run-id) run="$2" ;;
+        --head) head="$2" ;;
+        --tier) tier="$2" ;;
+        --policy) policy="$2" ;;
+        --base) base="$2" ;;
+        --stage) stage="$2" ;;
+        --slot) slot="$2" ;;
+        esac
+        shift
+    done
+    [ "$run" != explicit ] || exit 0
+    [ "$head" = "$(git rev-parse HEAD)" ]
+    [ "$base" = "$(git rev-parse main)" ]
+    [ "$slot" = agent-a ] && [ "$stage" = challenge ] || exit 1
+    [ "$policy" = "$record/policy.json" ]
+    jq -e --arg id "$run" '.run_id == $id and .initiated_by == "human"' "$record/run.json" >/dev/null
+    jq -e --arg t "$tier" '.finder_models.challenge[] | select(.finder=="agent-a") | .tier == $t' "$policy" >/dev/null
+    mkdir "$record/candidates"
+    echo '{"payload":"stub result"}' >"$record/candidates/result.json"
+    echo "$record/candidates/result.json"
+fi
+STUB
+    chmod +x scripts/codex-review.sh
+    cp scripts/codex-review.sh "$assets/finder-review.sh"
+    git init -q -b main
+    git add .
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
+    for stage in challenge review; do
+        slug=codex-adversarial
+        [ "$stage" != review ] || slug=codex-verification
+        : >"$CALLS"
+        task "$stage" -- --focus "check scope"
+        grep -q "^$stage .*--finder $slug check scope$" "$CALLS"
+        [ "$(wc -l <"$CALLS")" -eq 1 ]
+        task "$stage:codex" -- direct
+        grep -qx "$stage direct" "$CALLS"
+    done
+    jq '.finders += [.finders[0], .finders[1]] |
+        .finders[-2] |= (.slug="extra" | .invocation.target="challenge:copilot") |
+        .finders[-1] |= (.slug="second" | .invocation.target="review:copilot") |
+        .finders += [(.finders[1] | .slug="unused"), {slug:"agent-a",kind:"agent",role:"challenger",stages:["challenge"],
+                      harness:"claude-code",family:"claude",prompt_file:"prompts/a.md"}]' \
+        agent-registry.json >updated.json
+    mv updated.json agent-registry.json
+    sed -e 's/^finders = \["codex-adversarial"\]/finders = ["extra", "agent-a", "codex-adversarial"]/' \
+        -e 's/^finders = \["codex-verification"\]/finders = ["codex-verification", "second"]/' \
+        .devflow.toml >updated.toml
+    mv updated.toml .devflow.toml
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qam multi
+    : >"$CALLS"
+    git checkout -qb feature
+    echo change >subject
+    git add subject
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qm change
+    task challenge -- inspect >"$job_tmp/results"
+    grep -q 'stub result' "$job_tmp/results"
+    task review -- --focus inspect
+    sed -E 's/ --policy .*//; s/$/ ran/' "$CALLS" >"$job_tmp/order"
+    printf '%s ran\n' 'challenge copilot' 'challenge agent' challenge review 'review copilot' | diff - "$job_tmp/order"
+    [ "$(grep -c ' inspect$' "$CALLS")" -eq 5 ]
+    : >"$CALLS"
+    # A failed CLI must not skip the later agent or lose its exit status.
+    status=0
+    FAIL_CLI=yes ./scripts/run-stage-review.sh challenge >"$job_tmp/failed" || status=$?
+    [ "$status" = 7 ]
+    grep -q 'stub result' "$job_tmp/failed"
+    [ "$(wc -l <"$CALLS")" -eq 3 ]
+    : >"$CALLS"
+    task review -- --finder second --focus selected
+    grep -q '^review copilot .*--finder second .* selected$' "$CALLS"
+    # A branch cannot opt in a new finder or supply the reader that approves it.
+    echo 'throw new Error("branch reader loaded")' >"$assets/devflow-policy.mjs"
+    echo 'invalid policy' >.devflow.toml
+    echo '{}' >agent-registry.json
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qam governance
+    task review -- --finder second --focus trusted
+    grep -q ' trusted$' "$CALLS"
+    if task review -- --finder unused; then
+        echo "accepted an unlisted registered finder" >&2
+        exit 1
+    fi
+    [ "$(wc -l <"$CALLS")" -eq 2 ]
+
+    task challenge -- --finder agent-a --envelope --run-id explicit --base main
+    grep -q '^challenge agent .*--finder agent-a --envelope --run-id explicit --base main$' "$CALLS"
+)
+# End review routing fixture.
 if [ "$profile" = "full" ] || [ "$profile" = "meta" ]; then
+    [ -x scripts/run-stage-review.sh ] || err "missing review dispatcher wrapper"
+    test_review_routing
     [ -x scripts/codex-review.sh ] || err "scripts/codex-review.sh missing or not executable (use_codex_review=true)"
     [ -x scripts/codex-gate.sh ] || err "scripts/codex-gate.sh missing or not executable (use_codex_review=true)"
     [ -x scripts/test-codex-review.sh ] || err "scripts/test-codex-review.sh missing or not executable (use_codex_review=true)"
@@ -3507,6 +3622,7 @@ if [ "$profile" = "full" ] || [ "$profile" = "meta" ]; then
             err "required CI does not run test:remote-codex-policy (use_codex_review=true)"
     fi
 else
+    [ ! -f scripts/run-stage-review.sh ] || err "review wrapper rendered with use_codex_review off"
     [ ! -f scripts/codex-review.sh ] || err "scripts/codex-review.sh rendered but use_codex_review is off"
     [ ! -f scripts/codex-gate.sh ] || err "scripts/codex-gate.sh rendered but use_codex_review is off"
     [ ! -f docs/guides/codex-review.md ] || err "docs/guides/codex-review.md rendered but use_codex_review is off"
