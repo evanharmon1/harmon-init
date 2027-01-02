@@ -134,15 +134,21 @@ pinned `dev-flow-support` assets to the base branch. Its reader, the registry an
 `--focus` and can select one listed finder with `--finder`. Selecting an
 unlisted finder fails before any reviewer starts.
 
-Copilot and agent prompts include the repository guidelines from the governing
-revision. Caller focus replaces the stage’s configured default focus and keeps
+Copilot and agent prompts include the repository guidelines. For
+`--uncommitted`, the guidelines table, file and default focus come from
+captured `HEAD`. Finder selection and the TOML parser still come from the
+merge base. Caller focus replaces the stage’s configured default focus and keeps
 the guidelines. The pinned CodeRabbit CLI cannot accept prompt instructions,
 so the task refuses a list containing that CLI when repository instructions
 would be omitted. Codex loads its own guidelines.
 
-For automatic and `--uncommitted` multi-CLI reviews, the task checks staged,
-unstaged and untracked changes between passes. Committed-only reviews with
-`--base` or `--commit` ignore unrelated worktree edits.
+Before any finder starts, the task checks that the whole list can review
+the selected scope. For automatic and `--uncommitted` reviews, the pinned
+non-Codex CLI combines tracked edits into one diff. If a path has both
+staged and unstaged edits, that diff can lose the staged version. Select
+the Codex finder alone or separate the edits. Multi-CLI worktree reviews
+also check staged, unstaged and untracked changes between passes.
+Committed-only reviews with `--base` or `--commit` ignore unrelated worktree edits.
 
 For `--commit`, the governing revision is the merge base of the commit’s
 first parent and the default branch. This excludes the commit itself and
@@ -400,12 +406,11 @@ the working tree** — the merge base for a branch-scoped review (explicit
 parent for direct Codex `--commit`, `HEAD` for `--uncommitted`. For a public
 stage with skills sync, `--commit` reads the guidelines and reader at the
 same governing revision as the finder list, derived from the first parent
-and the default branch. A change therefore cannot
-rewrite the instructions that review it: editing `docs/review-guidelines.md`
-or `[review_guidelines]` on the branch takes effect for the *next* branch,
-once it has merged. The policy reader is materialized from the same revision
-(harmon-init's own reader in harmon-init; elsewhere the `dev-flow-support` copy,
-where that package is vendored), for the same reason. A reader that predates the table
+and the default branch. Committed guideline edits take effect immediately
+for `--uncommitted` and after merge for a new branch review. Codex materializes
+the policy reader from the same revision as the instructions. It uses
+harmon-init’s own reader here and the vendored `dev-flow-support` copy
+where available elsewhere. A reader that predates the table
 ignores it — the pinned harmon-devkit reader does until
 evanharmon1/harmon-devkit#1289 is released and pinned — and the finder then
 falls back to the conventional path at that revision, so the table can ship

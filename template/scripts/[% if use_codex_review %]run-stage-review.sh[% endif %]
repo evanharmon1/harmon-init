@@ -134,15 +134,15 @@ fi
 
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
-read_base() {
-    case "$(g --literal-pathspecs ls-tree "$rev" -- "$1")" in
+read_at() {
+    case "$(g --literal-pathspecs ls-tree "$1" -- "$2")" in
     '100644 blob '* | '100755 blob '*) ;;
-    *) die "missing or non-regular $1 at $rev" ;;
+    *) die "missing or non-regular $2 at $1" ;;
     esac
-    g show "$rev:$1" >"$2" || die "cannot read $1 at $rev"
+    g show "$1:$2" >"$3" || die "cannot read $2 at $1"
 }
 registry="$scratch/agent-registry.json"
-read_base agent-registry.json "$registry"
+read_at "$rev" agent-registry.json "$registry"
 if [ -n "$policy" ]; then
     # Preserve the exact bytes the envelope runner compares to run policy.
     [ -f "$policy" ] || die "missing policy $policy"
@@ -151,9 +151,9 @@ else
     # Use the pinned reader with per-finder resolution, including in the
     # template repo whose older scripts/ reader lacks finder_models.
     mkdir "$scratch/lib"
-    read_base .devflow.toml "$scratch/.devflow.toml"
-    read_base "$assets/devflow-policy.mjs" "$scratch/devflow-policy.mjs"
-    read_base "$assets/lib/toml-lite.mjs" "$scratch/lib/toml-lite.mjs"
+    read_at "$rev" .devflow.toml "$scratch/.devflow.toml"
+    read_at "$rev" "$assets/devflow-policy.mjs" "$scratch/devflow-policy.mjs"
+    read_at "$rev" "$assets/lib/toml-lite.mjs" "$scratch/lib/toml-lite.mjs"
     # Exit 3 includes a complete projection without a Taskfile target list.
     node "$scratch/devflow-policy.mjs" resolve --policy "$scratch/.devflow.toml" \
         --registry "$registry" --json >"$scratch/policy.json" || [ "$?" = 3 ] || die "policy resolution failed"
@@ -205,20 +205,26 @@ for slug in "${selected[@]}"; do
     *) die "'$slug' is not a local finder" ;;
     esac
 done
-# The pinned finder reader does not project review_guidelines. Parse the
-# governing table with its own TOML parser, even for a caller's projection.
-# Only non-Codex prompts need this addition. Codex assembles its own.
+# Selection and executable parser always come from the governing base.
+# An uncommitted review reads only the instruction data from captured HEAD.
+instructions_rev="$rev"
+[ "$scope" != uncommitted ] || instructions_rev="$head_sha"
 review_context=
 if [ "${#prompt_finders[@]}" -gt 0 ]; then
-    if [ ! -f "$scratch/.devflow.toml" ]; then
+    if [ ! -f "$scratch/lib/toml-lite.mjs" ]; then
         mkdir "$scratch/lib"
-        read_base .devflow.toml "$scratch/.devflow.toml"
-        read_base "$assets/lib/toml-lite.mjs" "$scratch/lib/toml-lite.mjs"
+        read_at "$rev" "$assets/lib/toml-lite.mjs" "$scratch/lib/toml-lite.mjs"
+    fi
+    entry="$(g ls-tree "$instructions_rev" -- .devflow.toml)"
+    if [ -n "$entry" ]; then
+        read_at "$instructions_rev" .devflow.toml "$scratch/instructions.toml"
+    else
+        : >"$scratch/instructions.toml"
     fi
     (cd "$scratch" && node --input-type=module <<'JS'
 import { readFileSync, writeFileSync } from "node:fs"
 import { parseToml } from "./lib/toml-lite.mjs"
-const table = parseToml(readFileSync(".devflow.toml", "utf8")).review_guidelines ?? {}
+const table = parseToml(readFileSync("instructions.toml", "utf8")).review_guidelines ?? {}
 if (typeof table !== "object" || Array.isArray(table) || ("file" in table && "text" in table))
   throw Error("invalid review_guidelines table")
 for (const key of ["file", "text", "challenge_focus", "review_focus"]) {
@@ -232,13 +238,13 @@ for (const key of ["file", "text", "challenge_focus", "review_focus"]) {
 JS
     ) || die "cannot read governing review guidelines"
     if [ -f "$scratch/file" ]; then
-        read_base "$(cat "$scratch/file")" "$scratch/text"
+        read_at "$instructions_rev" "$(cat "$scratch/file")" "$scratch/text"
     elif [ ! -f "$scratch/text" ]; then
-        entry="$(g ls-tree "$rev" -- docs/review-guidelines.md)"
-        [ -z "$entry" ] || read_base docs/review-guidelines.md "$scratch/text"
+        entry="$(g ls-tree "$instructions_rev" -- docs/review-guidelines.md)"
+        [ -z "$entry" ] || read_at "$instructions_rev" docs/review-guidelines.md "$scratch/text"
     fi
     if [ -f "$scratch/text" ]; then
-        review_context="Repository review guidelines at $rev:
+        review_context="Repository review guidelines at $instructions_rev:
 $(cat "$scratch/text")"
     fi
     if ! "$user_focus" && [ -s "$scratch/${stage}_focus" ]; then
@@ -268,16 +274,37 @@ finder_args() {
 # dispatcher checks aliases, but does not pass --finder-registry to Codex.
 export STAGE_REVIEW_REGISTRY="$registry"
 dispatcher="$assets/stage-review.sh"
-if [ "${#agents[@]}" -gt 0 ]; then
-    [ "$scope" = auto ] || [ "$scope" = base ] || die "agent finders require a branch review"
-    # The pinned scope helper protects the legacy launchers. This entry
-    # point also governs both automatic and caller-owned agent envelopes.
-    if ! g diff --quiet --no-ext-diff "$rev" "$head_sha" -- scripts/run-stage-review.sh ||
-        ! g diff --quiet --no-ext-diff "$head_sha" -- scripts/run-stage-review.sh; then
-        echo "unavailable: an agent cannot review a change to scripts/run-stage-review.sh" >&2
-        exit 1
+# A stage can start only if every selected finder can review the entire
+# scope. Recheck the mutable inputs at each dispatch boundary.
+preflight_scope() {
+    local canonical canonical_rev dirty entry
+    if [ "${#agents[@]}" -gt 0 ]; then
+        [ "$repo" = . ] || die "agent finders require a local branch review"
+        [ "$scope" = auto ] || [ "$scope" = base ] || die "agent finders require a branch review"
+        canonical="$(review_default_base)"
+        [ -n "$canonical" ] || die "agent finders require a default branch"
+        canonical_rev="$(g merge-base "$canonical" "$head_sha")" || die "cannot resolve the default branch merge base"
+        [ "$canonical_rev" = "$rev" ] || die "agent finders require the default branch merge base"
+        # The pinned scope helper protects the legacy launchers.
+        if ! g diff --quiet --no-ext-diff "$rev" "$head_sha" -- scripts/run-stage-review.sh ||
+            ! g diff --quiet --no-ext-diff "$head_sha" -- scripts/run-stage-review.sh; then
+            echo "unavailable: an agent cannot review a change to scripts/run-stage-review.sh" >&2
+            exit 1
+        fi
+        dirty="$(git_status_porcelain)" || die "cannot check review checkout"
+        [ -z "$dirty" ] || die "agent reviews require a clean checkout at $head_sha"
+    elif [ "${#prompt_finders[@]}" -gt 0 ] && { [ "$scope" = auto ] || [ "$scope" = uncommitted ]; }; then
+        # The pinned runner compares HEAD to disk. A path with changes in
+        # both status columns can hide its staged version entirely. Disable
+        # rename pairing so staged destinations are checked independently.
+        dirty="$(git_status_porcelain --no-renames)" || die "cannot check review checkout"
+        while IFS= read -r entry; do
+            case "$entry" in
+            [MADTURC][MADTURC]*) die "non-Codex finders cannot review staged and unstaged edits to the same path. Select a Codex finder or separate the changes." ;;
+            esac
+        done <<<"$dirty"
     fi
-fi
+}
 
 # Use the same separate staged, unstaged and untracked inputs as the prompt.
 # A combined diff against HEAD cannot see an intermediate staged version.
@@ -298,18 +325,16 @@ fi
 # refs are pinned above. Implicit scopes must keep their live default base
 # because adding --base would change what the runner reviews.
 check_subject() {
-    local current dirty
+    local current
     [ "$(resolve_commit HEAD)" = "$head_sha" ] || die "review HEAD changed during dispatch"
     if [ -z "$base" ]; then
         current="$(cd "$repo" && review_default_base)"
         [ -n "$current" ] && [ "$(resolve_commit "$current")" = "$base_sha" ] || die "default review base changed during dispatch"
     fi
-    if [ "${#agents[@]}" -gt 0 ]; then
-        dirty="$(cd "$repo" && git_status_porcelain)" || die "cannot check review checkout"
-        [ -z "$dirty" ] || die "agent reviews require a clean checkout at $head_sha"
-    elif [ -n "$snapshot" ]; then
+    if [ -n "$snapshot" ]; then
         [ "$(worktree_snapshot)" = "$snapshot" ] || die "review worktree or index changed during dispatch"
     fi
+    preflight_scope
 }
 
 # Keep the runner status even when later finders must still run.
@@ -329,7 +354,6 @@ if "$envelope" || { [ "$count" = 1 ] && [ "${#agents[@]}" = 0 ]; }; then
 fi
 
 if [ "${#agents[@]}" -gt 0 ]; then
-    [ "$repo" = . ] || die "agent finders require a local branch review"
     args+=(--base "$rev")
 elif [ -n "$base" ]; then
     args+=(--base "$base_sha")
