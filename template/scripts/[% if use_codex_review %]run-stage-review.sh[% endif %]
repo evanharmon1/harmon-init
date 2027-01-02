@@ -32,6 +32,7 @@ base=
 commit_ref=
 policy=
 finder=
+user_focus=false
 args=("$stage")
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -69,7 +70,10 @@ while [ "$#" -gt 0 ]; do
             continue
             ;;
         --repo-root) repo="$2" ;;
-        --focus) [[ "$2" != -* ]] || die "focus must not start with a flag" ;;
+        --focus)
+            [[ "$2" != -* ]] || die "focus must not start with a flag"
+            user_focus=true
+            ;;
         esac
         args+=("$1" "$2")
         shift 2
@@ -85,6 +89,7 @@ while [ "$#" -gt 0 ]; do
         ;;
     -*) die "unknown flag $1" ;;
     *)
+        [ -z "$1" ] || user_focus=true
         args+=("$1")
         shift
         ;;
@@ -175,6 +180,8 @@ count="${#selected[@]}"
 # shellcheck source=/dev/null
 . "$assets/lib/finder-policy.sh"
 agents=()
+prompt_finders=()
+no_prompt=false
 for slug in "${selected[@]}"; do
     kind="$(jq -er --arg f "$slug" '.finders[] | select(.slug == $f) | .kind // "cli"' "$registry")" ||
         die "unregistered finder '$slug'"
@@ -182,6 +189,7 @@ for slug in "${selected[@]}"; do
     agent)
         [ -z "$reasoning" ] || die "--reasoning cannot be used with agent finder '$slug' because policy sets its effort"
         agents+=("$slug")
+        prompt_finders+=("$slug")
         ;;
     cli)
         target="$(jq -er --arg f "$slug" '.finders[] | select(.slug == $f) | .invocation.target' "$registry")" ||
@@ -189,10 +197,73 @@ for slug in "${selected[@]}"; do
         tool="${target#"$stage:"}"
         finder_binding_check "$registry" "$slug" "$stage" "$tool"
         [ "$tool" = codex ] || [ "$repo" = . ] || die "--repo-root requires Codex"
+        if [ "$tool" != codex ]; then
+            prompt_finders+=("$slug")
+            [ "$tool" != coderabbit ] || no_prompt=true
+        fi
         ;;
     *) die "'$slug' is not a local finder" ;;
     esac
 done
+# The pinned finder reader does not project review_guidelines. Parse the
+# governing table with its own TOML parser, even for a caller's projection.
+# Only non-Codex prompts need this addition. Codex assembles its own.
+review_context=
+if [ "${#prompt_finders[@]}" -gt 0 ]; then
+    if [ ! -f "$scratch/.devflow.toml" ]; then
+        mkdir "$scratch/lib"
+        read_base .devflow.toml "$scratch/.devflow.toml"
+        read_base "$assets/lib/toml-lite.mjs" "$scratch/lib/toml-lite.mjs"
+    fi
+    (cd "$scratch" && node --input-type=module <<'JS'
+import { readFileSync, writeFileSync } from "node:fs"
+import { parseToml } from "./lib/toml-lite.mjs"
+const table = parseToml(readFileSync(".devflow.toml", "utf8")).review_guidelines ?? {}
+if (typeof table !== "object" || Array.isArray(table) || ("file" in table && "text" in table))
+  throw Error("invalid review_guidelines table")
+for (const key of ["file", "text", "challenge_focus", "review_focus"]) {
+  if (!(key in table)) continue
+  const value = table[key]
+  if (typeof value !== "string" || value.includes("\0")) throw Error("invalid review_guidelines." + key)
+  if (key === "file" && (!value || /^[-/]|[\\\r\n]/.test(value) || value.split("/").includes("..")))
+    throw Error("review_guidelines.file must be a repository-relative path")
+  writeFileSync(key, value)
+}
+JS
+    ) || die "cannot read governing review guidelines"
+    if [ -f "$scratch/file" ]; then
+        read_base "$(cat "$scratch/file")" "$scratch/text"
+    elif [ ! -f "$scratch/text" ]; then
+        entry="$(g ls-tree "$rev" -- docs/review-guidelines.md)"
+        [ -z "$entry" ] || read_base docs/review-guidelines.md "$scratch/text"
+    fi
+    if [ -f "$scratch/text" ]; then
+        review_context="Repository review guidelines at $rev:
+$(cat "$scratch/text")"
+    fi
+    if ! "$user_focus" && [ -s "$scratch/${stage}_focus" ]; then
+        review_context="${review_context:+$review_context$'\n\n'}Configured $stage focus: $(cat "$scratch/${stage}_focus")"
+    fi
+    if "$user_focus" && [ -n "$review_context" ]; then
+        review_context="$review_context"$'\n\nCaller focus:'
+    fi
+    if "$no_prompt" && [ -n "$review_context" ]; then
+        die "the CodeRabbit CLI cannot accept the repository review instructions"
+    fi
+fi
+
+# The pinned dispatcher forwards --focus as one argument to the prompt.
+# Prefix repository text so it cannot be parsed as a runner option.
+finder_args() {
+    local name
+    pass=("${args[@]}")
+    for name in ${prompt_finders[@]+"${prompt_finders[@]}"}; do
+        if [ "$name" = "$1" ] && [ -n "$review_context" ]; then
+            pass=("$stage" --focus "$review_context" "${args[@]:1}")
+        fi
+    done
+}
+
 # The public Codex script otherwise accepts only its built-in slug. The
 # dispatcher checks aliases, but does not pass --finder-registry to Codex.
 export STAGE_REVIEW_REGISTRY="$registry"
@@ -219,7 +290,7 @@ worktree_snapshot() (
     git hash-object "$scratch/raw" "$scratch/nested"
 )
 snapshot=
-if [ "$count" -gt 1 ] && [ "${#agents[@]}" = 0 ]; then
+if [ "$count" -gt 1 ] && [ "${#agents[@]}" = 0 ] && { [ "$scope" = auto ] || [ "$scope" = uncommitted ]; }; then
     snapshot="$(worktree_snapshot)"
 fi
 
@@ -252,7 +323,8 @@ dispatch() {
 if "$envelope" || { [ "$count" = 1 ] && [ "${#agents[@]}" = 0 ]; }; then
     [ -z "$base" ] || args+=(--base "$base_sha")
     [ -z "$finder" ] || args+=(--finder "$finder")
-    dispatch "$dispatcher" "${args[@]}" --policy "$policy"
+    finder_args "${selected[0]}"
+    dispatch "$dispatcher" "${pass[@]}" --policy "$policy"
     exit "$status"
 fi
 
@@ -274,7 +346,7 @@ done
 
 run_agent() {
     local record="$scratch/agent-$1" candidate
-    candidate="$("$dispatcher" "${args[@]}" --finder "$1" --policy "$record/policy.json" \
+    candidate="$("$dispatcher" "${pass[@]}" --finder "$1" --policy "$record/policy.json" \
         --envelope --run-id "manual-$$-$1" --head "$head_sha" --stage "$stage" --round 1 \
         --slot "$1" --tier "$(cat "$record/tier")" --record-dir "$record" --registry "$registry")" || return $?
     # The runner prints a candidate path. Surface its contents before cleanup.
@@ -291,10 +363,11 @@ index=0
 for slug in "${selected[@]}"; do
     index=$((index + 1))
     echo "==> [$index/$count] $stage finder $slug" >&2
+    finder_args "$slug"
     if [ -d "$scratch/agent-$slug" ]; then
         dispatch run_agent "$slug"
     else
-        dispatch "$dispatcher" "${args[@]}" --finder "$slug" --policy "$policy"
+        dispatch "$dispatcher" "${pass[@]}" --finder "$slug" --policy "$policy"
     fi
     [ "$first_failure" != 0 ] || first_failure="$status"
 done
