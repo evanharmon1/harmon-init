@@ -387,7 +387,10 @@ conventional file, the instructions are the built-in text alone, byte for byte
 **Both the table and the file are read from the review's base revision, never
 the working tree** — the merge base for a branch-scoped review (explicit
 `--base`, or the auto-detected union of commits and worktree), the commit's
-parent for `--commit`, `HEAD` for `--uncommitted`. A change therefore cannot
+parent for direct Codex `--commit`, `HEAD` for `--uncommitted`. For a public
+stage with skills sync, `--commit` reads the guidelines and reader at the
+same governing revision as the finder list, derived from the first parent
+and the default branch. A change therefore cannot
 rewrite the instructions that review it: editing `docs/review-guidelines.md`
 or `[review_guidelines]` on the branch takes effect for the *next* branch,
 once it has merged. The policy reader is materialized from the same revision

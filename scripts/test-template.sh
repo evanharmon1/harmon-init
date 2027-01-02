@@ -3489,6 +3489,10 @@ test_review_routing() (
         cp taskfiles/foreman.yml "$fixture/taskfiles/"
     fi
     cp scripts/run-stage-review.sh "$fixture/scripts/"
+    cp scripts/codex-review.sh "$job_tmp/real-codex-review.sh"
+    mkdir "$fixture/scripts/lib" "$fixture/docs"
+    cp scripts/lib/{review-scope.sh,finder-policy.sh} "$fixture/scripts/lib/"
+    echo BASE_GUIDELINE >"$fixture/docs/review-guidelines.md"
     cp "$repo_root/$assets/"{stage-review.sh,devflow-policy.mjs} "$fixture/$assets/"
     cp "$repo_root/$assets/lib/"{review-scope.sh,finder-policy.sh,toml-lite.mjs} "$fixture/$assets/lib/"
     mkdir "$fixture/$assets/schemas"
@@ -3520,6 +3524,12 @@ if [ "$1" = challenge ] && [ "${2:-}" = --policy ]; then
 fi
 if [ "$1" = review ]; then
     case "${MOVE_REF:-}" in
+    index)
+        echo intermediate >subject
+        git add subject
+        echo change >subject
+        ;;
+    unstaged) echo drift >subject ;;
     base) git branch -f main HEAD ;;
     head) git -c user.name=Fixture -c user.email=fixture@example.org commit -qm moved --allow-empty ;;
     esac
@@ -3563,6 +3573,7 @@ STUB
     cp scripts/codex-review.sh "$assets/finder-review.sh"
     git init -q -b main
     git config core.excludesFile /dev/null
+    git config commit.gpgsign false
     git add .
     git -c user.name=Fixture -c user.email=fixture@example.org commit -qm initial
     for stage in challenge review; do
@@ -3646,6 +3657,21 @@ STUB
         esac
     done
     : >"$CALLS"
+    # Only the index changes in the first case. The on-disk file still
+    # matches HEAD, so a single combined worktree diff would miss it.
+    for change in index unstaged; do
+        if [ "$change" = index ]; then
+            # Keep the same MM status and final bytes across both snapshots.
+            echo initial >subject
+            git add subject
+            echo change >subject
+        fi
+        : >"$CALLS"
+        if MOVE_REF="$change" ./scripts/run-stage-review.sh review 2>"$job_tmp/refusal"; then exit 1; fi
+        grep -q 'worktree or index changed' "$job_tmp/refusal"
+        [ "$(wc -l <"$CALLS")" -eq 1 ]
+        git restore --source=HEAD --staged --worktree subject
+    done
     # CLI-only scopes keep their original shape, with explicit refs pinned.
     feature_sha="$(git rev-parse HEAD)"
     task review -- --finder second --base main
@@ -3697,7 +3723,8 @@ STUB
     grep -q 'unavailable: the captured range edits agent-registry.json' "$job_tmp/refusal"
     : >"$CALLS"
     # A branch cannot opt in a new finder or supply the reader that approves it.
-    echo 'throw new Error("branch reader loaded")' >"$assets/devflow-policy.mjs"
+    echo 'import {writeFileSync} from "node:fs"; writeFileSync(process.env.READER_MARKER, "loaded"); console.log("{}")' >"$assets/devflow-policy.mjs"
+    echo BRANCH_GUIDELINE >docs/review-guidelines.md
     echo 'invalid policy' >.devflow.toml
     echo '{}' >agent-registry.json
     git -c user.name=Fixture -c user.email=fixture@example.org commit -qam governance
@@ -3714,6 +3741,39 @@ STUB
     git -c user.name=Fixture -c user.email=fixture@example.org commit -qam followup
     task review -- --commit HEAD --finder second feature-scope
     grep -q ' feature-scope$' "$CALLS"
+
+    # Exercise the actual Codex script. Only its binary is a stand-in.
+    (
+        mkdir "$job_tmp/bin"
+        export PATH="$job_tmp/bin:$PATH" READER_MARKER="$job_tmp/reader-loaded"
+        export CODEX_HOME="$job_tmp/home" CODEX_REVIEW_TEST_ROOT="$job_tmp" PROMPT="$job_tmp/prompt"
+        cat >"$job_tmp/bin/codex" <<'CODEX'
+#!/usr/bin/env bash
+if [ "$*" = "exec review --help" ]; then echo '  --effort <LEVEL>'; exit 0; fi
+cat >"$PROMPT"
+CODEX
+        chmod +x "$job_tmp/bin/codex"
+        [ "$(command -v codex)" = "$job_tmp/bin/codex" ]
+        cp "$job_tmp/real-codex-review.sh" scripts/codex-review.sh
+        git replace HEAD HEAD^
+        task review -- --commit HEAD --finder codex-verification
+        grep -q BASE_GUIDELINE "$PROMPT"
+        grep -q '^+followup' "$PROMPT"
+        [ ! -e "$READER_MARKER" ]
+        git replace -d HEAD
+        # An external assertion cannot select a different reader revision.
+        if STAGE_REVIEW_REGISTRY=agent-registry.json STAGE_REVIEW_COMMIT_REV="$(git rev-parse HEAD^)" \
+            ./scripts/codex-review.sh review --commit HEAD --policy "$job_tmp/policy.json" 2>"$job_tmp/refusal"; then
+            exit 1
+        fi
+        grep -q 'cannot confirm the stage' "$job_tmp/refusal"
+        [ ! -e "$READER_MARKER" ]
+        # A direct call keeps the first-parent rule.
+        task review:codex -- --commit HEAD
+        grep -q BRANCH_GUIDELINE "$PROMPT"
+        [ -f "$READER_MARKER" ]
+        git restore scripts/codex-review.sh
+    )
 
     # A commit already on main cannot supply its own reader or policy.
     git checkout -q main
