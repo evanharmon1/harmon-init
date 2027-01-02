@@ -2,11 +2,11 @@
 // advance-to-integration.mjs — the body of advance-to-integration.sh
 // (harmon-devkit#1920). The wrapper's header is the documented contract:
 // usage, the exit list the stage-outcome table maps, and the resume rules.
-import { readFileSync, existsSync, realpathSync, mkdtempSync, rmSync } from 'node:fs'
+import { readFileSync, existsSync, lstatSync, realpathSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
-import { join, resolve, dirname } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { join, resolve, dirname, basename } from 'node:path'
+import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -50,6 +50,12 @@ async function main(o, bind) {
     return r
   }
   const git = (...a) => must(EXIT.blocked, `git ${a[0]}`, run('git', a)).stdout.trim()
+  // Siblings can share both the run record and HEAD. Check the checkout
+  // before using inherited Git selectors to discover any of its state.
+  const identity = ['rev-parse', '--show-toplevel', '--absolute-git-dir', '--path-format=absolute', '--git-common-dir']
+  const isolated = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
+  const actual = must(EXIT.blocked, 'git rev-parse', run('git', identity, { env: isolated })).stdout.trim()
+  if (git(...identity) !== actual) stop(EXIT.blocked, 'inherited Git selectors conflict with the requested checkout')
   const read = (p) => JSON.parse(readFileSync(p, 'utf8'))
   const support = here
   const { branchHead, assertRunOwner, checkSlateLock, outstandingOverrides, stateRoot } = await import(pathToFileURL(join(support, 'run-record.mjs')).href)
@@ -222,7 +228,91 @@ async function main(o, bind) {
   // 4. The configured pre-PR gate on exactly this head. Only exit 0 passes.
   const target = policy.gates?.pre_pr
   if (typeof target !== 'string' || target === '') stop(EXIT.security, 'the run policy names no pre_pr gate')
-  const gate = run('task', [target], { stdio: ['ignore', 2, 2], timeout: o.timeout * 1000, killSignal: 'SIGKILL' })
+  const runGate = (grant) => {
+    const command = ['task', [target]]
+    const stdio = ['ignore', 2, 2]
+    const timeout = o.timeout * 1000
+    if (!grant) return run(...command, { stdio, timeout, killSignal: 'SIGKILL' })
+
+    // Give only this gate a process group. Keep both lease locks until the
+    // group has been signalled and its leader reaped, even on interruption.
+    return new Promise(resolve => {
+      const env = { ...process.env, ...grant.environment, DEVFLOW_LEASED_PRE_PR: '1' }
+      // The gate itself must retain both locks if this owner is killed.
+      const child = spawn(...command, { cwd: root, stdio: [...stdio, ...grant.lockFds], detached: true, env })
+      child.once('error', error => resolve({ error }))
+      if (!child.pid) return
+      let error
+      const stopGroup = () => {
+        try { process.kill(-child.pid, 'SIGKILL') } catch (e) {
+          if (e.code === 'ESRCH') return
+          process.stderr.write(`${tool}: cannot stop gate group: ${e.message}\n`)
+          return e
+        }
+      }
+      const cancel = code => {
+        if (error) return
+        error = { code }
+        stopGroup()
+      }
+      const signals = ['SIGINT', 'SIGHUP', 'SIGTERM', 'SIGQUIT']
+      for (const signal of signals) process.on(signal, cancel)
+      const timer = setTimeout(cancel, timeout, 'ETIMEDOUT')
+      child.once('exit', (status, signal) => {
+        clearTimeout(timer)
+        for (const name of signals) process.off(name, cancel)
+        // Even a successful leader can leave children. Signal the group once,
+        // synchronously here if the timeout or an interrupt didn't already do it.
+        if (!error) {
+          const failure = stopGroup()
+          if (status === 0) error = failure
+        }
+        resolve({ status, signal, error })
+      })
+    })
+  }
+  let gate
+  try {
+    const runLease = join(directory, 'lane-lease.json')
+    const binding = lstatSync(runLease, { throwIfNoEntry: false })
+    // Solo runs can have only a worktree:new --lane marker. It supplies
+    // an expected ID, never the gate environment or proof of a live grant.
+    const admin = git('rev-parse', '--absolute-git-dir')
+    const key = admin === common ? 'main' : 'linked-' + basename(admin)
+    const file = binding ? runLease : join(common, `dev-flow-lease-${key}.json`)
+    let marker = binding ?? lstatSync(file, { throwIfNoEntry: false })
+    if (!binding && marker?.isFile() && admin !== common) {
+      // Like provision-lane's superseded check, only a detached, single-link
+      // anchor proves that this admin name belonged to a previous checkout.
+      const anchor = lstatSync(file + '.anchor', { bigint: true })
+      const current = lstatSync(join(admin, 'commondir'), { bigint: true })
+      if (anchor.isFile() && current.isFile() && anchor.dev === current.dev &&
+          anchor.nlink === 1n && anchor.ino !== current.ino) marker = undefined
+    }
+    if (marker) {
+      if (!marker.isFile()) throw new Error('invalid lane lease')
+      const lease = read(file)
+      if (binding && (lease.run_id !== pointer.run_id || lease.generation !== pointer.generation)) {
+        throw new Error('invalid lane lease for this run generation')
+      }
+      // Load only the trusted stage owner's sibling, never a lane copy.
+      const launcher = realpathSync(join(support, '../../orchestrate/assets/provision-lane.mjs'))
+      const worktree = realpathSync(git('rev-parse', '--show-toplevel'))
+      if (launcher.startsWith(worktree + '/')) throw new Error('cannot load a lane launcher from the feature worktree')
+      const { withVerifiedLaneLease } = await import(pathToFileURL(launcher).href)
+      gate = await withVerifiedLaneLease(root, lease.id, grant => {
+        const current = read(pointerPath)
+        if (current.run_id !== pointer.run_id || current.generation !== pointer.generation) {
+          throw new Error('active run changed before the gate')
+        }
+        cleanCheckout('before the pre_pr gate')
+        return runGate(grant)
+      })
+    } else gate = runGate()
+  } catch (error) {
+    if (error instanceof Stop) throw error
+    stop(EXIT.security, `pre_pr gate could not verify lane lease: ${error.message}`)
+  }
   if (gate.error || gate.status !== 0) stop(EXIT.security, `pre_pr gate task ${target} did not pass (${gate.error?.code ?? (gate.status === null ? `signal ${gate.signal}` : `exit ${gate.status}`)})`)
   cleanCheckout('after the pre_pr gate')
 

@@ -523,6 +523,11 @@ acquire s1 alice --issues 11,12,13,14
 [ "$(lock_scope s1)" = "alice:7:11,12,13,14" ] || fail "widening the reservation did not record the new issue set"
 pass "lock acquire --issues widens the reservation, keeping the recorded milestone"
 
+expect_refused "attribution on an unowned record" "existing owned run" \
+    rr alice escaped-defect --run-id run-a --introducing-pr 123 --missed-stage challenge --finder bot --class stale-cache
+[ ! -e "$state/runs/run-a/owner-slate" ] || fail "attribution claimed an unowned run"
+cmp -s "$run" "$tmp/run-a-unplanned.json" || fail "attribution changed an unowned record"
+
 new_run run-z
 cp "$state/runs/run-z/run.json" "$tmp/run-z.json"
 expect_refused "run outside the plan" "run run-z is not a lane in any revision of slate s1's plan" \
@@ -571,6 +576,146 @@ rr alice transition --run-id run-a --stage claim --exit "resolved" --at 2026-01-
 [ "$(jq -c '.receipts' "$run")" = '[{"kind":"transition","stage":"claim","entered_at":"2026-01-01T00:01:00Z"}]' ] ||
     fail "transition did not append its matching receipt"
 pass "transition appends the stage and its receipt, and closes the previous exit"
+
+# A digest is optional for old records, but exact when present (#955).
+receipt_fixture="$repo/ai/schemas/fixtures/run.schema/valid/receipts-transition-pass.json"
+node "$asset_dir/validate-result-schemas.mjs" run "$receipt_fixture" --no-adjudications >/dev/null ||
+    fail "legacy pass receipt was refused"
+jq '.receipts[-1].digest = ("sha256:" + ("a"*64))' "$receipt_fixture" >"$tmp/digested.json"
+node "$asset_dir/validate-result-schemas.mjs" run "$tmp/digested.json" --no-adjudications >/dev/null ||
+    fail "valid receipt digest was refused"
+jq '.receipts[-1].digest = "sha256:abc"' "$receipt_fixture" >"$tmp/bad-digest.json"
+if node "$asset_dir/validate-result-schemas.mjs" run "$tmp/bad-digest.json" --no-adjudications >/dev/null 2>&1; then
+    fail "a truncated pass digest was accepted"
+fi
+pass "legacy and digested confidence receipts validate, malformed digests do not"
+
+# Admission uses both this round's peer heads and every round's finding IDs.
+(
+    repo="$tool_root"
+    state="$repo/.git/dev-flow-v2"
+    git -C "$repo" branch fixture-run-peers HEAD
+    new_run run-peers
+    write_plan s-peers 900956:run-peers
+    acquire s-peers alice
+    dir="$state/runs/run-peers"
+    head="$(git -C "$repo" rev-parse HEAD)"
+    echo '{"stages":{"challenge":{"finders":["codex-adversarial","copilot-adversarial"]}}}' >"$dir/policy.json"
+    peer_write() { (cd "$repo" && RUN_RECORD_OWNER_TOKEN="$(token_for s-peers)" node "$writer" "$@" --slate s-peers --session alice --run-id run-peers) >/dev/null; }
+    for stage in claim implement verify challenge; do
+        peer_write transition --stage "$stage" --exit fixture --at 2026-01-01T00:01:00Z
+    done
+    fixtures="$repo/ai/schemas/fixtures/result.challenger.schema/valid"
+    jq --arg head "$head" '.run.run_id = "run-peers" | .head = $head | .payload.reviewed_head = $head |
+        .produced_at = "2026-01-01T00:02:00Z"' "$fixtures/empty-findings.json" >"$tmp/first-peer.json"
+    jq '.payload.finder = "copilot-adversarial"' "$tmp/first-peer.json" >"$tmp/second-peer.json"
+    peer_write receipt --pass "$tmp/first-peer.json"
+    first="$dir/passes/challenge-r1-codex-adversarial.json"
+    jq --slurpfile source "$fixtures/single-finding-null-line.json" '
+        .payload |= (.findings = $source[0].payload.findings | .counts = $source[0].payload.counts |
+        .attack_scenarios = $source[0].payload.attack_scenarios |
+        .findings[0].id = "challenge-r1-codex-adversarial-1" | .attack_scenarios[1].finding_id = .findings[0].id)' \
+        "$tmp/first-peer.json" >"$tmp/changed-ids.json"
+    jq '.head = ("b"*40) | .payload.reviewed_head = .head' "$tmp/first-peer.json" >"$tmp/changed-head.json"
+    refuse_replaced_peer() {
+        local replacement="$1" candidate="$2" name="$3"
+        cp "$dir/run.json" "$tmp/before-peer.json"
+        cp "$replacement" "$first"
+        node "$asset_dir/validate-result-schemas.mjs" envelope "$first" >/dev/null || fail "invalid replacement fixture"
+        expect_refused "replaced peer before $name" "pass digest mismatch for challenge-r1-codex-adversarial" \
+            peer_write receipt --pass "$candidate"
+        cmp -s "$dir/run.json" "$tmp/before-peer.json" && [ ! -e "$dir/passes/$name.json" ] &&
+            [ -z "$(find "$dir" \( -name '.input.*' -o -name '.context.*' -o -name '*.candidate.*' \) -print)" ] ||
+            fail "a refused $name changed the run or left admission files"
+        cp "$tmp/first-peer.json" "$first"
+    }
+    refuse_replaced_peer "$tmp/changed-ids.json" "$tmp/second-peer.json" challenge-r1-copilot-adversarial
+    refuse_replaced_peer "$tmp/changed-head.json" "$tmp/second-peer.json" challenge-r1-copilot-adversarial
+    peer_write receipt --pass "$tmp/second-peer.json"
+    jq -n --arg head "$head" '{schema:2,run_id:"run-peers",stage:"challenge",round:1,reviewed_head:$head,adjudications:[]}' >"$tmp/peers-adj.json"
+    peer_write adjudicate --file "$tmp/peers-adj.json"
+    jq '.payload.round = 2' "$tmp/first-peer.json" >"$tmp/next-peer.json"
+    refuse_replaced_peer "$tmp/changed-ids.json" "$tmp/next-peer.json" challenge-r2-codex-adversarial
+    peer_write receipt --pass "$tmp/next-peer.json"
+    cmp -s "$tmp/next-peer.json" "$dir/passes/challenge-r2-codex-adversarial.json" &&
+        jq -e '[.receipts[] | select(.kind == "pass")] | length == 3' "$dir/run.json" >/dev/null ||
+        fail "restoring the peer did not allow a clean retry"
+    (cd "$repo" && RUN_RECORD_OWNER_TOKEN="$(token_for s-peers)" node "$writer" lock release --slate s-peers --session alice) >/dev/null
+    pass "new receipts reject replaced peer heads and finding IDs and succeed after restoration"
+)
+
+# A directive reopens challenge after a pass in round 1 and a failure without
+# a pass in round 2. The receipt must locate the failure before the reopening.
+(
+    repo="$tool_root"
+    state="$repo/.git/dev-flow-v2"
+    git -C "$repo" branch fixture-run-cut HEAD
+    new_run run-cut
+    write_plan s-cut 900955:run-cut
+    acquire s-cut alice
+    dir="$state/runs/run-cut"
+    head="$(git -C "$repo" rev-parse HEAD)"
+    echo '{"branch":"fixture-run-cut"}' >"$dir/branch.json"
+    echo '{"stages":{"challenge":{"finders":["codex-adversarial"]},"review":{"finders":["codex-verification"]}}}' >"$dir/policy.json"
+    cut_write() { (cd "$repo" && RUN_RECORD_OWNER_TOKEN="$(token_for s-cut)" node "$writer" "$@" --slate s-cut --session alice --run-id run-cut) >/dev/null; }
+    for stage in claim implement verify challenge; do
+        cut_write transition --stage "$stage" --exit fixture --at 2026-01-01T00:01:00Z
+    done
+    jq --arg head "$head" '.run.run_id = "run-cut" | .head = $head | .payload.reviewed_head = $head |
+        .produced_at = "2026-01-01T00:02:00Z"' \
+        "$repo/ai/schemas/fixtures/result.challenger.schema/valid/empty-findings.json" >"$tmp/cut-pass.json"
+    cut_write receipt --pass "$tmp/cut-pass.json"
+    jq -n --arg head "$head" '{schema:2,run_id:"run-cut",stage:"challenge",round:1,reviewed_head:$head,adjudications:[]}' >"$tmp/cut-adj.json"
+    cut_pass="$dir/passes/challenge-r1-codex-adversarial.json"
+    cut_adj="$dir/adjudications/challenge-r1.json"
+    jq '.producer.model = "replacement"' "$tmp/cut-pass.json" >"$cut_pass"
+    expect_refused "replacement before adjudication" "pass digest mismatch" cut_write adjudicate --file "$tmp/cut-adj.json"
+    [ ! -e "$cut_adj" ] || fail "a replaced pass consumed the immutable adjudication slot"
+    jq -c . "$tmp/cut-pass.json" >"$cut_pass"
+    expect_refused "reformatted pass before adjudication" "pass digest mismatch" cut_write adjudicate --file "$tmp/cut-adj.json"
+    [ ! -e "$cut_adj" ] || fail "a reformatted pass consumed the immutable adjudication slot"
+    cp "$tmp/cut-pass.json" "$cut_pass"
+    cut_write adjudicate --file "$tmp/cut-adj.json"
+    cmp -s "$tmp/cut-adj.json" "$cut_adj" || fail "restored pass did not allow the original adjudication"
+    jq --arg head "$head" '.slot_failures = [{stage:"challenge",round:2,slot:"codex-adversarial",reason:"finder_unavailable",head:$head}]' \
+        "$dir/run.json" >"$tmp/cut-run.json"
+    cp "$tmp/cut-run.json" "$dir/run.json"
+    cut_write directive --kind stop-stage --to-stage review --actor maintainer --source session --instruction 'Stop challenge' --head "$head"
+    advance_bound run-cut challenge cut_write transition --stage review --exit 'ended by directive #0'
+    jq --arg head "$head" '.slot_failures += [{stage:"review",round:1,slot:"codex-verification",reason:"finder_unavailable",head:$head}]' \
+        "$dir/run.json" >"$tmp/cut-review.json"
+    cp "$tmp/cut-review.json" "$dir/run.json"
+    cut_write directive --kind move-to-stage --to-stage challenge --actor maintainer --source session --instruction 'Reopen challenge' --head "$head"
+    for stage in implement verify challenge; do
+        cut_write transition --stage "$stage" --exit fixture
+    done
+    jq -e '.stage_transitions[-1].epoch == {number:2,round:1,invocations:2} and
+        .receipts[-1].stage == "challenge" and .receipts[-1].slot_failure_count == 2 and
+        all(.receipts[:-1][]; has("slot_failure_count") | not)' "$dir/run.json" >/dev/null ||
+        fail "the reopening receipt did not anchor exactly the preceding slot failures"
+    # Reopening review from challenge is a bound advance. A lost acknowledgement
+    # must allow an exact retry, including the writer's original failure cutoff.
+    cut_write directive --kind move-to-stage --to-stage review --actor maintainer --source session --instruction 'Reopen review' --head "$head"
+    at="$(jq -r '.directives[-1].at' "$dir/run.json")"
+    binding=()
+    while IFS= read -r line; do binding+=("$line"); done < <(bind_advance run-cut challenge)
+    advance=(transition --stage review --exit fixture "${binding[@]}")
+    cut_write "${advance[@]}" --at "$at"
+    jq -e '.receipts[-1].slot_failure_count == 2 and .stage_transitions[-1].epoch.invocations == 1' "$dir/run.json" >/dev/null ||
+        fail "missing review cutoff on bound advance"
+    cp "$dir/run.json" "$tmp/cut-landed.json"
+    cut_write "${advance[@]}" --at "$at" || fail "exact retry with a failure cutoff refused"
+    cmp -s "$dir/run.json" "$tmp/cut-landed.json" || fail "retry rewrote the advance"
+    expect_refused 'cutoff retry without --at' 'explicit --at' cut_write "${advance[@]}"
+    expect_refused 'cutoff retry with different --at' 'run is in stage review' cut_write "${advance[@]}" --at 2026-01-01T00:00:00Z
+    for change in 'del(.receipts[-1].slot_failure_count)' '.receipts[-1].slot_failure_count = 1' '.slot_failures[0].reason = "breadth_exhausted"'; do
+        jq "$change" "$tmp/cut-landed.json" >"$dir/run.json"
+        expect_refused "different cutoff or bound record: $change" 'run is in stage review' cut_write "${advance[@]}" --at "$at"
+    done
+    cp "$tmp/cut-landed.json" "$dir/run.json"
+    (cd "$repo" && RUN_RECORD_OWNER_TOKEN="$(token_for s-cut)" node "$writer" lock release --slate s-cut --session alice) >/dev/null
+    pass "a failure-only round has an ordered receipt boundary on directed reopening"
+)
 
 cp "$run" "$tmp/before.json"
 expect_refused "edge outside the allowed set" "not a valid transition from claim" \
@@ -702,6 +847,50 @@ expect_refused "tampered plan on a run write" "failed \`plan\` validation" \
 [ ! -e "$state/runs/run-t/owner-slate" ] || fail "a tampered plan produced an owner record"
 rm "$state/slates/s8/plan.json"
 pass "a plan whose digest chain is tampered is refused before any lock or ownership is recorded"
+
+# Escape metadata can come from the issue before kickoff. It is independent
+# of any genuine intervention already on this run.
+escape_args=(escaped-defect --run-id run-a --introducing-pr 123 --missed-stage challenge --finder bot --class stale-cache)
+for flag in missed-stage finder class; do
+    case "$flag" in
+    missed-stage) rest=(--finder bot --class stale-cache) ;;
+    finder) rest=(--missed-stage challenge --class stale-cache) ;;
+    class) rest=(--missed-stage challenge --finder bot) ;;
+    esac
+    expect_usage "missing $flag" "--$flag" rr alice escaped-defect --run-id run-a --introducing-pr 123 "${rest[@]}"
+done
+expect_usage "unknown stage before binding" "missed-stage" rr alice escaped-defect --run-id unbound \
+    --introducing-pr 123 --missed-stage deploy --finder bot --class test
+expect_usage "future attribution" "future" rr alice "${escape_args[@]}" --at 2999-01-01T00:00:00Z
+expect_usage "sub-millisecond attribution" "millisecond" rr alice "${escape_args[@]}" --at 2026-01-01T00:03:41.0001Z
+jq '.interventions' "$run" >"$tmp/before-escape"
+rr alice "${escape_args[@]}" --at 2026-01-01T00:03:41Z >/dev/null
+rr alice "${escape_args[@]}" --at 2026-01-01T00:03:42Z >/dev/null
+jq -e --slurpfile before "$tmp/before-escape" '.interventions == $before[0] and (.escaped_defects | map(del(.seq,.digest,.prev_digest))) == [{
+    introducing_pr:123,missed_stage:"challenge",finder:"bot",class:"stale-cache",at:"2026-01-01T00:03:41Z"}]' "$run" >/dev/null ||
+    fail "escape retry duplicated metadata or changed interventions"
+rr alice "${escape_args[@]:0:9}" --class cache-race --at 2026-01-01T00:03:43Z >/dev/null
+expect_refused "backdated correction" "later" rr alice "${escape_args[@]}" --at 2026-01-01T00:03:42Z
+expect_usage "invalid date" "calendar" rr alice "${escape_args[@]}" --at 2026-02-30T00:03:43Z
+expect_usage "unsafe PR" "introducing-pr" rr alice escaped-defect --run-id run-a --introducing-pr 9007199254740992 \
+    --missed-stage review --finder bot --class test
+jq -e '.escaped_defects | length == 2 and .[1].class == "cache-race"' "$run" >/dev/null ||
+    fail "correction history lost or invalid write persisted"
+cp "$run" "$tmp/escape-clean"
+jq '.escaped_defects[0].class = "tampered"' "$tmp/escape-clean" >"$run"
+expect_refused "tampered retry" "escaped_defects" rr alice "${escape_args[@]:0:9}" --class cache-race
+expect_refused "tampered correction" "escaped_defects" rr alice "${escape_args[@]}"
+cp "$tmp/escape-clean" "$run"
+expect_refused "early close" "attribution" rr alice close --run-id run-a --outcome abandoned \
+    --exit early --at 2026-01-01T00:03:42Z
+node --input-type=module - "$asset_dir/../../retro/assets/dev-flow-stats.mjs" "$run" <<'NODE'
+import { readFileSync } from 'node:fs'
+const { verifyChain } = await import(process.argv[2])
+const entries = JSON.parse(readFileSync(process.argv[3])).escaped_defects
+const result = verifyChain(entries, ['introducing_pr', 'missed_stage', 'finder', 'class', 'at'])
+if (!result.ok || result.entries.length !== 2) throw Error(result.reason || "missing correction")
+NODE
+pass "escaped defect metadata is idempotent, chronological and independent of interventions"
 
 # -- interventions and ruling digests -------------------------------------
 mkdir -p "$state/slates/s1/orchestrator/run-a/a1"
@@ -995,6 +1184,9 @@ printf 'dispatch\n' >"$state/slates/s1/orchestrator/run-a/a1/dispatch.md"
 mkdir -p "$state/slates/s1/orchestrator/run-a/a2"
 printf '{}\n' >"$state/slates/s1/orchestrator/run-a/a2/watch.json"
 rr alice close --run-id run-a >/dev/null
+expect_usage "closed run bad date" "calendar" rr alice "${escape_args[@]}" --at 2026-02-30T00:03:43Z
+expect_usage "closed run bad PR" "introducing-pr" rr alice escaped-defect --run-id run-a \
+    --introducing-pr 0 --missed-stage challenge --finder bot --class test
 [ ! -e "$state/slates/s1/orchestrator/run-a" ] || fail "orchestrator files left in the slate directory"
 for archived in a1/dispatch.md a1/ruling-1.md a2/watch.json; do
     [ -f "$state/runs/run-a/orchestrator/$archived" ] || fail "orchestrator file $archived not archived into the run directory"
@@ -4627,6 +4819,13 @@ pass "legacy locks accept a supplied token with a warning; explicit recovery min
 # interventions; it must never adopt or overwrite an existing record.
 acquire planned-lane alice --issues 333
 PLAN_REVIEWER_TIER=economy write_plan planned-lane 333:run-planned-lane
+planned_escape() {
+    (cd "$repo" && node "$writer" escaped-defect --slate planned-lane --session alice \
+        --owner-token "$(token_for planned-lane)" --run-id run-planned-lane --introducing-pr 123 \
+        --missed-stage challenge --finder bot --class stale-cache --at 2026-01-01T00:00:30Z)
+}
+expect_refused "attribution before lane-init" "existing owned run" planned_escape
+[ ! -e "$state/runs/run-planned-lane" ] || fail "early attribution left run or ownership artifacts"
 node --input-type=module - "$asset_dir" "$state/slates/planned-lane/plan.json" >"$tmp/lane-policy.json" <<'NODE'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -4717,6 +4916,8 @@ jq -e '.schema == 2 and .receipts == [] and .stage_transitions[0].stage == "kick
 [ "$(jq -c '.disclosures' "$state/runs/run-planned-lane/policy.json")" = "$(jq -c '.disclosures' "$tmp/lane-policy.json")" ] ||
     fail "lane-init changed the policy reader's disclosures projection"
 [ "$(cat "$state/runs/run-planned-lane/owner-slate")" = planned-lane ] || fail "lane-init omitted slate binding"
+planned_escape >/dev/null
+jq -e '.escaped_defects[0].introducing_pr == 123' "$planned_record" >/dev/null || fail "owned lane lost attribution"
 (cd "$repo" && node "$writer" intervention --slate planned-lane --session alice \
     --owner-token "$(token_for planned-lane)" --run-id run-planned-lane --kind asked \
     --note 'planned-lane initialized' --at 2026-01-01T00:01:00Z) >/dev/null
@@ -4856,6 +5057,10 @@ retained_rr() {
     (cd "$repo" && node "$writer" "$@" --slate retained-lane --session alice --owner-token "$(token_for retained-lane)")
 }
 retained_rr lane-init --lane l334 --policy "$tmp/lane-policy.json" >/dev/null
+retained_id=41b91b66-bfb9-4923-8e8b-21b258aa7a8b
+retained_lease="$state/runs/run-retained-old/lane-lease.json"
+jq -nc --arg id "$retained_id" '{run_id:"run-retained-old",generation:1,id:$id}' >"$retained_lease"
+cp "$retained_lease" "$tmp/retained-original-lease.json"
 retained_pointer="$("$monitor" active-path --branch 334-l --repo-root "$repo")"
 "$monitor" activate --active-state "$retained_pointer" --run-id run-retained-old --branch 334-l \
     --expected-predecessor absent --expected-generation 0 --registry-revision "$retained_base" \
@@ -4910,6 +5115,14 @@ grep -q 'stale asset checkout' "$tmp/retained-stale.log" || fail "wrong stale pr
 git -C "$tool_root" update-ref refs/remotes/origin/main "$tools_current"
 pass "retained asset freshness preflight leaves no run record"
 
+# The lease follows the planned delivery even if its terminal pointer was
+# retired. When a pointer survives, its generation must agree with the file.
+jq '.generation = 2' "$tmp/retained-original-lease.json" >"$retained_lease"
+expect_refused "wrong retained generation" "predecessor lane lease" \
+    retained_rr lane-init --lane l334 --policy "$tmp/lane-policy.json"
+cmp -s "$tmp/retained-predecessor.json" "$retained_pointer" || fail "invalid lease changed predecessor"
+cp "$tmp/retained-original-lease.json" "$retained_lease"
+
 # A later activation failure rolls back files and allows an ordinary retry.
 real_bash="$(command -v bash)"
 mkdir -p "$tmp/activation-failure-bin"
@@ -4926,7 +5139,7 @@ retained_rc=0
 PATH="$tmp/activation-failure-bin:$PATH" retained_rr lane-init --lane l334 --policy "$tmp/lane-policy.json" >"$tmp/retained-activate.log" 2>&1 || retained_rc=$?
 [ "$retained_rc" -ne 0 ] || fail "injected activation failure accepted"
 grep -q 'injected activation failure' "$tmp/retained-activate.log" || fail "wrong activation refusal"
-for name in run.json policy.json owner-slate branch.json; do
+for name in run.json policy.json owner-slate branch.json lane-lease.json; do
     [ ! -e "$state/runs/run-retained-fix/$name" ] || fail "activation failure left $name"
 done
 cmp -s "$tmp/retained-predecessor.json" "$retained_pointer" || fail "failed activation changed predecessor"
@@ -4951,14 +5164,14 @@ BASH
     PATH="$tmp/activation-failure-bin:$PATH" retained_rr lane-init --lane l334 --policy "$tmp/lane-policy.json" >"$tmp/retained-post-publication.log" 2>&1 || retained_rc=$?
     [ "$retained_rc" -ne 0 ] || fail "post-publication failure accepted: $pointer_mode"
     grep -q 'injected post-publication failure' "$tmp/retained-post-publication.log" || fail "wrong post-publication refusal"
-    for name in run.json policy.json owner-slate branch.json; do
+    for name in run.json policy.json owner-slate branch.json lane-lease.json; do
         [ -f "$state/runs/run-retained-fix/$name" ] || fail "post-publication failure deleted $name: $pointer_mode"
     done
     if [ "$pointer_mode" = committed ]; then
         jq -e '.run_id == "run-retained-fix"' "$retained_pointer" >/dev/null || fail "activation did not publish its pointer"
     fi
     cp "$tmp/retained-predecessor.json" "$retained_pointer"
-    for name in run.json policy.json owner-slate branch.json; do
+    for name in run.json policy.json owner-slate branch.json lane-lease.json; do
         rm "$state/runs/run-retained-fix/$name"
     done
     pass "retained activation preserves run files after $pointer_mode publication failure"
@@ -4972,6 +5185,26 @@ jq -e '.branch == "334-l" and .run_id == "run-retained-fix"' \
     "$state/runs/run-retained-fix/branch.json" >/dev/null || fail "retained run has no generation-2 branch binding"
 jq -e '.run_id == "run-retained-fix" and .generation == 2' "$retained_pointer" >/dev/null || fail "retained active pointer did not advance"
 cmp -s "$tmp/retained-terminal.json" "$state/runs/run-retained-old/run.json" || fail "retained activation changed its terminal predecessor"
+cmp -s "$tmp/retained-original-lease.json" "$retained_lease" || fail "retained activation changed predecessor lease"
+jq -e --arg id "$retained_id" '.run_id == "run-retained-fix" and .generation == 2 and .id == $id' \
+    "$state/runs/run-retained-fix/lane-lease.json" >/dev/null || fail "retained activation lost the required checkout"
+(
+    git -C "$repo" worktree add -q --detach "$tmp/retained-other" "$retained_base"
+    cd "$tmp/retained-other"
+    export DEVFLOW_GATE_DIR="$tmp/retained-pool"
+    mkdir "$DEVFLOW_GATE_DIR"
+    # The owner must stop before the branch check or a push reservation,
+    # both with no local grant and with a different checkout's grant.
+    for grant in absent unrelated; do
+        if [ "$grant" = unrelated ]; then node "$asset_dir/../../orchestrate/assets/provision-lane.mjs" lease . >/dev/null; fi
+        expect_refused "retained owner with $grant grant" "lane lease" \
+            bash "$asset_dir/../../review/assets/push-fix-round.sh" --run-id run-retained-fix \
+            --active-state "$retained_pointer" --generation 2 --event retained-owner --remote origin \
+            --branch 334-l --host github.com --repo example/repo --against refs/remotes/origin/main \
+            --scratch-dir "$tmp/retained-push"
+    done
+)
+pass "retained generation requires its predecessor checkout before broker reservation"
 retained_rr transition --run-id run-retained-fix --stage claim >/dev/null
 for stage in implement verify challenge; do
     retained_rr transition --run-id run-retained-fix --stage "$stage" --exit 'regression fixture' >/dev/null
@@ -4998,6 +5231,9 @@ claim_restore_calls_twice="$(printf '%s\n%s' "$claim_restore_call" "$claim_resto
 [ "$(cat "$claim_transaction_log")" = "$claim_restore_calls_twice" ] || fail "foreign-branch reactivation did not pass the exact resolved claim inputs twice: $(cat "$claim_transaction_log")"
 git -C "$repo" update-ref -d refs/heads/334-l
 retained_rr lane-init --lane l334 --policy "$tmp/lane-policy.json" >"$tmp/retained-no-local-ref.json"
+jq -e --arg id "$retained_id" --slurpfile active "$retained_pointer" \
+    '.run_id == "run-retained-no-local-ref" and .id == $id and .generation == $active[0].generation' \
+    "$state/runs/run-retained-no-local-ref/lane-lease.json" >/dev/null || fail "retired pointer lost retained binding"
 jq -e '.run_id == "run-retained-no-local-ref" and .branch == "334-l"' \
     "$state/runs/run-retained-no-local-ref/branch.json" >/dev/null || fail "retained activation required a conductor-local lane branch"
 retained_registry="$(git -C "$repo" log -1 --format=%H "$retained_moved" -- agent-registry.json)"
@@ -5010,7 +5246,7 @@ pass "retained lane-init activates without a local lane branch using the slate r
 node --input-type=module - "$writer" "$repo" "$tmp" "$retained_moved" "$tmp/lane-policy.json" <<'IDENTITY'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const [writer, repo, tmp, base, policyFile] = process.argv.slice(2)
 process.argv[1] = tmp
@@ -5070,6 +5306,7 @@ fresh.merge_queue = [{ repo: 'owner/b', issue: 335, pr: 335 }]
 append(fresh)
 laneInit(args)
 const freshDir = join(root, 'runs/run-identity-fresh')
+assert.equal(existsSync(join(freshDir, 'lane-lease.json')), false, 'legacy retained run acquired a lease')
 const binding = JSON.parse(readFileSync(join(freshDir, 'branch.json')))
 assert.equal(binding.repo, 'owner/b')
 assert.equal(binding.repo_root, foreign)
@@ -5554,7 +5791,62 @@ ROWS
     ' "$repo/ai/schemas/fixtures/result.challenger.schema/valid/empty-findings.json" >"$tmp/ov-pass.json"
     jq -n --arg id "$ov" --arg head "$head" \
         '{schema:2,run_id:$id,stage:"challenge",round:1,reviewed_head:$head,adjudications:[]}' >"$tmp/ov-adj.json"
+    # Exercise the writer under a resolved two-slot policy in this isolated
+    # fixture, then restore the original override scenario.
+    primary="$(jq -r '.payload.finder' "$tmp/ov-pass.json")"
+    jq --arg primary "$primary" '.policy_schema_version = 3 | .run.breadth = {
+        challenge_selected: {value: [$primary, "other"]}, challenge_finders: {value: 2},
+        on_shortfall: {value: "disclose"}
+    }' "$tmp/ov-policy.json" >"$ov_dir/policy.json"
+    failed_slot=(slot-failure --stage challenge --round 1 --head "$head")
+    expect_refused 'duplicate failure cannot stand for both slots' 'duplicate slot' ow "${failed_slot[@]}" --slot other,other
+    expect_refused 'unknown slot in batch' 'not a configured challenge finder' ow "${failed_slot[@]}" --slot other,extra
+    cmp -s "$ov_run" "$tmp/override-open.json" || fail 'a refused failure batch left pending evidence'
+    ow "${failed_slot[@]}" --slot "$primary,other" >/dev/null
+    ow "${failed_slot[@]}" --slot "other,$primary" >/dev/null
+    jq -e --arg head "$head" --arg primary "$primary" '
+        (.slot_failures | map(.slot)) == [$primary, "other"] and
+        all(.slot_failures[]; .head == $head and .reason == "finder_unavailable")
+    ' "$ov_run" >/dev/null || fail 'all-unavailable round was not recorded exactly once'
+    expect_refused 'retry after all finders failed' 'exhausted' ow receipt --pass "$tmp/ov-pass.json"
+    cp "$tmp/override-open.json" "$ov_run"
+    # A failure before any receipt cannot pin a still-pending round to an old head.
+    moved="$(git -C "$repo" -c user.name=t -c user.email=t@t commit-tree "$head^{tree}" -p "$head" -m 'other finder head')"
+    moved_slot=(slot-failure --stage challenge --round 1 --head "$moved")
+    git -C "$repo" update-ref "refs/heads/fixture-$ov" "$moved" "$head"
+    expect_refused 'partial failure before any receipt' 'all configured slots' ow "${moved_slot[@]}" --slot other
+    cmp -s "$ov_run" "$tmp/override-open.json" || fail 'a partial failure pinned the round'
+    git -C "$repo" update-ref "refs/heads/fixture-$ov" "$head" "$moved"
+    expect_refused 'unavailable batch on stale head' 'current head' ow "${moved_slot[@]}" --slot "$primary,other"
     ow receipt --pass "$tmp/ov-pass.json" >/dev/null
+    cp "$ov_run" "$tmp/ov-one-pass.json"
+    git -C "$repo" update-ref "refs/heads/fixture-$ov" "$moved" "$head"
+    expect_refused 'failure cannot mix heads with receipt' 'current head' ow "${moved_slot[@]}" --slot other
+    cmp -s "$ov_run" "$tmp/ov-one-pass.json" || fail 'a refused failure changed the receipted round'
+    git -C "$repo" update-ref "refs/heads/fixture-$ov" "$head" "$moved"
+    pass 'without receipts, failures are atomic and cannot strand a pending round after a head move'
+    expect_refused 'pending finder' 'no slot_failures record' ow adjudicate --file "$tmp/ov-adj.json"
+    expect_refused 'failure contradicts pass' 'already has a receipted pass' ow "${failed_slot[@]}" --slot "$primary"
+    expect_refused 'unselected failure' 'not a configured challenge finder' ow "${failed_slot[@]}" --slot extra
+    expect_refused 'stale slot failure' 'current head' ow slot-failure --stage challenge --round 1 --slot other --head "$(printf '%040d' 1)"
+    ow "${failed_slot[@]}" --slot other >/dev/null
+    ow "${failed_slot[@]}" --slot other >/dev/null
+    jq -e --arg head "$head" '.slot_failures == [{stage:"challenge",round:1,slot:"other",reason:"finder_unavailable",head:$head}]' "$ov_run" >/dev/null ||
+        fail 'terminal failure was dropped or recorded twice'
+    jq '.payload.finder = "other" | .payload.slot = "other"' "$tmp/ov-pass.json" >"$tmp/ov-late.json"
+    expect_refused 'late contradictory pass' 'already recorded as failed' ow receipt --pass "$tmp/ov-late.json"
+    expect_refused "disclosed shortfall still owes adjudication" "receipted but not adjudicated" \
+        ow directive --kind stop-stage --to-stage review --actor maintainer --source fixture --instruction "stop challenge" --head "$head"
+    cp "$ov_dir/policy.json" "$tmp/ov-disclose.json"
+    jq '.run.breadth.on_shortfall.value = "refuse"' "$tmp/ov-disclose.json" >"$ov_dir/policy.json"
+    expect_refused 'refused shortfall' 'finder_unavailable' ow adjudicate --file "$tmp/ov-adj.json"
+    cp "$tmp/ov-disclose.json" "$ov_dir/policy.json"
+    ow adjudicate --file "$tmp/ov-adj.json" >/dev/null
+    cmp -s "$ov_dir/adjudications/challenge-r1.json" "$tmp/ov-adj.json" || fail 'disclosed shortfall did not adjudicate'
+    pass 'only a disclosed terminal failure with a completed pass permits a short round'
+    rm "$ov_dir/adjudications/challenge-r1.json"
+    cp "$tmp/ov-one-pass.json" "$ov_run"
+    cp "$tmp/ov-policy.json" "$ov_dir/policy.json"
     ow adjudicate --file "$tmp/ov-adj.json" >/dev/null
     # Weaken only divergence detection. The retained round caps still match.
     sed '/^\[convergence\]$/,/^\[/s/count_rising", increases = 2/count_rising", increases = 9/' \
@@ -6300,7 +6592,7 @@ JS
     write_plan s-agent 902298:run-agent-finder
     acquire s-agent alice
     af_dir="$state/runs/$af"
-    printf '{"branch":"fixture-%s"}\n' "$af" >"$af_dir/branch.json"
+    printf '{"version":1,"run_id":"%s","branch":"fixture-%s"}\n' "$af" "$af" >"$af_dir/branch.json"
     node "$asset_dir/devflow-policy.mjs" resolve --policy "$repo/.devflow.toml" --registry "$repo/agent-registry.json" \
         --taskfile-dir "$source_root" --rigor deep --add-finder challenge:gemini-low --json >"$af_dir/policy.json"
     slate=s-agent
@@ -6349,8 +6641,10 @@ JS
 an agent finder on another model@@apex@.producer.model = "fixture-gemini-neon"
 an agent finder on another harness@@apex@.producer.harness = "claude-code"
 an agent finder at another tier@@apex@.producer.tier = "frontier"
+a new reviewer-shaped challenge pass@stage challenge is filled only by a challenger envelope@apex@.role = "reviewer" | del(.payload.attack_scenarios)
 a primary agent finder in the slot of another primary@@apex@.payload.slot = "codex-adversarial" | .payload.substitutes_for = "codex-adversarial"
 a primary cli finder below the role tier, exactly as an override resolved it@below the run's resolved challenger tier apex@apex@.producer = {harness: "codex-cli", model: "gpt-6.1-terra", tier: "standard"} | .payload.finder = "codex-adversarial" | .payload.slot = "codex-adversarial"
+a lowered cli model labelled at the role tier@below the run's resolved challenger tier apex@apex@.producer = {harness: "codex-cli", model: "gpt-6.1-terra", tier: "apex"} | .payload.finder = "codex-adversarial" | .payload.slot = "codex-adversarial"
 an agent finder on another harness at the role tier@@apex@.producer = {harness: "claude-code", model: "claude-opus-5-5", tier: "apex"}
 an agent finder on its own harness and model, but at the role tier@@apex@.producer.tier = "apex"
 an agent finder on another harness above the role tier@@frontier@.producer = {harness: "claude-code", model: "claude-opus-5-5", tier: "apex"}
@@ -6386,6 +6680,20 @@ ROWS
 
     aw receipt --pass "$candidate" >/dev/null || fail 'the agent finder was refused as its own policy resolved it'
     cmp -s "$candidate" "$af_dir/passes/challenge-r1-gemini-low.json" || fail 'the receipt did not publish the candidate unchanged'
+    canonical="$af_dir/passes/challenge-r1-gemini-low.json"
+    [ "$(jq -r '.receipts[-1].digest' "$af_dir/run.json")" = "sha256:$(sha256_file "$candidate")" ] ||
+        fail "challenge receipt did not bind the exact accepted bytes"
+    cp "$af_dir/run.json" "$tmp/digested-run.json"
+    aw receipt --pass "$candidate" >/dev/null
+    printf '\n' >>"$canonical"
+    expect_refused 'modified canonical replay' 'different content' aw receipt --pass "$canonical"
+    cmp -s "$af_dir/run.json" "$tmp/digested-run.json" || fail "receipt replay rewrote the original digest"
+    cp "$candidate" "$canonical"
+    jq 'del(.receipts[-1].digest)' "$tmp/digested-run.json" >"$af_dir/run.json"
+    aw receipt --pass "$candidate" >/dev/null || fail "legacy receipt replay was refused"
+    jq -e '.receipts[-1] | has("digest") | not' "$af_dir/run.json" >/dev/null ||
+        fail "legacy replay minted a digest from unverified bytes"
+    cp "$tmp/digested-run.json" "$af_dir/run.json"
     if dispatch 0 >/dev/null; then fail 'a receipted slot was dispatched again'; fi
     # The other readers of a run directory pass over candidates/.
     jq '.producer = {harness: "codex-cli", model: "gpt-6.3-astra", tier: "apex"} | .payload.finder = "codex-adversarial" | .payload.slot = "codex-adversarial"' \
@@ -6407,7 +6715,7 @@ ROWS
     new_run "$af"
     write_plan "$slate" "902299:$af"
     acquire "$slate" alice
-    cp "$state/runs/run-agent-finder/branch.json" "$af_dir/branch.json"
+    jq --arg run "$af" '.run_id = $run' "$state/runs/run-agent-finder/branch.json" >"$af_dir/branch.json"
     node "$asset_dir/devflow-policy.mjs" resolve --policy "$repo/.devflow.toml" --registry "$repo/agent-registry.json" --taskfile-dir "$source_root" \
         --rigor deep --add-finder review:gemini-reviewer --add-finder review:claude-reviewer --json >"$af_dir/policy.json"
     for step in claim:1 implement:2 verify:3 review:4; do
@@ -6431,6 +6739,8 @@ ROWS
             .producer == {harness: $harness, model: $entry.cli_model, tier: $entry.tier}' "$candidate" >/dev/null || fail "wrong reviewer envelope: $(cat "$candidate")"
         aw receipt --pass "$candidate" >/dev/null || fail "the receipt refused $finder in the review stage"
         cmp -s "$candidate" "$af_dir/passes/review-r1-$finder.json" || fail "the receipt did not publish the pass of $finder"
+        [ "$(jq -r '.receipts[-1].digest' "$af_dir/run.json")" = "sha256:$(sha256_file "$candidate")" ] ||
+            fail "review receipt did not bind the exact accepted bytes"
         rm "$tmp/bin/$tool"
     done <<'ROWS'
 agy antigravity gemini-reviewer

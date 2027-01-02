@@ -523,7 +523,11 @@ not the repository the PR targets (the evidence helper binds its destination
 to `origin`), or `solo-init` refuses (below): say so in the PR body and carry
 on with the inline procedure.
 
-1. **Reserve.** Save step 3's `devflow-policy.mjs resolve --json` output to a
+1. **Reserve.** Before creating or updating a fix run, check compatibility
+   under `track-work` § Escaped defects. If recording is unavailable and no
+   run exists, follow the inline procedure with the PR body disclosure above.
+   Never discard an existing run to take that fallback.
+   Save step 3's `devflow-policy.mjs resolve --json` output to a
    scratch file, then:
 
    ```sh
@@ -566,6 +570,9 @@ on with the inline procedure.
    issue another session holds — and a step that still fails afterwards undoes
    everything the call created. A refusal is a stop for recording, never
    something to work around. Re-running it is idempotent.
+
+   After `solo-init` succeeds for a fix, the solo lock owner follows
+   `track-work` § Escaped defects before advancing the run.
 2. **Walk to the stage.** **A solo run enters only the confidence stages
    whose recorded cap is above 0, in order** — the run's `policy.json`
    `rounds.challenge` and `rounds.review`; a cap-0 stage never opens and the

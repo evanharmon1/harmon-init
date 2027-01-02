@@ -102,8 +102,9 @@ skills, the briefs and the agent files point here.
 **A heavy gate starts through the gate runner, never with `task` directly.**
 A repository's heavy gate is its full gate: the definition-of-done gate that
 `.devflow.toml` names as `[gates].round_code` (`verify` in a repository built
-from harmon-init), and any other gate its cost table calls heavy. Whoever is
-about to start one runs this, from the worktree whose change the gate checks:
+from harmon-init), and any other gate its cost table calls heavy. Start the gate
+from the worktree whose change it checks. The commands below show the runner
+invocation. A standalone `--lane` checkout also needs the prefix described below.
 
 ```sh
 node <support-dir>/gate-runner.mjs run <gate>
@@ -137,8 +138,73 @@ the skills that the session runs from. It refuses another gate than
 the record's full gate, a checkout that is not on the run's branch, and a
 record or a plan whose shape it does not know. The command is the same
 whichever of the two values is set, the budget or the ceiling: a value that is
-not set bounds nothing. Outside a run nothing is counted: the first command is
-the whole of it.
+not set bounds nothing. Outside a run omit `--record`.
+
+**Standalone worktrees created with `task worktree:new -- <name> --lane`.**
+Save the printed gate prefix, including the absolute launcher path, lease ID
+and trailing `--`. In every shell, enter the new worktree and use the same
+`DEVFLOW_GATE_DIR` setting as at creation. Prefix each top-level gate command,
+including light gates, with that exact text. The launcher verifies the lease
+and holds it for that command only. Running the printed `task check` leaves
+later commands in the shell unleased. Nested gates inherit the environment.
+
+When a heavy gate is due, set `runner` to the absolute path of the trusted
+session's `gate-runner.mjs` and `gate` to the resolved target. For a counted
+full gate also set `record_dir` to the run's record directory. Use the matching
+printed command. In these examples, replace `<gate prefix>` with the saved text.
+
+```sh
+# Outside a run
+<gate prefix> --gate node "${runner:?}" run "${gate:?}"
+# Full gate inside a run
+<gate prefix> --gate node "${runner:?}" run "${gate:?}" --record "${record_dir:?}"
+```
+
+Keep `--gate` after the prefix in both standalone commands, along with any
+required runner flags. The launcher resolves the runner path and checks for
+leased command group protocol v1 before each invocation. Lane briefs name
+`gate-runner.mjs` directly and receive the same check without `--gate`.
+This checks compatibility only. Use the trusted session's runner throughout.
+If the prefix or trusted runner is unavailable, or either check fails, stop.
+Never substitute a helper from the feature worktree or retry without the prefix.
+
+To cancel a leased full gate, send `SIGTERM` to the outer Node process
+running `provision-lane.mjs run`. It forwards the signal to the runner and
+its task together. Signalling only the runner can leave its task running.
+
+**Pre-PR gate for a leased lane.** Before creating a run or writing any new
+fields, verify that the governing recorder, advance command's run writer,
+validators and schema support every planned field, including a pass receipt's
+`digest` and `escaped_defects` when used. For changes to policy, the registry
+or the support package, use the merge base's recorder and
+`advance-to-integration.sh` together. Keep the same approved package
+throughout the run.
+
+Before dispatch, verify **timeout-safe lease support** in the approved,
+trusted `advance-to-integration.sh` and every nested gate runner. The owner
+must verify the lease and cancel the whole gate process group on timeout.
+Before releasing the lease, it must wait for the task to exit and stop any
+remaining group members, even on success. The lease prefix alone cannot
+add cancellation to an older advance command. Never wrap one to run a
+leased `pre_pr` gate.
+
+If either check fails or support is unknown, stop before writing or
+dispatching. Preserve all evidence and ask the operator for a compatible
+governing package or an updated merge base. Never strip fields or substitute
+tools from the feature worktree.
+
+Run the verified advance command once without a prefix or a separate gate
+invocation. Keep the original `DEVFLOW_GATE_DIR`, point `--repo-root` at
+the leased checkout and pass the owner token through `RUN_RECORD_OWNER_TOKEN`.
+The owner sets `DEVFLOW_LEASED_PRE_PR=1` for the gate. Nested runners inherit
+it and keep their tasks in the same group. Commands that clear the marker,
+detach or start a new session can escape cancellation. Do not dispatch a
+leased gate that does so.
+
+To cancel a leased `pre_pr` gate, send `SIGTERM` to the outer advance owner,
+the Node process running `advance-to-integration.mjs`. It stops the whole
+gate group. Signalling a nested runner alone can leave its task running
+until the owner's timeout.
 
 **In an orchestrated slate the lane starts its own full gate, with the command
 in its brief.** `lane-brief-values.mjs` writes the finished command into the

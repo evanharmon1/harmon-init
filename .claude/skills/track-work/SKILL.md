@@ -831,6 +831,69 @@ the issue is dispatchable. Form-specific evidence such as steps, environment,
 or proposed solution belongs within `Problem` or `Current violation`. A direct
 Markdown/CLI draft uses the canonical level-two skeleton exactly.
 
+### Escaped defects
+
+For a bug that reached the default branch, record the introducing PR and
+evidence in the fix issue's **Provenance**. Identify the stage that should
+have caught it and the finder that missed it independently. Never infer the
+stage from a reviewer. Reuse a specific defect class such as `stale-cache`
+across issues. Leave ordinary runs unannotated.
+
+Before kickoff for a fix, confirm that one governing `dev-flow-support`
+package can read and write all required evidence, including `escaped_defects`
+when attribution applies. Check the writer commands and schemas. For changes
+to governing policy, registry or support assets, use the merge base package
+for both recording and advancement as required by `review` (its operator-pinned
+package on first adoption). If compatibility is uncertain or the package
+lacks support, stop and escalate before changing the record. Keep provenance
+on the issue. Never strip fields, skip a required record or substitute
+candidate tools.
+
+When a fix run opens, the lock owner checks the issue's **Provenance**.
+For a slate lane, capture attribution only after successful activation,
+including a successful retry. If activation fails, leave `run.json` unchanged
+until the retry succeeds because provisioning checks its original hash.
+On startup or retry, skip capture if `escaped_defects` already has entries
+so human corrections stand. Otherwise record verified attribution before
+the run can end. Never create a run for attribution or infer missing details.
+
+Use the locked writer with the same-repository PR number, missed
+stage, finder slug (or `unknown`), and class slug. Supply the owner token
+from lock acquisition explicitly on each call. Here `$support` names the
+support assets directory and `$owner_token` stands for the session's token.
+
+```sh
+node "$support/run-record.mjs" escaped-defect --slate "$slate" --session "$session" \
+  --owner-token "$owner_token" --run-id "$run_id" --introducing-pr 123 \
+  --missed-stage challenge --finder bot --class stale-cache
+```
+
+Attribution known before kickoff is metadata. Record any actual human
+intervention separately as usual. An immediate retry of the latest value
+adds nothing. A correction must have a later timestamp and appends to
+`escaped_defects`. The writer defaults to UTC with millisecond precision.
+For a retry that may arrive after another correction, supply the original
+UTC timestamp with `--at` on both attempts. A stale correction is refused.
+Without that timestamp, replaying an older value records a new correction.
+
+Use `dev-flow-stats.mjs --repo "$repo" --trusted-actor-id "$actor" --record-dir "$runs" --repo-root "$policy_root"`
+with the parent of the retained run directories as `$runs`. For copied archives,
+point `$policy_root` at the checkout whose `.devflow.toml` governs the runs.
+Inside that checkout, including subdirectories, `--repo-root` defaults to its
+Git root. Evidence and confidence-stage exit checks still apply.
+One checkout supplies one policy. In a mixed-policy archive, runs that
+fail policy drift checks leave recurrence coverage incomplete.
+
+The example covers a single actor and can miss recurrence across actors.
+For repository-wide coverage, repeat `--trusted-actor-id` for every trusted
+actor or pass `--trusted-actors-file` with the full `trusted_actor_ids` list.
+
+Retro counts the latest attribution per fix issue within the reporting
+window. Conflicting values at the latest timestamp make that issue
+incomplete. For each recurring class, search for an existing deterministic
+check issue and follow §3 to file or update it with examples and a
+regression test proposal.
+
 ### Human tasks go to a collector, not a criterion
 
 A criterion only a human can satisfy — set a secret, change a GitHub or vendor

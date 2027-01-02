@@ -12,6 +12,9 @@ Usage: push-fix-round.sh --run-id ID --active-state FILE --generation N
 
 Run from the clean, committed feature worktree. --against is the owner's
 trusted target branch ref. Scratch must resolve outside that worktree.
+When the merge base has .skills-sync.yaml, yq reads its top-level dest
+for the broker, reader and gate runner. Without a manifest the source
+and historical install locations are supported.
 The broker starts the full gate through the merge base's gate runner and
 counts it for the issue of the run, under the limits of the run's record,
 which this command passes by itself. --fix-test names a Taskfile target that
@@ -33,6 +36,7 @@ fail() {
     printf 'push-fix-round: %s\n' "$*" >&2
     exit 2
 }
+owner_args=("$@")
 run_id= active_state= generation= event= remote= branch= host= repo= against= scratch_dir= stale_event=
 policy_args=() transport=() gate_args=() permission=() fix_tests=()
 while [ "$#" -gt 0 ]; do
@@ -60,12 +64,73 @@ done
 for value in "$run_id" "$active_state" "$generation" "$event" "$remote" "$branch" "$host" "$repo" "$against" "$scratch_dir"; do
     [ -n "$value" ] || usage
 done
-asset_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-monitor="$asset_dir/../../orchestrate/assets/dev-flow-monitor.sh"
+checkout_identity() {
+    git rev-parse --show-toplevel --absolute-git-dir --path-format=absolute --git-common-dir
+}
+inherited_checkout=""
+if [ -n "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_COMMON_DIR:-}" ]; then
+    inherited_checkout="$(checkout_identity)" || fail 'cannot resolve inherited Git selectors'
+fi
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX
+if [ -n "$inherited_checkout" ]; then
+    actual_checkout="$(checkout_identity)" || fail 'cannot resolve the caller checkout'
+    [ "$inherited_checkout" = "$actual_checkout" ] || fail 'inherited Git selectors conflict with the caller checkout'
+fi
 root="$(git rev-parse --show-toplevel)"
+asset_dir="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+monitor="$asset_dir/../../orchestrate/assets/dev-flow-monitor.sh"
+# The run owner invokes this installed script directly. Resolve only its
+# trusted sibling, never a helper found via the feature tree or its manifest.
+# The launcher sources this same transaction once under the checkout lock.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    run_state="$("$monitor" state-path --run-id "$run_id" --repo-root "$root")"
+    run_lease="${run_state%/*}/lane-lease.json"
+    common="$(git rev-parse --path-format=absolute --git-common-dir)"
+    admin="$(git rev-parse --absolute-git-dir)"
+    key=main
+    if [ ! "$admin" -ef "$common" ]; then key="linked-${admin##*/}"; fi
+    marker="$common/dev-flow-lease-$key.json"
+    lease_id=
+    # The run names the required grant even if its checkout is missing
+    # or the branch now lives in another worktree. A standalone lease is
+    # local to the checkout that created it, never to a reused admin name.
+    if [ -e "$run_lease" ] || [ -L "$run_lease" ]; then
+        [ -f "$run_lease" ] && [ ! -L "$run_lease" ] || fail 'invalid run lease'
+        lease_id="$(jq -er --arg run "$run_id" --arg generation "$generation" '
+            select(.run_id == $run and (.generation | tostring) == $generation)
+            | .id | strings | select(length > 0)' "$run_lease")" || fail 'invalid lane lease for this run generation'
+    elif [ -e "$marker" ] || [ -L "$marker" ]; then
+        [ -f "$marker" ] && [ ! -L "$marker" ] || fail 'invalid standalone lane lease'
+        # As in advance-to-integration, only a detached single-link anchor
+        # proves the marker belongs to a prior checkout of this name.
+        binding=current
+        if [ "$key" != main ]; then
+            binding="$(node -e '
+                const stat = file => require("node:fs").lstatSync(file, { bigint: true })
+                const anchor = stat(process.argv[1]), current = stat(process.argv[2])
+                if (!anchor.isFile() || !current.isFile() || anchor.dev !== current.dev) process.exit(1)
+                if (anchor.ino === current.ino) console.log("current")
+                else if (anchor.nlink === 1n) console.log("replaced")
+                else process.exit(1)
+            ' "$marker.anchor" "$admin/commondir")" || fail 'cannot verify linked lane lease'
+        fi
+        if [ "$binding" != replaced ]; then
+            lease_id="$(jq -er '.id | strings | select(length > 0)' "$marker")" || fail 'invalid lane lease'
+        fi
+    fi
+    if [ -n "$lease_id" ]; then
+        launcher="$asset_dir/../../orchestrate/assets/provision-lane.mjs"
+        launcher="$(node -p 'require("node:fs").realpathSync(process.argv[1])' "$launcher")" || fail 'missing installed lane launcher'
+        case "$launcher" in "$root"/*) fail 'cannot load the lane launcher from the feature worktree' ;; esac
+        [ -f "$launcher" ] && grep -Fxq '// dev-flow lane lease protocol v3' "$launcher" ||
+            fail 'the installed orchestrate skill cannot verify lane leases'
+        exec node "$launcher" run "$lease_id" -- bash -c 'source "$1" "${@:2}"' _ "$asset_dir/push-fix-round.sh" "${owner_args[@]}"
+    fi
+fi
 cd "$root"
 [ "$(git symbolic-ref --quiet --short HEAD)" = "$branch" ] || fail 'branch mismatch'
-[ -z "$(git status --porcelain --untracked-files=all)" ] || fail 'commit changes before pushing'
+changes="$(git status --porcelain --untracked-files=all)" || fail 'cannot check lane worktree status'
+[ -z "$changes" ] || fail 'commit changes before pushing'
 head="$(git rev-parse HEAD)"
 ref="$(git rev-parse --symbolic-full-name --verify "$against")"
 case "$ref" in refs/*) ;; *) fail '--against must name a target ref' ;; esac
@@ -87,10 +152,49 @@ git archive --format=tar "$base" >"$work/base.tar"
 mkdir "$work/closure"
 tar -xf "$work/base.tar" -C "$work/closure"
 closure="$work/closure"
+# Read the manifest from the same commit as the archive. Neither a branch
+# edit nor an export-ignore attribute can hide a configured destination.
+# Match the manifest-free order in dev-flow-support's CLOSURE_READER_PATHS.
+skills_roots=(ai/skills/universal .claude/skills .agents/skills)
+manifest_entry="$(git ls-tree "$base" -- .skills-sync.yaml)" ||
+    fail 'cannot inspect the merge base skills manifest'
+if [ -n "$manifest_entry" ]; then
+    case "$manifest_entry" in
+    100644\ blob\ * | 100755\ blob\ *) ;;
+    *) fail 'merge base .skills-sync.yaml must be a regular file' ;;
+    esac
+    # Validate before shell command substitution can strip a trailing
+    # newline. Normalize dot and empty components like sync-skills.sh.
+    git cat-file blob "$base:.skills-sync.yaml" |
+        yq -o=json 'to_entries | .[] | select(.key == "dest") | .value' - >"$work/dest.json" ||
+        fail 'could not parse the merge base .skills-sync.yaml with Mike Farah yq v4'
+    dest="$(jq -ers '
+        select(length == 1) | .[0] | strings
+        | select((startswith("/") or test("[[:cntrl:]]")) | not)
+        | split("/") | map(select(. != "" and . != "."))
+        | select(length > 0 and index("..") == null) | join("/")
+    ' "$work/dest.json")" || fail 'merge base .skills-sync.yaml needs one safe repository-relative dest'
+    # Either the installation or the review skill itself may be linked.
+    # Bind all three assets to the broker's tracked sibling layout.
+    review_dir="$(CDPATH= cd -P -- "$closure/$dest/review/assets" 2>/dev/null && pwd -P)" ||
+        fail 'merge base lacks review/assets/round-push.sh at the configured destination'
+    case "$review_dir" in
+    "$closure"/*/review/assets)
+        dest=${review_dir#"$closure"/}
+        skills_roots=("${dest%/review/assets}")
+        ;;
+    *) fail 'configured review/assets resolves outside the archived skills layout' ;;
+    esac
+fi
 find_asset() {
-    local path
-    for path in "ai/skills/universal/$1" ".agents/skills/$1" ".claude/skills/$1"; do
-        if [ -f "$closure/$path" ] && [ ! -L "$closure/$path" ]; then
+    local path skills
+    for skills in "${skills_roots[@]}"; do
+        path="$skills/$1"
+        # Require the exact base blob even for the broker, which runs
+        # before it can verify any inputs. Git never follows parent links.
+        if git cat-file -e "$base:$path" 2>/dev/null &&
+            [ -f "$closure/$path" ] && [ ! -L "$closure/$path" ] &&
+            git cat-file blob "$base:$path" | cmp -s - "$closure/$path"; then
             printf '%s\n' "$closure/$path"
             return 0
         fi
@@ -117,6 +221,13 @@ if grep -q -- '--run-record' "$broker"; then
     runner="$(find_asset dev-flow-support/assets/gate-runner.mjs)"
     [ -f "$(dirname "$runner")/lib/gate-ledger.mjs" ] && [ ! -L "$(dirname "$runner")/lib/gate-ledger.mjs" ] ||
         fail 'merge base lacks the gate runner lib/gate-ledger.mjs; no branch-code fallback'
+fi
+# Only the leased launcher sources this transaction. Check the exact base
+# bytes verified by find_asset before any reservation or stale-event repair.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+    [ "${DEVFLOW_LEASED_COMMAND:-}" = 1 ] || fail 'the installed launcher lacks leased command group support'
+    [ -n "$runner" ] && grep -Fxq '// dev-flow leased command group protocol v1' "$runner" ||
+        fail 'the merge base lacks a runner with leased command group support; update the governing base before retrying'
 fi
 # The fixer leaves the named tests to the broker: without one that runs them, nobody would.
 [ "${#fix_tests[@]}" -eq 0 ] || grep -q -- '--fix-test' "$broker" ||
