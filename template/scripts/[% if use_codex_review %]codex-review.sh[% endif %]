@@ -11,9 +11,9 @@
 # Usage: codex-review.sh <review|challenge> [--repo-root <path>] [--finder <slug>] [--policy <projection.json>] [--model <model>] [--reasoning <low|medium|high|xhigh|max|ultra>] [--profile standardize --release <release> --frozen-render <bundle>] [--base <ref>|--uncommitted|--commit <sha>] [focus text ...]
 #
 # --policy <projection.json> takes the model and reasoning effort from a resolved
-# policy (`devflow-policy.mjs resolve --registry … --json`). One finder runs per
-# stage (codex-adversarial for challenge, codex-verification for review), so
-# --finder accepts only that name. An explicit --model / --reasoning still wins,
+# policy (`devflow-policy.mjs resolve --registry … --json`). Direct calls accept
+# codex-adversarial for challenge and codex-verification for review. The stage
+# dispatcher can also bind a registry alias. An explicit --model or --reasoning wins,
 # and the defaults below apply where neither names a value. See
 # scripts/lib/finder-policy.sh.
 #
@@ -202,8 +202,16 @@ if [ -n "$finder_slug$policy_file" ]; then
     own_finder=codex-verification
     [ "$MODE" = review ] || own_finder=codex-adversarial
     if [ -n "$finder_slug" ] && [ "$finder_slug" != "$own_finder" ]; then
-        printf '%s\n' "--finder: this repository has no runner for finder '$finder_slug'; $MODE runs only $own_finder" >&2
-        exit 2
+        # Only the stage dispatcher supplies a base registry. A projection
+        # alone never authorizes an alias of the built-in Codex runner.
+        if [ -z "$policy_file" ] || [ -z "${STAGE_REVIEW_REGISTRY:-}" ] ||
+            ! jq -e --arg f "$finder_slug" --arg target "$MODE:codex" '
+                any(.finders[]; .slug == $f and (.kind // "cli") == "cli" and .invocation.target == $target)
+            ' "$STAGE_REVIEW_REGISTRY" >/dev/null; then
+            printf '%s\n' "--finder: this repository has no runner for finder '$finder_slug'; $MODE runs only $own_finder" >&2
+            exit 2
+        fi
+        own_finder="$finder_slug"
     fi
     fp_policy_file="$policy_file"
     fp_stage="$MODE"
