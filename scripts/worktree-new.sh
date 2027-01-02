@@ -1400,10 +1400,10 @@ echo
 echo "Worktree ready: $tree"
 echo "Branch:         $branch"
 echo "Next:           cd $tree && task check"
-if command -v herdr >/dev/null 2>&1; then
+if type -P herdr >/dev/null 2>&1; then
     case "$tree" in
     *[!A-Za-z0-9._/-]*) herdr_path="$(shell_quote "$tree")" ;;
     *) herdr_path="$tree" ;;
     esac
-    echo "Herdr:          herdr worktree open --path $herdr_path --label $name --no-focus"
+    printf '%s\n' "Herdr:          herdr worktree open --path $herdr_path --label $name --no-focus"
 fi

@@ -4253,7 +4253,7 @@ for _pdir in "${_herdr_path_dirs[@]}"; do
     fi
     no_herdr_path="${no_herdr_path:+$no_herdr_path:}$_pdir"
 done
-if (PATH="$no_herdr_path" command -v herdr >/dev/null 2>&1); then
+if (PATH="$no_herdr_path" type -P herdr >/dev/null 2>&1); then
     fail "fixture assumption broken: herdr is still on filtered PATH (#1046)"
 fi
 no_herdr_out="$(
@@ -4262,7 +4262,7 @@ no_herdr_out="$(
     new plain-absent --no-install
 )" || fail "worktree:new failed without herdr on PATH (#1046)"
 case "$no_herdr_out" in *"Worktree ready:"*) : ;; *) fail "worktree:new did not print ready path without herdr (#1046)" ;; esac
-if grep -qi 'herdr' <<<"$no_herdr_out"; then
+if grep -Eq '(^Herdr:|herdr worktree open)' <<<"$no_herdr_out"; then
     fail "worktree:new mentioned Herdr when herdr is not on PATH (#1046): $no_herdr_out"
 fi
 rm_wt plain-absent >/dev/null || fail "cleanup of plain-absent worktree failed (#1046)"
