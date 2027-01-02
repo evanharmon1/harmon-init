@@ -82,6 +82,7 @@ def is_item(line):
     return re.match(r"^- \[[ xX]\]", line) is not None
 
 REPO_OWNED_MARKER = "<!-- repo-owned -->"
+REPO_OWNED_RE = re.compile(r"<!--\s*repo-owned\s*-->")
 
 
 def validate(path, source, subset=False):
@@ -103,6 +104,15 @@ def validate(path, source, subset=False):
             assert item_id not in found, f"{path}:{line_no}: duplicate status index id"
             assert section == expected[item_id]["section"], f"{path}:{line_no}: status index section differs"
             found.add(item_id)
+        if not is_item(line) and re.match(r"^\s*[-*+]\s+\[[ xX]\]", line):
+            has_repo_owned = bool(REPO_OWNED_RE.search(line))
+            has_reconcile_id = bool(re.search(r"<!--\s*reconcile-id:", line))
+            if has_repo_owned and has_reconcile_id:
+                raise AssertionError(f"{path}:{line_no}: non-canonical checkbox line cannot combine repo-owned and reconcile-id")
+            if has_repo_owned:
+                raise AssertionError(f"{path}:{line_no}: non-canonical repo-owned checkbox line is invalid")
+            if has_reconcile_id:
+                raise AssertionError(f"{path}:{line_no}: non-canonical checkbox line with reconcile-id is invalid")
         if not is_item(line):
             continue
         match = re.search(r"<!-- reconcile-id: ([a-z0-9-]+) -->", line)
@@ -146,7 +156,15 @@ else:
 # Exercise the same validator with realistic single-item fixtures.
 source = "root" if template.exists() else "template"
 original = (root / "docs/CHECKLIST.md").read_text().splitlines()
-line = next(line for line in original if is_item(line))
+line = next(
+    (
+        doc_line
+        for doc_line in original
+        if is_item(doc_line) and re.search(r"<!-- reconcile-id: ([a-z0-9-]+) -->", doc_line)
+    ),
+    None,
+)
+assert line is not None, f"{root / 'docs/CHECKLIST.md'}: no cataloged checklist item found"
 item_id = re.search(r"<!-- reconcile-id: ([a-z0-9-]+) -->", line).group(1)
 entry = by_source[source][item_id]
 with tempfile.TemporaryDirectory(prefix="checklist-classes-") as tmp:
@@ -180,7 +198,9 @@ with tempfile.TemporaryDirectory(prefix="checklist-classes-") as tmp:
     ]:
         check(repo_line, "6. Repo-specific setup")
     fixture.write_text(
-        "## " + entry["section"] + "\n\n" + line + "\n\n"
+        "## " + entry["section"] + "\n\n"
+        "- [ ] <!-- repo-owned --> Repo-owned item before cataloged items\n\n"
+        + line + "\n\n"
         "## 6. Repo-specific setup\n\n"
         "- [ ] <!-- repo-owned --> Enable Cloudflare Terraform state\n"
     )
@@ -197,6 +217,11 @@ with tempfile.TemporaryDirectory(prefix="checklist-classes-") as tmp:
         ("- [ ] <!-- repo-owned -->", entry["section"]),
         ("- [ ] <!-- repo-owned --> <!-- repo-owned --> Duplicate marker", entry["section"]),
         ("- [ ] <!--repo-owned--> Tight marker", entry["section"]),
+        ("  - [ ] <!-- repo-owned --> Indented repo item", entry["section"]),
+        ("  - [ ] <!-- repo-owned --> <!-- reconcile-id: repo-custom-001 --> Indented mixed item", entry["section"]),
+        ("  - [ ] <!-- reconcile-id: repo-custom-001 --> Indented reconcile-id item", entry["section"]),
+        ("  * [ ] <!-- repo-owned --> Indented star repo item", entry["section"]),
+        ("  - [ ] <!--repo-owned--> Tight indented marker", entry["section"]),
     ]:
         try:
             check(test_line, section)
@@ -214,6 +239,8 @@ with tempfile.TemporaryDirectory(prefix="checklist-classes-") as tmp:
     # Root/template full-catalog mode must reject repo-owned items.
     for bad_catalog in [
         "\n".join(original) + "\n- [ ] <!-- repo-owned --> Disallowed in catalog\n",
+        "\n".join(original) + "\n  - [ ] <!-- repo-owned --> Disallowed indented in catalog\n",
+        "\n".join(original) + "\n  - [ ] <!-- repo-owned --> <!-- reconcile-id: repo-custom-001 --> Disallowed mixed indented in catalog\n",
         "\n".join(
             (doc_line + " <!-- repo-owned -->") if doc_line == line else doc_line
             for doc_line in original

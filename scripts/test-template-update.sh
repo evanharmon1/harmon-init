@@ -244,8 +244,18 @@ else
     yq -o=json '.reviews.auto_review' "$node_gen/.coderabbit.yaml" | jq -e '.enabled and .drafts' >/dev/null ||
         err "coderabbit_review_trigger=automatic did not render automatic reviews"
     cp "$node_gen/.coderabbit.yaml" "$work/automatic-coderabbit.yaml"
-    # A repo-owned checklist item survives copier update untouched and passes
+    # Repo-owned checklist items survive copier update untouched (including one
+    # placed BEFORE the first cataloged checkbox) and pass
     # test-checklist-classes.sh without editing checklist-classes.json (#2024).
+    awk '
+        { print }
+        !done && /^## 1\. Local setup$/ {
+            print ""
+            print "- [ ] <!-- repo-owned --> Pre-catalog repo-owned launch step"
+            done = 1
+        }
+    ' "$node_gen/docs/CHECKLIST.md" >"$work/CHECKLIST.md" &&
+        mv "$work/CHECKLIST.md" "$node_gen/docs/CHECKLIST.md"
     cat >>"$node_gen/docs/CHECKLIST.md" <<'EOF'
 
 ## 6. Repo-specific setup
@@ -277,6 +287,8 @@ EOF
     grep -qx '_commit: v0.0.3' "$node_gen/.copier-answers.yml" || err "Copier update did not move the Node repository to v0.0.3"
     cmp -s "$work/consumer-allowances.json" "$node_gen/.security-audit-allowances.json" ||
         err "Copier update overwrote consumer-owned security allowances"
+    grep -Fxq -- '- [ ] <!-- repo-owned --> Pre-catalog repo-owned launch step' "$node_gen/docs/CHECKLIST.md" ||
+        err "Copier update lost the repo-owned-first checklist item"
     grep -Fxq -- '- [ ] <!-- repo-owned --> Enable Cloudflare Terraform state' "$node_gen/docs/CHECKLIST.md" ||
         err "Copier update lost the unchecked repo-owned checklist item"
     grep -Fxq -- '- [x] <!-- repo-owned --> Verify repo-specific launch step' "$node_gen/docs/CHECKLIST.md" ||
