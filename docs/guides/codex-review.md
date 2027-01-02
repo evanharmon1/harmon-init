@@ -134,6 +134,16 @@ pinned `dev-flow-support` assets to the base branch. Its reader, the registry an
 `--focus` and can select one listed finder with `--finder`. Selecting an
 unlisted finder fails before any reviewer starts.
 
+Copilot and agent prompts include the repository guidelines from the governing
+revision. Caller focus replaces the stage’s configured default focus and keeps
+the guidelines. The pinned CodeRabbit CLI cannot accept prompt instructions,
+so the task refuses a list containing that CLI when repository instructions
+would be omitted. Codex loads its own guidelines.
+
+For automatic and `--uncommitted` multi-CLI reviews, the task checks staged,
+unstaged and untracked changes between passes. Committed-only reviews with
+`--base` or `--commit` ignore unrelated worktree edits.
+
 For `--commit`, the governing revision is the merge base of the commit’s
 first parent and the default branch. This excludes the commit itself and
 earlier feature-branch edits. The task refuses a commit without a governing

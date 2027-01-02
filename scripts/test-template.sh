@@ -3503,7 +3503,9 @@ test_review_routing() (
     cat >scripts/codex-review.sh <<'STUB'
 #!/usr/bin/env bash
 set -eu
-echo "$*" >>"$CALLS"
+# Record one line per call, including multiline repository instructions.
+printf '%s' "$*" | tr '\n' ' ' >>"$CALLS"
+echo >>"$CALLS"
 if [ -n "${COPY_POLICY:-}" ] || [ -n "${REWRITE_POLICY:-}" ]; then
     if [ "$2" = --policy ]; then projection="$3"; else projection="$4"; fi
     if [ -n "${COPY_POLICY:-}" ]; then
@@ -3596,10 +3598,59 @@ STUB
     sed -e 's/^finders = \["codex-adversarial"\]/finders = ["extra", "agent-a", "codex-adversarial"]/' \
         -e 's/^finders = \["codex-verification"\]/finders = ["codex-verification", "second"]/' \
         .devflow.toml >updated.toml
-    mv updated.toml .devflow.toml
+    sed -e 's/^challenge_focus *=.*/challenge_focus = "CHALLENGE_DEFAULT"/' \
+        -e 's/^review_focus *=.*/review_focus = "REVIEW_DEFAULT"/' updated.toml >.devflow.toml
+    mv updated.toml "$job_tmp/previous.toml"
     mkdir prompts
     echo "Review this change" >prompts/a.md
     git add prompts/a.md
+    # The actual pinned prompt builder runs only against fixture binaries.
+    cp "$repo_root/$assets/finder-review.sh" "$assets/"
+    cp "$repo_root/$assets/lib/readonly-sandbox.sh" "$assets/lib/"
+    cp -R "$repo_root/$assets/lib/review-instructions" "$assets/lib/"
+    git add "$assets/lib"
+    git -c user.name=Fixture -c user.email=fixture@example.org commit -qam prompts
+    (
+        git checkout -qb prompt-test
+        echo BRANCH_GUIDELINE >docs/review-guidelines.md
+        git -c user.name=Fixture -c user.email=fixture@example.org commit -qam subject
+        export FINDER_REVIEW_COPILOT_BIN="$job_tmp/copilot-stub" FINDER_REVIEW_COPILOT_CONFIG_DIR="$job_tmp/empty"
+        cat >"$FINDER_REVIEW_COPILOT_BIN" <<'COPILOT'
+#!/bin/sh
+for arg do :; done
+printf '%s\n' "$arg"
+COPILOT
+        chmod +x "$FINDER_REVIEW_COPILOT_BIN"
+        task review -- --finder second --base main >"$job_tmp/copilot"
+        grep -q 'Repository review guidelines at' "$job_tmp/copilot"
+        grep -q 'Configured review focus: REVIEW_DEFAULT' "$job_tmp/copilot"
+        task review -- --finder second --base main --focus "caller focus" >"$job_tmp/copilot"
+        grep -qx BASE_GUIDELINE "$job_tmp/copilot"
+        grep -qx 'Caller focus: caller focus' "$job_tmp/copilot"
+        ! grep -q 'REVIEW_DEFAULT' "$job_tmp/copilot" || exit 1
+
+        # Stop at the harness boundary after checking the assembled agent
+        # prompt. The stub never returns a candidate or uses a real login.
+        mkdir "$job_tmp/harness" "$job_tmp/home"
+        cat >"$job_tmp/harness/claude" <<'CLAUDE'
+#!/bin/sh
+for arg do :; done
+case "$arg" in
+*"Review this change"*"Repository review guidelines at "*"BASE_GUIDELINE"*"Configured challenge focus: CHALLENGE_DEFAULT"*)
+    echo STUB_AGENT_PROMPT_OK >&2 ;;
+esac
+exit 1
+CLAUDE
+        chmod +x "$job_tmp/harness/claude"
+        export PATH="$job_tmp/harness:$PATH" HOME="$job_tmp/home"
+        . "$assets/lib/finder-policy.sh"
+        PATH="$(finder_trusted_path "$PWD")"
+        [ "$(command -v claude)" = "$job_tmp/harness/claude" ]
+        if ./scripts/run-stage-review.sh challenge --finder agent-a >"$job_tmp/agent" 2>&1; then exit 1; fi
+        grep -q STUB_AGENT_PROMPT_OK "$job_tmp/agent"
+        git checkout -q main
+    )
+    cp scripts/codex-review.sh "$assets/finder-review.sh"
     git -c user.name=Fixture -c user.email=fixture@example.org commit -qam multi
     : >"$CALLS"
     git checkout -qb feature
@@ -3623,6 +3674,8 @@ STUB
     cp "$job_tmp/policy.json" "$job_tmp/input"
     REWRITE_POLICY="$job_tmp/input" ./scripts/run-stage-review.sh challenge --policy "$job_tmp/input" >"$job_tmp/results"
     grep -qx '{}' "$job_tmp/input"
+    grep -q '^challenge agent .*BASE_GUIDELINE.*Configured challenge focus: CHALLENGE_DEFAULT' "$CALLS"
+    ! grep -q '^challenge --policy .*BASE_GUIDELINE' "$CALLS" || exit 1
     [ "$(wc -l <"$CALLS")" -eq 3 ]
     : >"$CALLS"
     # A failed CLI must not skip the later agent or lose its exit status.
@@ -3672,17 +3725,28 @@ STUB
         [ "$(wc -l <"$CALLS")" -eq 1 ]
         git restore --source=HEAD --staged --worktree subject
     done
+    for flag in --base --commit; do
+        : >"$CALLS"
+        target=main
+        [ "$flag" != --commit ] || target=HEAD
+        MOVE_REF=unstaged ./scripts/run-stage-review.sh review "$flag" "$target"
+        [ "$(wc -l <"$CALLS")" -eq 2 ]
+        git restore subject
+    done
     # CLI-only scopes keep their original shape, with explicit refs pinned.
     feature_sha="$(git rev-parse HEAD)"
     task review -- --finder second --base main
-    grep -q -- "--base $main_sha$" "$CALLS"
+    grep -q -- "--base $main_sha " "$CALLS"
     task review -- --finder second --commit feature
-    grep -q -- "--commit $feature_sha$" "$CALLS"
+    grep -q -- "--commit $feature_sha " "$CALLS"
     : >"$CALLS"
     task review -- --finder second --uncommitted
-    grep -q -- '--uncommitted$' "$CALLS"
+    grep -q -- '--uncommitted ' "$CALLS"
     ! grep -q -- '--base' "$CALLS" || exit 1
     : >"$CALLS"
+    if MOVE_REF=unstaged ./scripts/run-stage-review.sh review --uncommitted 2>"$job_tmp/refusal"; then exit 1; fi
+    grep -q 'worktree or index changed' "$job_tmp/refusal"
+    git restore subject
     if MOVE_REF=base ./scripts/run-stage-review.sh review --finder second 2>"$job_tmp/refusal"; then exit 1; fi
     grep -q 'default review base changed' "$job_tmp/refusal"
     ! grep -q -- '--base' "$CALLS" || exit 1
@@ -3691,7 +3755,7 @@ STUB
     grep -q 'review HEAD changed' "$job_tmp/refusal"
 
     task challenge -- --finder agent-a --policy "$job_tmp/policy.json" --envelope --run-id explicit --record-dir "$job_tmp" --base main
-    grep -q "^challenge agent .*--finder agent-a --envelope --run-id explicit --record-dir .* --base $main_sha$" "$CALLS"
+    grep -q "^challenge agent .*--finder agent-a --envelope --run-id explicit --record-dir .* --base $main_sha .*BASE_GUIDELINE" "$CALLS"
 
     # Equivalent JSON with different bytes cannot replace the record policy.
     printf '\n' >>"$job_tmp/input.original"
