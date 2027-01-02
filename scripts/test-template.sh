@@ -2180,7 +2180,7 @@ if [ "$profile" = "minimal" ]; then
         err "strict shared Renovate preset validation route is missing"
 fi
 # renovate: datasource=npm depName=renovate
-RENOVATE_VALIDATOR_VERSION=45.60.0
+RENOVATE_VALIDATOR_VERSION=45.60.2
 if [ "$validation_scope" = "renovate-config" ]; then
     if have npx; then
         run_quiet renovate-config-validator \
